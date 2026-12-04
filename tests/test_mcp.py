@@ -1023,6 +1023,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertEqual(uris, ["blackbox://session",
                                 "blackbox://session.json",
                                 "blackbox://session/aggregates",
+                                "blackbox://session/retention",
                                 "blackbox://session/trace",
                                 "blackbox://session/diff"])
         for resource in response["result"]["resources"]:
@@ -1346,6 +1347,202 @@ class MCPServerTest(unittest.TestCase):
                        "&until=2026-11-24T01:00:00Z",
                        "?last=1h&since=2026-11-24T01:00:00Z",
                        "?last=soon"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
+    def test_resources_read_session_retention(self):
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(6, "resources/read",
+                     {"uri": "blackbox://session/retention"}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"],
+                         "blackbox://session/retention")
+        self.assertEqual(content["mimeType"], "application/json")
+        data = json.loads(content["text"])
+        # The same state the blackbox_retention tool returns for
+        # this session: never compacted, 4 steps, and dry-run
+        # projections that would remove nothing.
+        self.assertFalse(data["compacted"])
+        self.assertEqual(data["compacted_count"], 0)
+        self.assertIsNone(data["head_hash"])
+        self.assertFalse(data["windowed"])
+        self.assertEqual(data["steps"], 4)
+        self.assertIsNotNone(data["oldest_ts"])
+        self.assertIsNotNone(data["newest_ts"])
+        self.assertAlmostEqual(data["span_days"], 0.0, places=3)
+        self.assertEqual(data["projections"], [
+            {"rule": "--keep-days 30", "would_remove": 0, "kept": 4,
+             "head_hash": None},
+            {"rule": "--keep-n 1000", "would_remove": 0, "kept": 4,
+             "head_hash": None},
+        ])
+
+    def test_resources_read_session_retention_agrees_with_tool(self):
+        # The resource and the blackbox_retention tool read the
+        # same session_retention, so they agree field for field
+        # (oldest_days_ago is clocked at read time, so it agrees
+        # only to the second).
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(6, "resources/read",
+                     {"uri": "blackbox://session/retention"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        tool_data = self._retention(7, {})
+        for key in ("compacted", "compacted_count", "head_hash",
+                    "cutoff_ts", "kept_count", "original_events",
+                    "original_total_tokens", "windowed", "steps",
+                    "oldest_ts", "newest_ts", "span_days",
+                    "projections"):
+            self.assertEqual(data[key], tool_data[key], key)
+        self.assertAlmostEqual(data["oldest_days_ago"],
+                               tool_data["oldest_days_ago"], places=3)
+
+    def test_resources_read_session_retention_compacted(self):
+        self._init()
+        self._record_session()
+        self.server.close()
+        from blackbox.compact import compact_log
+        result = compact_log(self.path, keep_n=2)
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["compacted"], 2)
+        self.server = MCPServer(self.path, task="mcp test")
+        self._init()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/retention"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertTrue(data["compacted"])
+        self.assertEqual(data["compacted_count"], 2)
+        self.assertIsNotNone(data["head_hash"])
+        self.assertEqual(data["kept_count"], 2)
+        self.assertEqual(data["original_events"], 4)
+        self.assertEqual(data["original_total_tokens"], 1690)
+        self.assertEqual(data["steps"], 2)
+        self.assertEqual(data["projections"][1]["would_remove"], 0)
+
+    def test_resources_read_session_retention_empty_session(self):
+        self._init()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/retention"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertFalse(data["compacted"])
+        self.assertEqual(data["steps"], 0)
+        self.assertIsNone(data["oldest_ts"])
+        self.assertIsNone(data["newest_ts"])
+        self.assertIsNone(data["span_days"])
+        self.assertEqual(data["projections"][0]["kept"], 0)
+
+    def test_resources_read_session_retention_window_last(self):
+        # The same --last window as `blackbox retention --last`:
+        # the session was recorded just now, so last=1h keeps
+        # every step and the step count is the unwindowed one.
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(6, "resources/read",
+                     {"uri": "blackbox://session/retention?last=1h"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertTrue(data["windowed"])
+        self.assertEqual(data["steps"], 4)
+        self.assertEqual(data["projections"][1]["would_remove"], 0)
+
+    def test_resources_read_session_retention_window_since_excludes_all(self):
+        # A --since window after every step drops the session to
+        # zero steps, so the count is the empty one — the steps
+        # outside the window cannot change it — while the
+        # projections still describe the whole log (keep-n 1000
+        # would remove nothing of the 4 steps).
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(6, "resources/read",
+                     {"uri": "blackbox://session/retention"
+                            "?since=2999-01-01T00:00:00Z"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertTrue(data["windowed"])
+        self.assertEqual(data["steps"], 0)
+        self.assertIsNone(data["oldest_ts"])
+        self.assertIsNone(data["newest_ts"])
+        self.assertEqual(data["projections"], [
+            {"rule": "--keep-days 30", "would_remove": 0, "kept": 4,
+             "head_hash": None},
+            {"rule": "--keep-n 1000", "would_remove": 0, "kept": 4,
+             "head_hash": None},
+        ])
+
+    def test_resources_read_session_retention_window_bad_bounds_are_errors(self):
+        # A bad bound, a reversed window, --last combined with
+        # --since, and a bad --last are INVALID_PARAMS errors —
+        # the resource-read analogue of the CLI retention's exit
+        # code 2.
+        self._init()
+        self._record_session()
+        base = "blackbox://session/retention"
+        for suffix in ("?since=not-a-time",
+                       "?since=2026-11-24T02:00:00Z"
+                       "&until=2026-11-24T01:00:00Z",
+                       "?last=1h&since=2026-11-24T01:00:00Z",
+                       "?last=soon"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
+    def test_resources_read_session_retention_keep_limits(self):
+        # ?keep_days= / ?keep_n= set the limits the projections
+        # dry-run against, like the tool's keepDays / keepN: a
+        # zero-day rule would remove all 4 steps, keep-n 2 would
+        # remove 2 of them.
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(6, "resources/read",
+                     {"uri": "blackbox://session/retention"
+                            "?keep_days=0"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["projections"][0]["rule"],
+                         "--keep-days 0")
+        self.assertEqual(data["projections"][0]["would_remove"], 4)
+        self.assertEqual(data["projections"][0]["kept"], 0)
+        self.assertIsNotNone(data["projections"][0]["head_hash"])
+        self.assertEqual(data["projections"][1],
+                         {"rule": "--keep-n 1000", "would_remove": 0,
+                          "kept": 4, "head_hash": None})
+        response = self.server.handle_message(
+            _request(7, "resources/read",
+                     {"uri": "blackbox://session/retention"
+                            "?keep_n=2"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["projections"][0]["rule"],
+                         "--keep-days 30")
+        self.assertEqual(data["projections"][1]["rule"], "--keep-n 2")
+        self.assertEqual(data["projections"][1]["would_remove"], 2)
+        self.assertEqual(data["projections"][1]["kept"], 2)
+        self.assertIsNotNone(data["projections"][1]["head_hash"])
+
+    def test_resources_read_session_retention_bad_limits_are_errors(self):
+        # A limit that is not a non-negative integer is an
+        # INVALID_PARAMS error.
+        self._init()
+        self._record_session()
+        base = "blackbox://session/retention"
+        for suffix in ("?keep_days=soon", "?keep_days=-1",
+                       "?keep_n=2.5"):
             response = self.server.handle_message(
                 _request(2, "resources/read",
                          {"uri": base + suffix}))

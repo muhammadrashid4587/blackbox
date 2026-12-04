@@ -35,7 +35,7 @@ twelve tools:
                       compact` would remove next, like the
                       summarize_retention prompt
 
-It also exposes the session as five resources, seven resource
+It also exposes the session as six resources, seven resource
 templates, and nine prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -59,6 +59,21 @@ templates, and nine prompts:
                               in the query string too, and narrows
                               the session before the totals are
                               computed
+    blackbox://session/retention
+                              the session's retention state as JSON,
+                              the same state `blackbox retention`
+                              prints — what earlier compactions
+                              removed, how much history is still in
+                              the log, and what `blackbox compact`
+                              would remove next, as dry runs — the
+                              same --since / --until / --last window
+                              as `blackbox replay` rides in the query
+                              string too, and narrows only the step
+                              count, while the checkpoint line and
+                              the projections still describe the
+                              whole log; `?keep_days=` / `?keep_n=`
+                              set the limits the projections dry-run
+                              against
     blackbox://session/trace  the session's reconstructed causal
                               trace as JSON, the same trace
                               `blackbox trace` prints
@@ -702,6 +717,35 @@ RESOURCES = [
                         "a bad bound, a reversed window, or --last "
                         "combined with --since / --until is an "
                         "error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/retention",
+        "name": "session/retention",
+        "description": ("The recorded session's retention state as "
+                        "JSON: what earlier compactions removed "
+                        "(the removed count and the head hash from "
+                        "the checkpoint, never the removed records), "
+                        "how many steps are in the log and how old "
+                        "they are, and what `blackbox compact "
+                        "--keep-days` / `--keep-n` would remove "
+                        "next, as dry runs — the same state "
+                        "`blackbox retention` prints and the "
+                        "blackbox_retention tool returns. The same "
+                        "--since / --until / --last window as "
+                        "`blackbox replay` rides in the query "
+                        "string too, e.g. blackbox://session"
+                        "/retention?since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and narrows "
+                        "only the step count to that window, while "
+                        "the checkpoint line and the projections "
+                        "still describe the whole log. "
+                        "`?keep_days=` / `?keep_n=` set the limits "
+                        "the projections dry-run against (defaults "
+                        "30 / 1000); a bad bound, a reversed "
+                        "window, --last combined with --since / "
+                        "--until, or a limit that is not a "
+                        "non-negative integer is an error."),
         "mimeType": "application/json",
     },
     {
@@ -3167,6 +3211,57 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             agg = session_aggregates(records)
             text = json.dumps(agg, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/retention"
+                or uri.startswith("blackbox://session/retention?")):
+            # The --since / --until / --last window rides in the
+            # query string, e.g. blackbox://session/retention
+            # ?since=2026-11-24T01:00:00Z, and narrows only the
+            # step count through the shared session_retention —
+            # the checkpoint line and the projections still
+            # describe the whole log, like the CLI retention
+            # report and the blackbox_retention tool. ?keep_days=
+            # / ?keep_n= set the limits the projections dry-run
+            # against (defaults 30 / 1000). A bad bound, a
+            # reversed window, --last combined with --since /
+            # --until, or a limit that is not a non-negative
+            # integer is an INVALID_PARAMS error — the
+            # resource-read analogue of the CLI retention's exit
+            # code 2.
+            query = parse_qs(urlparse(uri).query)
+            limits = {}
+            for label, default in (("keep_days", 30),
+                                   ("keep_n", 1000)):
+                text = query.get(label, [None])[0]
+                if text is None:
+                    limits[label] = default
+                    continue
+                try:
+                    value = int(text)
+                except ValueError:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/retention ?%s= must be "
+                        "a non-negative integer" % label)
+                if value < 0:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/retention ?%s= must be "
+                        "a non-negative integer" % label)
+                limits[label] = value
+            try:
+                data = session_retention(
+                    self.log_path,
+                    keep_days=limits["keep_days"],
+                    keep_n=limits["keep_n"],
+                    last=query.get("last", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            text = json.dumps(data, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})

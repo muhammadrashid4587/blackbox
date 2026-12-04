@@ -320,7 +320,7 @@ reversed window, `--last` combined with `--since` / `--until`,
 or a wrongly typed argument is an INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
 removes or changes nothing).
-The session is also readable as five resources:
+The session is also readable as six resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -349,6 +349,24 @@ the query string too, e.g.
 &until=2026-11-24T02:00:00Z`, and narrows the session before
 the totals are computed; a bad bound, a reversed window, or
 `--last` combined with `--since` / `--until` is an error), and
+`blackbox://session/retention` (the session's retention state as
+JSON — what earlier compactions removed, how many steps are in
+the log and how old they are, and what `blackbox compact
+--keep-days` / `--keep-n` would remove next, as dry runs — the
+same state `blackbox retention` prints and the
+`blackbox_retention` tool returns, through the shared
+`session_retention` from `compact.py`, so the resource, the
+tool, the prompt and the CLI always agree. The same `--since` /
+`--until` / `--last` window as `blackbox replay` rides in the
+query string too, e.g.
+`blackbox://session/retention?since=2026-11-24T01:00:00Z
+&until=2026-11-24T02:00:00Z`, and narrows only the step count
+to that window, while the checkpoint line and the projections
+still describe the whole log; `?keep_days=` / `?keep_n=` set
+the limits the projections dry-run against, defaults 30 /
+1000. A bad bound, a reversed window, `--last` combined with
+`--since` / `--until`, or a limit that is not a non-negative
+integer is an error), and
 `blackbox://session/trace` (the reconstructed causal trace as
 JSON — step count, span-type breakdown, the slowest steps, error
 steps, parent gaps, and the parent-child tree, the same trace
@@ -800,7 +818,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 696 tests, all passing (`make test`).
+- 714 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -1977,11 +1995,33 @@ and `max_records` counts printed steps, not skipped ones.
   readable without an MCP client, the way `blackbox
   aggregates` mirrors the `blackbox_aggregates` tool,
   done (v0.89.0).
-  Next: a `blackbox://session/retention` resource serving the
-  same retention lines, the way `blackbox://session/aggregates`
-  serves the aggregates report — so a client can read the
-  retention state as a resource, without a tool call or a
-  prompt.
+- Retention resource: `blackbox://session/retention` exposes
+  the session's retention state as JSON — what earlier
+  compactions removed (the removed count and the head hash
+  from the checkpoint, never the removed records), how many
+  steps are in the log and how old they are, and what
+  `blackbox compact --keep-days` / `--keep-n` would remove
+  next, as dry runs — so a client can read the retention
+  state as a resource, without a tool call or a prompt,
+  reusing the shared `session_retention` from `compact.py`,
+  so the resource, the `blackbox_retention` tool, the
+  `summarize_retention` prompt and `blackbox retention`
+  always agree. It takes the same `--since` / `--until` /
+  `--last` window as `blackbox replay`, as query parameters,
+  which narrows only the step count — the checkpoint line
+  and the projections still describe the whole log — and
+  `?keep_days=` / `?keep_n=` set the limits the projections
+  dry-run against (defaults 30 / 1000). A bad bound, a
+  reversed window, `--last` combined with `--since` /
+  `--until`, or a limit that is not a non-negative integer
+  is an INVALID_PARAMS error, the resource-read analogue of
+  the CLI's exit code 2. Works on `.jsonl` logs and `.db`
+  stores, done (v0.90.0).
+  Next: a `blackbox://session/costs` resource serving the
+  cost totals as JSON, the way `blackbox://session/retention`
+  serves the retention state — so a client can read the
+  per-model / per-tool cost breakdown as a resource, without
+  a tool call or a prompt.
 
 ## Layout
 

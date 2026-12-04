@@ -320,7 +320,7 @@ reversed window, `--last` combined with `--since` / `--until`,
 or a wrongly typed argument is an INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
 removes or changes nothing).
-The session is also readable as six resources:
+The session is also readable as seven resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -366,7 +366,18 @@ still describe the whole log; `?keep_days=` / `?keep_n=` set
 the limits the projections dry-run against, defaults 30 /
 1000. A bad bound, a reversed window, `--last` combined with
 `--since` / `--until`, or a limit that is not a non-negative
-integer is an error), and
+integer is an error), `blackbox://session/costs` (the session's
+cost totals as JSON — per-model and per-tool calls, input /
+output tokens and USD cost, the same totals `blackbox costs`
+prints and the `blackbox_cost` tool returns, through the shared
+`cost_totals` from `aggregates.py`, so the resource, the tool,
+the prompt and the CLI always agree. The same `--since` /
+`--until` / `--last` window as `blackbox costs` rides in the
+query string too, e.g.
+`blackbox://session/costs?since=2026-11-24T01:00:00Z
+&until=2026-11-24T02:00:00Z`, and narrows the session before
+the totals are computed; a bad bound, a reversed window, or
+`--last` combined with `--since` / `--until` is an error), and
 `blackbox://session/trace` (the reconstructed causal trace as
 JSON — step count, span-type breakdown, the slowest steps, error
 steps, parent gaps, and the parent-child tree, the same trace
@@ -2021,7 +2032,26 @@ and `max_records` counts printed steps, not skipped ones.
   cost totals as JSON, the way `blackbox://session/retention`
   serves the retention state — so a client can read the
   per-model / per-tool cost breakdown as a resource, without
-  a tool call or a prompt.
+  a tool call or a prompt, done (v0.91.0).
+- Costs resource: `blackbox://session/costs` exposes the
+  session's cost totals as JSON — per-model and per-tool
+  calls, input / output tokens and USD cost — so a client can
+  read the cost breakdown as a resource, without a tool call
+  or a prompt, reusing the shared `cost_totals` from
+  `aggregates.py`, so the resource, the `blackbox_cost` tool,
+  the `summarize_costs` prompt and `blackbox costs` always
+  agree. It takes the same `--since` / `--until` / `--last`
+  window as `blackbox costs`, as query parameters, which
+  narrows the session before the totals are computed. A bad
+  bound, a reversed window, or `--last` combined with
+  `--since` / `--until` is an INVALID_PARAMS error, the
+  resource-read analogue of the CLI's exit code 2. Works on
+  `.jsonl` logs and `.db` stores, done (v0.91.0).
+  Next: a `blackbox://session/errors` resource serving the
+  session's error steps as JSON, the way
+  `blackbox://session/costs` serves the cost totals — so a
+  client can read the failing steps as a resource, without a
+  tool call or a prompt.
 
 ## Layout
 

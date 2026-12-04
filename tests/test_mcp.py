@@ -1013,7 +1013,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("resources", capabilities)
         self.assertIn("prompts", capabilities)
         self.assertEqual(response["result"]["serverInfo"]["version"],
-                         "0.8.0")
+                         "0.91.0")
 
     def test_resources_list(self):
         self._init()
@@ -1024,6 +1024,7 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session.json",
                                 "blackbox://session/aggregates",
                                 "blackbox://session/retention",
+                                "blackbox://session/costs",
                                 "blackbox://session/trace",
                                 "blackbox://session/diff"])
         for resource in response["result"]["resources"]:
@@ -1543,6 +1544,117 @@ class MCPServerTest(unittest.TestCase):
         base = "blackbox://session/retention"
         for suffix in ("?keep_days=soon", "?keep_days=-1",
                        "?keep_n=2.5"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
+    def test_resources_read_session_costs(self):
+        self._init()
+        self._seed_cost_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs"}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"],
+                         "blackbox://session/costs")
+        self.assertEqual(content["mimeType"], "application/json")
+        data = json.loads(content["text"])
+        # The same totals `blackbox costs` prints for this
+        # session: one priced gpt-5 call invoking search, one
+        # unpriced unknown-model call invoking fetch.
+        self.assertAlmostEqual(data["total_cost_usd"], 0.0049,
+                               places=6)
+        self.assertEqual(data["unpriced_model_calls"], 1)
+        gpt5 = data["per_model"]["gpt-5"]
+        self.assertEqual(gpt5["calls"], 1)
+        self.assertEqual((gpt5["input_tokens"],
+                          gpt5["output_tokens"]), (1200, 340))
+        self.assertAlmostEqual(gpt5["cost_usd"], 0.0049, places=6)
+        self.assertIsNone(data["per_model"]["other-model"]["cost_usd"])
+        search = data["per_tool"]["search"]
+        self.assertEqual(search["calls"], 1)
+        self.assertAlmostEqual(search["cost_usd"], 0.0049, places=6)
+        self.assertEqual(search["unpriced_calls"], 0)
+        fetch = data["per_tool"]["fetch"]
+        self.assertIsNone(fetch["cost_usd"])
+        self.assertEqual(fetch["unpriced_calls"], 1)
+
+    def test_resources_read_session_costs_agrees_with_tool_and_cli(self):
+        # The resource, the blackbox_cost tool and `blackbox
+        # costs` read the same cost_totals, so they agree field
+        # for field.
+        self._init()
+        self._seed_cost_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, self._cost(3, {}))
+        from blackbox.aggregates import cost_totals
+        self.assertEqual(data, cost_totals(load_records(self.path)))
+
+    def test_resources_read_session_costs_empty_session(self):
+        self._init()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["per_model"], {})
+        self.assertEqual(data["per_tool"], {})
+        self.assertEqual(data["total_cost_usd"], 0.0)
+        self.assertEqual(data["unpriced_model_calls"], 0)
+
+    def test_resources_read_session_costs_window_last(self):
+        # The same --last window as `blackbox costs --last`:
+        # the session was recorded just now, so last=1h keeps
+        # every step and the totals are the unwindowed ones.
+        self._init()
+        self._seed_cost_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs?last=1h"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertAlmostEqual(data["total_cost_usd"], 0.0049,
+                               places=6)
+        self.assertEqual(data["unpriced_model_calls"], 1)
+
+    def test_resources_read_session_costs_window_since_excludes_all(self):
+        # A --since window after every step drops the session to
+        # zero steps, so the totals are the empty ones — the
+        # steps outside the window cannot change them — and a
+        # model or tool with no steps in the window is not in
+        # the session.
+        self._init()
+        self._seed_cost_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs"
+                            "?since=2999-01-01T00:00:00Z"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["per_model"], {})
+        self.assertEqual(data["per_tool"], {})
+        self.assertEqual(data["total_cost_usd"], 0.0)
+        self.assertEqual(data["unpriced_model_calls"], 0)
+
+    def test_resources_read_session_costs_window_bad_bounds_are_errors(self):
+        # A bad bound, a reversed window, --last combined with
+        # --since, and a bad --last are INVALID_PARAMS errors —
+        # the resource-read analogue of the CLI costs' exit
+        # code 2.
+        self._init()
+        self._seed_cost_log()
+        base = "blackbox://session/costs"
+        for suffix in ("?since=not-a-time",
+                       "?since=2026-11-24T02:00:00Z"
+                       "&until=2026-11-24T01:00:00Z",
+                       "?last=1h&since=2026-11-24T01:00:00Z",
+                       "?last=soon"):
             response = self.server.handle_message(
                 _request(2, "resources/read",
                          {"uri": base + suffix}))

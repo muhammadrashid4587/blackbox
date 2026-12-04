@@ -35,7 +35,7 @@ twelve tools:
                       compact` would remove next, like the
                       summarize_retention prompt
 
-It also exposes the session as six resources, seven resource
+It also exposes the session as seven resources, seven resource
 templates, and nine prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -74,6 +74,14 @@ templates, and nine prompts:
                               whole log; `?keep_days=` / `?keep_n=`
                               set the limits the projections dry-run
                               against
+    blackbox://session/costs  the session's cost totals as JSON, the
+                              same totals `blackbox costs` prints —
+                              per-model and per-tool calls, input /
+                              output tokens and USD cost — the same
+                              --since / --until / --last window as
+                              `blackbox costs` rides in the query
+                              string too, and narrows the session
+                              before the totals are computed
     blackbox://session/trace  the session's reconstructed causal
                               trace as JSON, the same trace
                               `blackbox trace` prints
@@ -237,6 +245,7 @@ import sys
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import __version__
 from .aggregates import (_window_records, cost_totals, format_aggregates,
                         session_aggregates)
 from .compact import compact_log, format_retention, session_retention
@@ -259,7 +268,7 @@ from .verify import verify
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "blackbox"
-SERVER_VERSION = "0.8.0"
+SERVER_VERSION = __version__
 
 # JSON-RPC error codes.
 PARSE_ERROR = -32700
@@ -746,6 +755,28 @@ RESOURCES = [
                         "window, --last combined with --since / "
                         "--until, or a limit that is not a "
                         "non-negative integer is an error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/costs",
+        "name": "session/costs",
+        "description": ("The recorded session's cost totals as "
+                        "JSON: per-model and per-tool calls, input "
+                        "/ output tokens and USD cost — the same "
+                        "totals `blackbox costs` prints and the "
+                        "blackbox_cost tool returns, through the "
+                        "shared `cost_totals` from aggregates.py, "
+                        "so the resource, the tool, the prompt and "
+                        "the CLI always agree. The same --since / "
+                        "--until / --last window as `blackbox "
+                        "costs` rides in the query string too, "
+                        "e.g. blackbox://session/costs"
+                        "?since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and narrows "
+                        "the session before the totals are "
+                        "computed; a bad bound, a reversed window, "
+                        "or --last combined with --since / --until "
+                        "is an error."),
         "mimeType": "application/json",
     },
     {
@@ -3262,6 +3293,37 @@ class MCPServer:
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             text = json.dumps(data, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/costs"
+                or uri.startswith("blackbox://session/costs?")):
+            # The --since / --until / --last window rides in the
+            # query string, e.g. blackbox://session/costs
+            # ?since=2026-11-24T01:00:00Z, and narrows the session
+            # through the shared _window_records before the totals
+            # are computed, so a step outside the window cannot
+            # change them — the same computation, `cost_totals`
+            # from aggregates.py, as `blackbox costs --json` and
+            # the blackbox_cost tool, so the resource, the tool
+            # and the CLI always agree; the summary record is not
+            # a step and is skipped, like the CLI. A bad bound, a
+            # reversed window, or --last combined with --since /
+            # --until is an INVALID_PARAMS error — the
+            # resource-read analogue of the CLI costs' exit
+            # code 2.
+            records = load_records(self.log_path)
+            query = parse_qs(urlparse(uri).query)
+            try:
+                records = _window_records(
+                    records,
+                    last=query.get("last", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            totals = cost_totals(records)
+            text = json.dumps(totals, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})

@@ -1020,7 +1020,29 @@ PROMPTS = [
                         "error steps, the slowest step, and how many "
                         "records an earlier compaction removed or "
                         "sampling dropped."),
-        "arguments": [],
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
     },
     {
         "name": "summarize_errors",
@@ -1177,7 +1199,7 @@ SUMMARIZE_AGGREGATES_PROMPT = (
     "with no input/output token split, or a model with no "
     "published price, are unpriced, never guessed. The slowest "
     "step is the step with the longest time until the next step, "
-    "not necessarily the step that did the most work.\n\n"
+    "not necessarily the step that did the most work.{window}\n\n"
     "Session totals:\n{aggregates}\n\n"
     "Session transcript:\n{transcript}"
 )
@@ -2402,7 +2424,7 @@ class MCPServer:
             "which they existed — it cannot re-verify them.")
         return "\n".join(lines)
 
-    def _aggregates_lines(self):
+    def _aggregates_lines(self, last=None, since=None, until=None):
         """The session's totals at a glance, as readable lines.
 
         The same report `blackbox aggregates` prints
@@ -2410,10 +2432,19 @@ class MCPServer:
         and duration, per-type and per-tool counts, per-model
         calls/tokens/cost, error steps, the slowest step, and how
         many records an earlier compaction removed or sampling
-        dropped. Read-only — asking for the summary removes
-        nothing.
+        dropped. With last / since / until only the steps in that
+        window are totalled, through the shared `_window_records`
+        — the same window as `blackbox aggregates` and the
+        aggregates resource — so the prompt, the resource and the
+        CLI report always agree; the summary and checkpoint records
+        are kept untouched, so the compacted-away and sampled-out
+        counts still describe the whole log, not just the window.
+        Read-only — asking for the summary removes nothing. A bad
+        bound, a reversed window, or --last combined with --since /
+        --until raises ValueError.
         """
-        records = load_records(self.log_path)
+        records = _window_records(load_records(self.log_path),
+                                  last=last, since=since, until=until)
         agg = session_aggregates(records)
         if not agg["steps"] and not agg["compacted_count"]:
             return "No steps recorded yet."
@@ -3260,13 +3291,48 @@ class MCPServer:
                               "content": {"type": "text", "text": text}}],
             })
         if name == "summarize_aggregates":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_aggregates %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox aggregates` takes — so steps "
+                          "outside the window are not in these totals. "
+                          "The transcript below is the window's steps; "
+                          "the summary line at its end still totals "
+                          "the whole log, and the compacted-away and "
+                          "sampled-out counts still describe the whole "
+                          "log, not just the window."
+                          % ", ".join(parts))
             try:
-                aggregates = self._aggregates_lines()
-            except (OSError, ValueError) as exc:
+                aggregates = self._aggregates_lines(
+                    last=last, since=since, until=until)
+                transcript = self._transcript(last=last, since=since,
+                                              until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
                 return _error(msg_id, INVALID_PARAMS,
                               "cannot read session: %s" % exc)
             text = SUMMARIZE_AGGREGATES_PROMPT.format(
-                aggregates=aggregates, transcript=self._transcript())
+                window=window, aggregates=aggregates,
+                transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

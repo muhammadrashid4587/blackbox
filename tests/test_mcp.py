@@ -2743,7 +2743,10 @@ class MCPServerTest(unittest.TestCase):
             [a["name"] for a in prompts[2]["arguments"]],
             ["since", "until", "last"])
         self.assertFalse(prompts[2]["arguments"][0]["required"])
-        self.assertEqual(prompts[3]["arguments"], [])
+        self.assertEqual(
+            [a["name"] for a in prompts[3]["arguments"]],
+            ["since", "until", "last"])
+        self.assertFalse(prompts[3]["arguments"][0]["required"])
         self.assertEqual(prompts[4]["arguments"], [])
         self.assertEqual(prompts[5]["arguments"][0]["name"],
                          "other_path")
@@ -3109,6 +3112,96 @@ class MCPServerTest(unittest.TestCase):
                      {"name": "summarize_sampling"}))
         text = response["result"]["messages"][0]["content"]["text"]
         self.assertIn("No steps recorded yet.", text)
+
+    def _prompt_sampling(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_sampling",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_sampling_window_narrows_decision(self):
+        self._init()
+        # Five steps an hour ago, one second apart: an error result
+        # first, then boring steps. The error keeps the whole trace
+        # — until the window drops it.
+        from datetime import timedelta
+        base = datetime.now(timezone.utc) - timedelta(hours=1)
+        stamps = []
+        for i in range(5):
+            stamps.append((base + timedelta(seconds=i)).isoformat()
+                          .replace("+00:00", "Z"))
+        rec = self.server.recorder
+        rec.record("tool_result",
+                   {"tool": "search", "error": "upstream 500"},
+                   ts=stamps[0])
+        rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                   tokens=100, ts=stamps[1])
+        rec.record("tool_call",
+                   {"tool": "search", "args": {"query": "mcp"}},
+                   ts=stamps[2])
+        rec.record("tool_call",
+                   {"tool": "fetch",
+                    "args": {"url": "https://example.com"}},
+                   ts=stamps[3])
+        rec.record("tool_result",
+                   {"tool": "fetch", "result": "ok"}, ts=stamps[4])
+        # No window: the error trigger fires, everything is kept.
+        text = self._prompt_sampling(2, {})
+        self.assertIn("Decision: kept_all", text)
+        self.assertIn("Kept 5 of 5 spans, 0 sampled out", text)
+        self.assertNotIn("covers only the steps in the window", text)
+        # A window from the second step drops the error, so the
+        # trace is sampled instead: seed 0 keeps the last two of
+        # the four windowed steps, and the kept fetch call has a
+        # parent gap.
+        text = self._prompt_sampling(3, {"since": stamps[1]})
+        self.assertIn("Decision: sampled", text)
+        self.assertIn("Kept 2 of 4 spans, 2 sampled out", text)
+        self.assertIn("Parent gaps: 1 kept span(s)", text)
+        self.assertIn("model_call (gpt-5): 1", text)
+        self.assertIn("tool_call (search): 1", text)
+        self.assertIn("Longest span: 1000.0 ms", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("since %s" % stamps[1], text)
+        self.assertNotIn("upstream 500", text)
+        # A window holding only the error step keeps just it.
+        text = self._prompt_sampling(4, {"until": stamps[0]})
+        self.assertIn("Decision: kept_all", text)
+        self.assertIn("Kept 1 of 1 spans, 0 sampled out", text)
+        # A relative window: the steps are an hour old, so the last
+        # 30 minutes keeps none and the last 2 hours keeps them all.
+        text = self._prompt_sampling(5, {"last": "30m"})
+        self.assertIn("No steps recorded yet.", text)
+        self.assertIn("last 30m", text)
+        text = self._prompt_sampling(6, {"last": "2h"})
+        self.assertIn("Decision: kept_all", text)
+        self.assertIn("Kept 5 of 5 spans, 0 sampled out", text)
+
+    def test_prompts_get_summarize_sampling_rejects_bad_window(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"since": 5},  # must be a string
+                {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10},
+                {"since": ""},  # empty is not a timestamp
+                {"until": ""},
+                {"last": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},  # not a duration
+                {"since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"last": "10m", "since": "2026-11-24T01:00:00Z"},
+                {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_sampling",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_prompts_get_summarize_trace(self):
         self._init()

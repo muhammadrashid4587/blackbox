@@ -440,10 +440,14 @@ A fourth prompt,
 tail-sampling decisions: kept vs sampled-out counts, which
 triggers fired, parent gaps, and a per-model / per-type breakdown
 of the sampled-out spans, computed with the tail-sample defaults
-(keep rate 0.5, seed 0 so the decision is reproducible). The prompt
-says the sampled-out spans are still in the log — the decision
-describes what an export would keep, it never deletes steps. A
-fifth prompt, `summarize_trace`, hands the client a prompt for
+(keep rate 0.5, seed 0 so the decision is reproducible). It takes
+optional `since` / `until` / `last` arguments that narrow the
+decision to one window — the same window as `blackbox tail-sample`
+— so a client can summarise one window's tail-sampling decisions;
+the prompt says it covers only the window, and the transcript in
+it is the window's steps. The prompt says the sampled-out spans
+are still in the log — the decision describes what an export
+would keep, it never deletes steps. A fifth prompt, `summarize_trace`, hands the client a prompt for
 the session's reconstructed causal trace: step count, span-type
 breakdown, slowest steps, error steps, parent gaps, and per-tool
 / per-model cost and token totals, with the trace tree itself
@@ -745,7 +749,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 681 tests, all passing (`make test`).
+- 683 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -1815,6 +1819,29 @@ and `max_records` counts printed steps, not skipped ones.
   `summarize_sampling` prompt, so a client can summarise one
   window's tail-sampling decisions the same way the anomalies
   prompt summarises one window's suspicious steps.
+- A `--since` / `--until` / `--last` window for the
+  `summarize_sampling` prompt, so a client can summarise one
+  window's tail-sampling decisions the same way the anomalies
+  prompt summarises one window's suspicious steps: the prompt
+  takes the same `since` / `until` / `last` arguments, narrows
+  the session first through the shared `_window_records` from
+  `aggregates.py`, then runs the same tail-sample decision on
+  the window's steps — the triggers judged on the windowed
+  steps only, so an error outside the window does not keep the
+  trace whole — so the prompt and `blackbox tail-sample` always
+  agree, and the transcript in the prompt is the window's steps
+  too, so the client sees the decisions in context; the prompt
+  says it covers only the window, and the summary line at the
+  transcript's end still totals the whole log. A bad bound,
+  a reversed window, `--last` combined with `--since` /
+  `--until`, or a wrongly typed argument is an
+  INVALID_PARAMS error, the prompt analogue of the CLI's
+  exit code 2. Works on `.jsonl` logs and `.db` stores,
+  done (v0.84.0).
+  Next: a `--since` / `--until` / `--last` window for the
+  `summarize_trace` prompt, so a client can summarise one
+  window's causal trace the same way the sampling prompt
+  summarises one window's tail-sampling decisions.
 
 ## Layout
 
@@ -1914,5 +1941,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            681 tests, all passing
+tests/            683 tests, all passing
 ```

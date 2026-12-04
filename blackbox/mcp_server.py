@@ -985,7 +985,29 @@ PROMPTS = [
                         "triggers fired, parent gaps, and a per-model "
                         "and per-type breakdown of the sampled-out "
                         "spans."),
-        "arguments": [],
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
     },
     {
         "name": "summarize_trace",
@@ -1161,7 +1183,7 @@ SUMMARIZE_SAMPLING_PROMPT = (
     "still in the log — tail sampling only decides what an export "
     "keeps, it never deletes steps. A parent gap is a kept span "
     "whose chain parent was sampled out, so the export names a "
-    "parent that is not in it.\n\n"
+    "parent that is not in it.{window}\n\n"
     "Sampling decision:\n{sampling}\n\n"
     "Session transcript:\n{transcript}"
 )
@@ -2112,7 +2134,7 @@ class MCPServer:
                     "redacted secrets.")
         return "\n".join(findings)
 
-    def _sampling_lines(self):
+    def _sampling_lines(self, last=None, since=None, until=None):
         """The tail-sampling decision for the session, as readable
         lines.
 
@@ -2120,11 +2142,22 @@ class MCPServer:
         defaults (keep rate 0.5, a slow span over 5 s or a cost
         over $1 keeps the whole session), with a fixed seed (0) so
         the summary is reproducible. The summary record is skipped
-        — it is bookkeeping, not a span. The decision describes the
-        export only: sampled-out spans are still in the log.
+        — it is bookkeeping, not a span — and so is a checkpoint,
+        which is bookkeeping about compacted-away records, not a
+        span. The decision describes the export only: sampled-out
+        spans are still in the log. With last / since / until only
+        the steps in that window are decided on, through the shared
+        `_window_records` — the same window as `blackbox
+        tail-sample` — so the triggers are judged on the windowed
+        steps only, an error outside the window does not keep the
+        trace whole, and the transcript the prompt prints is the
+        window's steps too. A bad bound, a reversed window, or
+        --last combined with --since / --until raises ValueError.
         """
-        records = load_records(self.log_path)
-        steps = [r for r in records if r["type"] != "summary"]
+        records = _window_records(load_records(self.log_path),
+                                  last=last, since=since, until=until)
+        steps = [r for r in records
+                 if r["type"] not in ("summary", "checkpoint")]
         if not steps:
             return "No steps recorded yet."
         kept, decision = tail_sample_records(
@@ -3320,9 +3353,46 @@ class MCPServer:
                               "content": {"type": "text", "text": text}}],
             })
         if name == "summarize_sampling":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_sampling %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox tail-sample` takes — so sampling "
+                          "decisions outside the window are not in "
+                          "this summary. The transcript below is the "
+                          "window's steps; the summary line at its "
+                          "end still totals the whole log."
+                          % ", ".join(parts))
+            try:
+                sampling = self._sampling_lines(last=last, since=since,
+                                                until=until)
+                transcript = self._transcript(last=last, since=since,
+                                              until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
             text = SUMMARIZE_SAMPLING_PROMPT.format(
-                sampling=self._sampling_lines(),
-                transcript=self._transcript())
+                window=window, sampling=sampling,
+                transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

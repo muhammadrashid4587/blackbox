@@ -2140,11 +2140,24 @@ and `max_records` counts printed steps, not skipped ones.
   with `--since` / `--until` is an INVALID_PARAMS error, the
   tool-call analogue of the CLI's exit code 2. Works on `.jsonl`
   logs and `.db` stores, done (v0.94.0).
-  Next: a `blackbox://session/errors/tool/{tool}` resource
-  template serving one tool's error steps as JSON, the way
+- Errors template: a `blackbox://session/errors/tool/{tool}`
+  resource template serving one tool's error steps as JSON — the
+  error count, the error steps grouped by type, tool and model
+  with counts and step numbers (groups newest first, step
+  numbers newest first), and the error step numbers in log
+  order, for that tool only — the way
   `blackbox://session/aggregates/tool/{tool}` serves one tool's
-  cost totals — so a client can read one tool's failures without
-  the whole error report.
+  cost totals, so a client can read one tool's failures without
+  the whole error report. It reuses the shared `session_errors`
+  from `aggregates.py`, so the template, the
+  `blackbox://session/errors` resource, the `blackbox_errors`
+  tool and `blackbox errors` always agree; a tool the session
+  does not have, or an empty name, is an INVALID_PARAMS error,
+  and a tool with no errors returns the empty groups. It takes
+  the same `--since` / `--until` / `--last` window as `blackbox
+  query`, as query parameters, which narrows the session before
+  the errors are grouped. Works on `.jsonl` logs and `.db`
+  stores, done (v0.95.0).
 
 ## Layout
 
@@ -2159,8 +2172,9 @@ blackbox/
                   transcript / retention tools, session resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
-                  step's raw record, one step's transcript line and
-                  one step's OTLP span, analyze_session,
+                  tool's error steps, one step's raw record, one
+                  step's transcript line and one step's OTLP span,
+                  analyze_session,
                   summarize_costs, summarize_anomalies,
                   summarize_sampling, summarize_trace,
                   summarize_diff, summarize_retention,

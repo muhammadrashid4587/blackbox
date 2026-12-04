@@ -2735,7 +2735,10 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_aggregates", "summarize_errors"])
         self.assertEqual(prompts[0]["arguments"][0]["name"], "focus")
         self.assertFalse(prompts[0]["arguments"][0]["required"])
-        self.assertEqual(prompts[1]["arguments"], [])
+        self.assertEqual(
+            [a["name"] for a in prompts[1]["arguments"]],
+            ["since", "until", "last"])
+        self.assertFalse(prompts[1]["arguments"][0]["required"])
         self.assertEqual(prompts[2]["arguments"], [])
         self.assertEqual(prompts[3]["arguments"], [])
         self.assertEqual(prompts[4]["arguments"], [])
@@ -2833,6 +2836,70 @@ class MCPServerTest(unittest.TestCase):
                      {"name": "summarize_costs"}))
         text = response["result"]["messages"][0]["content"]["text"]
         self.assertIn("No model calls recorded yet.", text)
+
+    def _prompt_costs(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_costs",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_costs_window_narrows_the_session(self):
+        self._init()
+        self._seed_query_log()
+        # gpt-5 at t0 ($0.0049), unpriced other-model at t1, an error
+        # tool_result at t2. A window from t1 drops the gpt-5 call
+        # from the costs and from the transcript, and says so.
+        text = self._prompt_costs(2, {"since": self._t1})
+        self.assertNotIn("gpt-5", text)
+        self.assertNotIn("$0.0049", text)
+        self.assertNotIn("Total priced cost", text)
+        self.assertIn("other-model", text)
+        self.assertIn("50 tokens with no input/output split", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("since %s" % self._t1, text)
+        # A window ending before every step leaves no model calls.
+        text = self._prompt_costs(3, {"until": "2020-01-01T00:00:00Z"})
+        self.assertIn("No model calls recorded yet.", text)
+        self.assertIn("covers only the steps in the window", text)
+        # A relative window: the steps are an hour old, so the last
+        # 30 minutes keeps none and the last 2 hours keeps all.
+        text = self._prompt_costs(4, {"last": "30m"})
+        self.assertIn("No model calls recorded yet.", text)
+        self.assertIn("last 30m", text)
+        text = self._prompt_costs(5, {"last": "2h"})
+        self.assertIn("$0.0049", text)
+        self.assertIn("Total priced cost: $0.0049", text)
+        # With no window the prompt is unchanged and says nothing
+        # about a window.
+        text = self._prompt_costs(6, {})
+        self.assertIn("$0.0049", text)
+        self.assertNotIn("covers only the steps in the window", text)
+
+    def test_prompts_get_summarize_costs_rejects_bad_window(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"since": 5},  # must be a string
+                {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10},
+                {"since": ""},  # empty is not a timestamp
+                {"until": ""},
+                {"last": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},  # not a duration
+                {"since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"last": "10m", "since": "2026-11-24T01:00:00Z"},
+                {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_costs",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_prompts_get_summarize_anomalies(self):
         self._init()

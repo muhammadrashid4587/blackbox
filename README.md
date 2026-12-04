@@ -419,7 +419,12 @@ includes the transcript and the chain-verification result. A second
 prompt, `summarize_costs`, hands the client a prompt for the
 session's cost: per-model token usage and USD from the published
 list prices, with unpriced calls (no input/output split, or an
-unknown model) listed as unpriced, never guessed. A third prompt,
+unknown model) listed as unpriced, never guessed. It takes
+optional `since` / `until` / `last` arguments that narrow the
+summary to one window — the same window as `blackbox costs` —
+so a client can summarise one window's spend; the prompt says
+it covers only the window, and the transcript in it is the
+window's steps. A third prompt,
 `summarize_anomalies`, hands the client a prompt for the session's
 suspicious steps: error results, repeated identical tool calls,
 tool calls with no result, and steps where a secret was redacted
@@ -1717,9 +1722,27 @@ and `max_records` counts printed steps, not skipped ones.
   INVALID_PARAMS error, the tool-call analogue of the CLI's exit
   code 2. Works on `.jsonl` logs and `.db` stores,
   done (v0.79.0).
-  Next: a `--since` / `--until` / `--last` window for the
+- A `--since` / `--until` / `--last` window for the
   `summarize_costs` prompt, so a client can summarise one
-  window's spend the same way the cost tool totals it.
+  window's spend the same way the cost tool totals it: the
+  prompt takes the same `since` / `until` / `last` arguments,
+  narrows the session first through the shared `_window_records`
+  from `aggregates.py`, then computes the same cost lines, so
+  the prompt, the `blackbox_cost` tool and the `blackbox costs`
+  CLI report always agree — a model with no steps in the window
+  is not in the session — and the transcript in the prompt is
+  the window's steps too, so the client sees the spend in
+  context; the prompt says it covers only the window, and the
+  summary line at the transcript's end still totals the whole
+  log. A bad bound, a reversed window, `--last` combined with
+  `--since` / `--until`, or a wrongly typed argument is an
+  INVALID_PARAMS error, the prompt analogue of the CLI's exit
+  code 2. Works on `.jsonl` logs and `.db` stores,
+  done (v0.80.0).
+  Next: a `--since` / `--until` / `--last` window for the
+  `summarize_aggregates` prompt, so a client can summarise one
+  window's totals at a glance the same way the cost prompt
+  summarises one window's spend.
 
 ## Layout
 
@@ -1819,5 +1842,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            672 tests, all passing
+tests/            675 tests, all passing
 ```

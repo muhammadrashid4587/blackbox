@@ -924,7 +924,29 @@ PROMPTS = [
         "description": ("Summarise the recorded session's cost: tokens "
                         "and USD per model, and which calls look "
                         "wasteful."),
-        "arguments": [],
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
     },
     {
         "name": "summarize_anomalies",
@@ -1044,7 +1066,7 @@ SUMMARIZE_COSTS_PROMPT = (
     "whether any call looks wasteful. Prices are the providers' "
     "published list prices and are estimates, not a bill. Calls with "
     "no input/output token split, or a model with no published "
-    "price, are listed as unpriced, never guessed.\n\n"
+    "price, are listed as unpriced, never guessed.{window}\n\n"
     "Cost breakdown:\n{costs}\n\n"
     "Session transcript:\n{transcript}"
 )
@@ -1888,15 +1910,24 @@ class MCPServer:
         """
         return model_usage(records, default_model)
 
-    def _cost_lines(self):
+    def _cost_lines(self, last=None, since=None, until=None):
         """Per-model token usage and USD cost, as readable lines.
 
         Computed from the recorded model_call records, with the same
         rules as the Recorder's summary: a plain int token count has
         no input/output split and is not priced, and an unknown model
-        costs None, never a guessed number.
+        costs None, never a guessed number. With last / since /
+        until only the steps in that window are totalled, through
+        the shared `_window_records` — the same window as
+        `blackbox costs` and the `blackbox_cost` tool — so the
+        prompt, the tool and the CLI report always agree; a model
+        with no steps in the window is not in the session. A bad
+        bound, a reversed window, or --last combined with --since /
+        --until raises ValueError.
         """
-        usage = self._model_usage(load_records(self.log_path),
+        records = _window_records(load_records(self.log_path),
+                                  last=last, since=since, until=until)
+        usage = self._model_usage(records,
                                   default_model=self.recorder.model)
         if not usage:
             return "No model calls recorded yet."
@@ -3112,9 +3143,41 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS,
                           "unknown prompt: %r" % (name,))
         if name == "summarize_costs":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_costs %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox costs` takes — so spend outside "
+                          "the window is not counted. The transcript "
+                          "below is the window's steps; the summary "
+                          "line at its end still totals the whole "
+                          "log." % ", ".join(parts))
+            try:
+                costs = self._cost_lines(last=last, since=since,
+                                         until=until)
+                transcript = self._transcript(last=last, since=since,
+                                              until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
             text = SUMMARIZE_COSTS_PROMPT.format(
-                costs=self._cost_lines(),
-                transcript=self._transcript())
+                window=window, costs=costs, transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

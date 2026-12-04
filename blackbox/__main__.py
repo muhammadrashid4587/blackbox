@@ -28,6 +28,7 @@
     python -m blackbox query data/run.jsonl --model gpt-5 --min-cost 0.01
     python -m blackbox trace data/run.jsonl  # causal parent-child tree
     python -m blackbox compact data/run.jsonl --keep-days 30  # retention
+    python -m blackbox retention data/run.jsonl  # retention state
     python -m blackbox aggregates data/run.jsonl  # per-session totals
     python -m blackbox costs data/run.jsonl  # per-model/per-tool cost totals
     python -m blackbox compact data/run.jsonl --keep-n 1000
@@ -41,7 +42,7 @@ import os
 import sys
 
 from .aggregates import aggregates_log, cost_totals_log
-from .compact import compact_log
+from .compact import compact_log, retention_log
 from .live_export import DEFAULT_OTLP_ENDPOINT, OtlpHttpExporter
 from .mcp_server import serve_stdio
 from .otel import export_otlp, export_otlp_metrics, format_span, span_window
@@ -605,6 +606,35 @@ def main(argv=None):
                            help="report what would be removed without "
                            "writing anything")
 
+    p_retention = sub.add_parser(
+        "retention", help="print the session's retention state: whether "
+        "an earlier compaction removed records and what the checkpoint "
+        "certifies, how many steps are in the log and how old they are, "
+        "and what compact would remove next, as dry runs")
+    p_retention.add_argument("logfile")
+    p_retention.add_argument("--json", action="store_true", dest="as_json",
+                             help="print the retention state as JSON "
+                             "instead of a report (the same dict the "
+                             "blackbox_retention tool returns)")
+    p_retention.add_argument("--keep-days", type=int, default=30,
+                             help="the --keep-days limit the retention "
+                             "projections dry-run against (default 30)")
+    p_retention.add_argument("--keep-n", type=int, default=1000,
+                             help="the --keep-n limit the retention "
+                             "projections dry-run against "
+                             "(default 1000)")
+    p_retention.add_argument("--last", help="keep steps from the last "
+                             "this long, e.g. 10m, 2h, 1d, 1h30m "
+                             "(the same relative window as query --last)")
+    p_retention.add_argument("--since", help="keep steps at or after "
+                             "this ISO timestamp (with a timezone, e.g. "
+                             "2026-11-24T01:00:00Z; the same window as "
+                             "query --since)")
+    p_retention.add_argument("--until", help="keep steps at or before "
+                             "this ISO timestamp (with a timezone, e.g. "
+                             "2026-11-24T01:00:00Z; the same window as "
+                             "query --until)")
+
     args = parser.parse_args(argv)
     if args.command == "verify":
         return verify_cli(args.logfile)
@@ -1046,6 +1076,19 @@ def main(argv=None):
               % (action, result["compacted"], result["kept"],
                  (result["checkpoint_hash"] or "n/a")[:12],
                  (result["head_hash"] or "")[:12]))
+        return 0
+    if args.command == "retention":
+        try:
+            retention_log(args.logfile, as_json=args.as_json,
+                          keep_days=args.keep_days, keep_n=args.keep_n,
+                          last=args.last, since=args.since,
+                          until=args.until)
+        except ValueError as exc:
+            # A negative --keep-days / --keep-n, a bad --last value,
+            # a bad --since / --until value, --since after --until,
+            # or --last combined with --since / --until.
+            print("retention: %s" % exc, file=sys.stderr)
+            return 2
         return 0
     return 2
 

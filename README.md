@@ -310,8 +310,8 @@ checkpoint certifies about them, how many steps are in the log
 and how old they are, and what `blackbox compact --keep-days`
 and `--keep-n` would remove next, as dry runs — the same
 `session_retention` from `compact.py` the
-`summarize_retention` prompt formats, so the tool and the
-prompt always agree; with optional `keepDays` / `keepN` the
+`summarize_retention` prompt formats and `blackbox retention`
+prints, so the tool, the prompt and the CLI always agree; with optional `keepDays` / `keepN` the
 projections use those limits, and with `since` / `until` /
 `last` only the steps in that window are counted, the same
 window as `blackbox replay`, while the checkpoint line and the
@@ -687,6 +687,25 @@ would be removed without writing. The checkpoint certifies that N
 records existed up to a given head hash and were removed — it does
 not let anyone re-verify the removed records themselves; they are
 gone. Compaction works on `.jsonl` logs and `.db` stores.
+
+**Retention state.** `python -m blackbox retention data/run.jsonl`
+prints the session's retention state without an MCP client: whether
+an earlier compaction removed records and what the checkpoint
+certifies about them, how many steps are in the log and how old
+they are, and what `blackbox compact --keep-days` / `--keep-n`
+would remove next, as dry runs — the same retention lines the
+`summarize_retention` prompt prints, through the shared
+`format_retention` over `session_retention` from `compact.py`, so
+the CLI, the `blackbox_retention` tool and the prompt always agree.
+`--json` prints the same dict the tool returns instead of the
+report. `--keep-days` / `--keep-n` (defaults 30 / 1000) set the
+limits the projections dry-run against, and `--since` / `--until` /
+`--last` narrow only the step count to one window — the same window
+as `blackbox replay` — while the checkpoint line and the
+projections still describe the whole log. A negative limit, a bad
+bound, a reversed window, or `--last` combined with `--since` /
+`--until` exits with code 2. Read-only: asking for the state
+removes nothing. It works on `.jsonl` logs and `.db` stores.
 
 **Session aggregates.** `python -m blackbox aggregates data/run.jsonl`
 prints the session at a glance: step count, start/end and duration,
@@ -1956,7 +1975,13 @@ and `max_records` counts printed steps, not skipped ones.
   tool — the same retention lines (or `--json`, the same
   dict the tool returns) — so the retention state is
   readable without an MCP client, the way `blackbox
-  aggregates` mirrors the `blackbox_aggregates` tool.
+  aggregates` mirrors the `blackbox_aggregates` tool,
+  done (v0.89.0).
+  Next: a `blackbox://session/retention` resource serving the
+  same retention lines, the way `blackbox://session/aggregates`
+  serves the aggregates report — so a client can read the
+  retention state as a resource, without a tool call or a
+  prompt.
 
 ## Layout
 

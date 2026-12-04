@@ -134,6 +134,110 @@ def session_retention(path, keep_days=30, keep_n=1000, last=None,
     }
 
 
+def format_retention(data):
+    """Format a `session_retention` dict as readable lines.
+
+    The same lines the `summarize_retention` prompt prints and the
+    `blackbox_retention` tool returns as JSON — the checkpoint line,
+    the log-in-window (or log-now) line, and the dry-run retention
+    projections — so the prompt, the tool and `blackbox retention`
+    always agree. Pure formatting over the dict: no reading, no
+    writing.
+    """
+    windowed = data["windowed"]
+    if not data["steps"] and not data["compacted"]:
+        return ("No steps in this window." if windowed
+                else "No steps recorded yet.")
+    lines = []
+    if data["compacted"]:
+        head = data["head_hash"] or "?"
+        lines.append(
+            "Already compacted: %d record(s) were removed by "
+            "earlier compaction(s), certified by a checkpoint "
+            "(head hash %s..., cutoff %s, %s kept at the time)"
+            % (data["compacted_count"], head[:16],
+               data["cutoff_ts"] or "no date cutoff",
+               data["kept_count"]
+               if data["kept_count"] is not None else "?"))
+        if data["original_events"] is not None:
+            lines.append(
+                "  The checkpoint carries the dropped run's "
+                "totals: %s events, %s tokens"
+                % (data["original_events"],
+                   data["original_total_tokens"]
+                   if data["original_total_tokens"] is not None
+                   else "?"))
+    else:
+        lines.append(
+            "Never compacted: no checkpoint record — the full "
+            "history is still in the log.")
+    if data["steps"]:
+        lines.append(
+            "%s: %d step(s), oldest %s (%.1f days ago), "
+            "newest %s, spanning %.1f day(s)"
+            % ("Log in window" if windowed else "Log now",
+               data["steps"], data["oldest_ts"],
+               data["oldest_days_ago"], data["newest_ts"],
+               data["span_days"]))
+    else:
+        if windowed:
+            lines.append("Log in window: no steps — only the "
+                         "checkpoint.")
+        else:
+            lines.append("Log now: no steps left — only the "
+                         "checkpoint.")
+    lines.append("Retention projections (dry run — nothing is "
+                 "removed):")
+    for projection in data["projections"]:
+        if not projection["would_remove"]:
+            lines.append("  %s: would remove nothing (%d step(s) "
+                         "kept)" % (projection["rule"],
+                                    projection["kept"]))
+        else:
+            lines.append(
+                "  %s: would remove %d record(s), keep %d; the "
+                "new checkpoint would certify head hash %s..."
+                % (projection["rule"], projection["would_remove"],
+                   projection["kept"],
+                   (projection["head_hash"] or "")[:16]))
+    lines.append(
+        "Removed records are gone: the checkpoint certifies "
+        "only how many were removed and the head hash up to "
+        "which they existed — it cannot re-verify them.")
+    return "\n".join(lines)
+
+
+def retention_log(path, as_json=False, keep_days=30, keep_n=1000,
+                  last=None, since=None, until=None):
+    """Compute a log's retention state and print it.
+
+    --json prints the `session_retention` dict as JSON — the same
+    dict the `blackbox_retention` tool returns; otherwise the same
+    retention lines the `summarize_retention` prompt prints
+    (`format_retention` over `session_retention`), so the CLI, the
+    tool and the prompt always agree. keep_days / keep_n set the
+    limits the projections dry-run against (defaults 30 days /
+    1000 records, the same defaults as the tool); last / since /
+    until narrow only the step count to one window, the same
+    window as `blackbox replay`, while the checkpoint line and the
+    projections still describe the whole log. A negative keep_days
+    or keep_n, a bad bound, a reversed window, or --last combined
+    with --since / --until raises ValueError. Read-only: asking
+    for the state removes nothing. Returns the retention dict.
+    """
+    if keep_days < 0:
+        raise ValueError("keep_days must be a non-negative integer")
+    if keep_n < 0:
+        raise ValueError("keep_n must be a non-negative integer")
+    data = session_retention(path, keep_days=keep_days, keep_n=keep_n,
+                             last=last, since=since, until=until)
+    if as_json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return data
+    print(format_retention(data))
+    return data
+
+
 def compact_log(path, keep_days=None, keep_n=None, dry_run=False):
     """Compact a log, keeping recent records and checkpointing the rest.
 

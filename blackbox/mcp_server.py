@@ -224,7 +224,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .aggregates import (_window_records, cost_totals, format_aggregates,
                         session_aggregates)
-from .compact import _parse_ts, compact_log, session_retention
+from .compact import compact_log, format_retention, session_retention
 from .costs import cost_for
 from .otel import session_span, span_window
 from .query import _parse_bound, _record_cost, query_records
@@ -2641,76 +2641,16 @@ class MCPServer:
         window, because the projections are dry runs of
         `compact_log` on the log itself, the same dry runs
         `blackbox compact --dry-run` prints. The lines are the
-        `session_retention` dict from `compact.py` formatted for
-        the prompt, so the prompt and the `blackbox_retention`
-        tool always agree. Read-only — asking for the summary
-        removes nothing. A bad bound, a reversed window, or --last
-        combined with --since / --until raises ValueError.
+        `session_retention` dict from `compact.py` formatted by
+        `format_retention`, the same formatter `blackbox retention`
+        prints, so the prompt, the `blackbox_retention` tool and
+        the CLI always agree. Read-only — asking for the
+        summary removes nothing. A bad bound, a reversed window,
+        or --last combined with --since / --until raises ValueError.
         """
-        data = session_retention(self.log_path, keep_days=keep_days,
-                                 keep_n=keep_n, last=last,
-                                 since=since, until=until)
-        windowed = data["windowed"]
-        if not data["steps"] and not data["compacted"]:
-            return ("No steps in this window." if windowed
-                    else "No steps recorded yet.")
-        lines = []
-        if data["compacted"]:
-            head = data["head_hash"] or "?"
-            lines.append(
-                "Already compacted: %d record(s) were removed by "
-                "earlier compaction(s), certified by a checkpoint "
-                "(head hash %s..., cutoff %s, %s kept at the time)"
-                % (data["compacted_count"], head[:16],
-                   data["cutoff_ts"] or "no date cutoff",
-                   data["kept_count"]
-                   if data["kept_count"] is not None else "?"))
-            if data["original_events"] is not None:
-                lines.append(
-                    "  The checkpoint carries the dropped run's "
-                    "totals: %s events, %s tokens"
-                    % (data["original_events"],
-                       data["original_total_tokens"]
-                       if data["original_total_tokens"] is not None
-                       else "?"))
-        else:
-            lines.append(
-                "Never compacted: no checkpoint record — the full "
-                "history is still in the log.")
-        if data["steps"]:
-            lines.append(
-                "%s: %d step(s), oldest %s (%.1f days ago), "
-                "newest %s, spanning %.1f day(s)"
-                % ("Log in window" if windowed else "Log now",
-                   data["steps"], data["oldest_ts"],
-                   data["oldest_days_ago"], data["newest_ts"],
-                   data["span_days"]))
-        else:
-            if windowed:
-                lines.append("Log in window: no steps — only the "
-                             "checkpoint.")
-            else:
-                lines.append("Log now: no steps left — only the "
-                             "checkpoint.")
-        lines.append("Retention projections (dry run — nothing is "
-                     "removed):")
-        for projection in data["projections"]:
-            if not projection["would_remove"]:
-                lines.append("  %s: would remove nothing (%d step(s) "
-                             "kept)" % (projection["rule"],
-                                        projection["kept"]))
-            else:
-                lines.append(
-                    "  %s: would remove %d record(s), keep %d; the "
-                    "new checkpoint would certify head hash %s..."
-                    % (projection["rule"], projection["would_remove"],
-                       projection["kept"],
-                       (projection["head_hash"] or "")[:16]))
-        lines.append(
-            "Removed records are gone: the checkpoint certifies "
-            "only how many were removed and the head hash up to "
-            "which they existed — it cannot re-verify them.")
-        return "\n".join(lines)
+        return format_retention(session_retention(
+            self.log_path, keep_days=keep_days, keep_n=keep_n,
+            last=last, since=since, until=until))
 
     def _aggregates_lines(self, last=None, since=None, until=None):
         """The session's totals at a glance, as readable lines.

@@ -1,12 +1,18 @@
 """Compaction: retention with a hash-chain checkpoint, verify still passes."""
 
+import io
 import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 
 from blackbox import Recorder, compact_log
+from blackbox.__main__ import main
+from blackbox.compact import (format_retention, retention_log,
+                              session_retention)
+from blackbox.mcp_server import MCPServer
 from blackbox.recorder import GENESIS_PREV_HASH, _hash_record
 from blackbox.replay import load_records
 from blackbox.verify import verify
@@ -188,6 +194,124 @@ class CompactTest(unittest.TestCase):
         check = verify(self.path)
         self.assertTrue(check["ok"], check)
         self.assertEqual(check["records"], 5)  # checkpoint + 3 + summary
+
+
+class RetentionLogTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "run.jsonl")
+        _write_log(self.path, steps=5)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_text_report_never_compacted(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            data = retention_log(self.path)
+        self.assertEqual(data["steps"], 5)
+        self.assertFalse(data["compacted"])
+        text = out.getvalue()
+        self.assertIn("Never compacted: no checkpoint record", text)
+        self.assertIn("Log now: 5 step(s)", text)
+        self.assertIn("Retention projections (dry run", text)
+        self.assertIn("--keep-days 30: would remove nothing", text)
+        self.assertIn("--keep-n 1000: would remove nothing", text)
+
+    def test_json_output_round_trips(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            retention_log(self.path, as_json=True)
+        data = json.loads(out.getvalue())
+        expected = session_retention(self.path)
+        # oldest_days_ago is measured against now, so the two calls
+        # differ in the last bits; everything else must match.
+        data.pop("oldest_days_ago")
+        expected.pop("oldest_days_ago")
+        self.assertEqual(data, expected)
+        self.assertEqual(data["steps"], 5)
+        self.assertEqual(len(data["projections"]), 2)
+
+    def test_cli_retention_command(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["retention", self.path]), 0)
+        self.assertIn("Never compacted", out.getvalue())
+        self.assertIn("Log now: 5 step(s)", out.getvalue())
+
+    def test_cli_retention_json(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["retention", self.path, "--json"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["steps"], 5)
+
+    def test_cli_retention_window(self):
+        # The log was just recorded, so --last 1d matches every step
+        # but counts it as a window; a bare number, a reversed
+        # window, and --last combined with --since are all errors.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["retention", self.path, "--last", "1d"]), 0)
+        self.assertIn("Log in window: 5 step(s)", out.getvalue())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["retention", self.path, "--last", "10"]), 2)
+            self.assertEqual(
+                main(["retention", self.path, "--since",
+                      "2027-01-01T00:00:00Z", "--until",
+                      "2026-01-01T00:00:00Z"]), 2)
+            self.assertEqual(
+                main(["retention", self.path, "--last", "1d",
+                      "--since", "2026-11-01T00:00:00Z"]), 2)
+
+    def test_cli_retention_negative_limits(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["retention", self.path, "--keep-days", "-1"]), 2)
+            self.assertEqual(
+                main(["retention", self.path, "--keep-n", "-1"]), 2)
+
+    def test_compacted_log_reports_checkpoint(self):
+        compact_log(self.path, keep_n=2)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            data = retention_log(self.path)
+        self.assertTrue(data["compacted"])
+        self.assertEqual(data["compacted_count"], 3)
+        self.assertEqual(data["steps"], 2)
+        text = out.getvalue()
+        self.assertIn("Already compacted: 3 record(s) were removed",
+                      text)
+        self.assertIn("Log now: 2 step(s)", text)
+
+    def test_prompt_tool_and_cli_agree(self):
+        # The prompt's lines, the tool's dict and the CLI's report
+        # are the same computation: the server's _retention_lines
+        # must equal what retention_log prints, and format_retention
+        # over session_retention must equal both.
+        server = MCPServer(self.path, task="retention test")
+        try:
+            prompt_lines = server._retention_lines()
+        finally:
+            server.close()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            retention_log(self.path)
+        self.assertEqual(out.getvalue().strip(), prompt_lines)
+        self.assertEqual(
+            format_retention(session_retention(self.path)),
+            prompt_lines)
+
+    def test_works_on_sqlite_store(self):
+        db_path = os.path.join(self.tmp.name, "run.db")
+        _write_log(db_path, steps=5)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["retention", db_path]), 0)
+        self.assertIn("Log now: 5 step(s)", out.getvalue())
 
 
 if __name__ == "__main__":

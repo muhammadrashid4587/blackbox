@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-twelve tools:
+thirteen tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -15,6 +15,10 @@ twelve tools:
                       `blackbox costs`
     blackbox_aggregates
                       session totals, like `blackbox aggregates`
+    blackbox_errors   the session's error steps as JSON, grouped by
+                      type, tool and model with counts and step
+                      numbers, like the blackbox://session/errors
+                      resource
     blackbox_trace    one step's full record, or a bounded window of
                       consecutive steps around it, like the
                       blackbox://session/record/{seq} template
@@ -442,6 +446,36 @@ TOOLS = [
         },
     },
     {
+        "name": "blackbox_errors",
+        "description": ("The session's error steps as JSON, like the "
+                        "blackbox://session/errors resource: the "
+                        "error count, the error steps grouped by "
+                        "type, tool and model with counts and step "
+                        "numbers (groups newest first, step numbers "
+                        "newest first), and the error step numbers "
+                        "in log order. With no arguments the whole "
+                        "session; with 'since' / 'until' / 'last' "
+                        "only the steps in that window."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "since": {"type": "string",
+                          "description": "Keep steps at or after this "
+                                         "ISO 8601 timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or before this "
+                                         "ISO 8601 timestamp with a "
+                                         "timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the last this "
+                                        "long, a duration like 10m — "
+                                        "cannot be combined with since "
+                                        "or until"},
+            },
+        },
+    },
+    {
         "name": "blackbox_trace",
         "description": ("One step's full record as JSON, like the "
                         "blackbox://session/record/{seq} template: "
@@ -802,8 +836,8 @@ RESOURCES = [
                         "finds and the summarize_errors prompt "
                         "groups, through the shared "
                         "`session_errors` from aggregates.py, so "
-                        "the resource, the prompt and the CLI "
-                        "always agree. The same --since / --until "
+                        "the resource, the tool, the prompt and the "
+                        "CLI always agree. The same --since / --until "
                         "/ --last window as `blackbox query` rides "
                         "in the query string too, e.g. "
                         "blackbox://session/errors"
@@ -1627,6 +1661,8 @@ class MCPServer:
             return self._tool_cost(msg_id, arguments)
         if name == "blackbox_aggregates":
             return self._tool_aggregates(msg_id, arguments)
+        if name == "blackbox_errors":
+            return self._tool_errors(msg_id, arguments)
         if name == "blackbox_trace":
             return self._tool_trace(msg_id, arguments)
         if name == "blackbox_diff":
@@ -1879,6 +1915,49 @@ class MCPServer:
         agg = session_aggregates(records)
         return self._tool_result(msg_id, json.dumps(
             agg, indent=2, sort_keys=True))
+
+    def _tool_errors(self, msg_id, arguments):
+        """The session's error steps, grouped, as JSON.
+
+        The same computation — `session_errors` over
+        `_window_records` from aggregates.py — so the tool, the
+        blackbox://session/errors resource, the summarize_errors
+        prompt and `blackbox errors` always agree: the error
+        count, the error steps grouped by (type, tool, model)
+        with counts and step numbers (groups newest first, step
+        numbers newest first), and the error step numbers in log
+        order — the same errors `blackbox query --errors-only`
+        finds, so a session with no errors returns the empty
+        groups, not an error. With no arguments the whole
+        session is returned, the same dict `blackbox errors
+        --json` prints. With 'since' / 'until' / 'last' only
+        the steps in that window are grouped, the same window
+        as `blackbox errors` and the
+        blackbox://session/errors resource; the summary record
+        is never an error step, like the CLI. A bad bound, a
+        reversed window, --last combined with --since / --until,
+        or a wrongly typed argument is an INVALID_PARAMS error,
+        the tool-call analogue of the CLI's exit code 2.
+        Read-only: it removes or changes nothing.
+        """
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since), ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_errors %r must be a string"
+                              % flag)
+        try:
+            records = _window_records(
+                load_records(self.log_path),
+                last=last, since=since, until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        data = session_errors(records)
+        return self._tool_result(msg_id, json.dumps(
+            data, indent=2, sort_keys=True))
 
     def _tool_retention(self, msg_id, arguments):
         """The session's retention state, like `summarize_retention`.

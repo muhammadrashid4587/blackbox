@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes twelve tools: `blackbox_record` (append one step — same
+exposes thirteen tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back),
 `blackbox_query` (filter the session's steps — by type, model,
@@ -237,8 +237,21 @@ only the steps in that window, the same window as
 `blackbox aggregates`; a bad bound, a reversed window, `--last`
 combined with `--since` / `--until`, or a wrongly typed
 argument is an INVALID_PARAMS error, the tool-call analogue of
-the CLI's exit code 2), and `blackbox_trace` (one step's full
-record as JSON — the record for step `seq`, the same record the
+the CLI's exit code 2), `blackbox_errors` (the session's error
+steps as JSON — the error count, the error steps grouped by type,
+tool and model with counts and step numbers, groups newest first,
+step numbers newest first, and the error step numbers in log
+order, the same errors `blackbox query --errors-only` finds,
+through the shared `session_errors` from `aggregates.py`, so the
+tool, the `blackbox://session/errors` resource, the
+`summarize_errors` prompt and `blackbox errors` always agree; with
+no arguments the whole session, with `since` / `until` / `last`
+only the steps in that window, the same window as `blackbox
+errors`; a session with no errors returns the empty groups, not an
+error; a bad bound, a reversed window, `--last` combined with
+`--since` / `--until`, or a wrongly typed argument is an
+INVALID_PARAMS error, the tool-call analogue of the CLI's exit
+code 2), and `blackbox_trace` (one step's full record as JSON — the record for step `seq`, the same record the
 `blackbox://session/record/{seq}` template serves, so the tool
 and the template always agree — or with `before` / `after` a
 bounded window of consecutive steps around it, in log order,
@@ -385,8 +398,8 @@ numbers newest first, and the error step numbers in log order —
 the same errors `blackbox query --errors-only` finds and the
 `summarize_errors` prompt groups, through the shared
 `session_errors` from `aggregates.py`, so the resource, the
-prompt, `blackbox errors` and `blackbox query --errors-only`
-always agree. The same `--since` / `--until` /
+`blackbox_errors` tool, the prompt, `blackbox errors` and
+`blackbox query --errors-only` always agree. The same `--since` / `--until` /
 `--last` window as `blackbox query` rides in the query string
 too, e.g.
 `blackbox://session/errors?since=2026-11-24T01:00:00Z
@@ -782,7 +795,8 @@ the session's error steps grouped by type, tool and model, with
 counts and step numbers — groups newest first, step numbers newest
 first — the same grouping `blackbox query --errors-only` finds,
 through the shared `session_errors` from `aggregates.py`, so the
-command, the `blackbox://session/errors` resource and the
+command, the `blackbox://session/errors` resource, the
+`blackbox_errors` tool and the
 `summarize_errors` prompt always agree. `--json` prints the same
 grouping as JSON, and `--since` / `--until` / `--last` narrow the
 groups to one window, the same window as `blackbox query`. A
@@ -2110,7 +2124,27 @@ and `max_records` counts printed steps, not skipped ones.
   Next: a `blackbox_errors` MCP tool returning the same grouped
   errors as JSON, the way `blackbox_cost` returns the cost totals
   — so a client can ask for the failing steps as a tool call,
-  without a resource read or a prompt.
+  without a resource read or a prompt, done (v0.94.0).
+- Errors tool: a `blackbox_errors` MCP tool returning the same
+  grouped errors as JSON — the error count, the error steps
+  grouped by type, tool and model with counts and step numbers
+  (groups newest first, step numbers newest first), and the error
+  step numbers in log order — so a client can ask for the failing
+  steps as a tool call, without a resource read or a prompt,
+  reusing the shared `session_errors` from `aggregates.py`, so
+  the tool, the resource, the `summarize_errors` prompt and
+  `blackbox errors` always agree. It takes the same `--since` /
+  `--until` / `--last` window as `blackbox errors`, as tool
+  arguments, which narrows the session before the errors are
+  grouped. A bad bound, a reversed window, or `--last` combined
+  with `--since` / `--until` is an INVALID_PARAMS error, the
+  tool-call analogue of the CLI's exit code 2. Works on `.jsonl`
+  logs and `.db` stores, done (v0.94.0).
+  Next: a `blackbox://session/errors/tool/{tool}` resource
+  template serving one tool's error steps as JSON, the way
+  `blackbox://session/aggregates/tool/{tool}` serves one tool's
+  cost totals — so a client can read one tool's failures without
+  the whole error report.
 
 ## Layout
 

@@ -73,6 +73,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertEqual(names, ["blackbox_record", "blackbox_verify",
                                  "blackbox_replay", "blackbox_query",
                                  "blackbox_cost", "blackbox_aggregates",
+                                 "blackbox_errors",
                                  "blackbox_trace", "blackbox_diff",
                                  "blackbox_span", "blackbox_transcript",
                                  "blackbox_retention",
@@ -329,6 +330,104 @@ class MCPServerTest(unittest.TestCase):
                 {"last": "10m", "until": "2026-11-24T01:00:00Z"},
         ):
             response = _call(self.server, 2, "blackbox_cost", arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def _errors(self, msg_id, arguments):
+        response = _call(self.server, msg_id, "blackbox_errors",
+                         arguments)
+        self.assertNotIn("error", response)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(response["result"]["content"][0]["text"])
+
+    def test_errors_tool_returns_grouped_errors(self):
+        self._init()
+        self._seed_error_log()
+        result = self._errors(2, {})
+        # The same errors `blackbox query --errors-only` finds for
+        # this session: 4 error steps in 3 groups, groups newest
+        # first, step numbers newest first inside a group.
+        self.assertEqual(result["errors"], 4)
+        self.assertEqual(result["error_seqs"], [2, 4, 5, 6])
+        self.assertEqual(result["groups"], [
+            {"type": "model_call", "tool": "", "model": "other-model",
+             "count": 1, "seqs": [6]},
+            {"type": "tool_result", "tool": "fetch", "model": "",
+             "count": 2, "seqs": [5, 4]},
+            {"type": "tool_result", "tool": "search", "model": "",
+             "count": 1, "seqs": [2]},
+        ])
+
+    def test_errors_tool_agrees_with_resource_and_prompt_and_cli(self):
+        # The tool, the blackbox://session/errors resource, the
+        # summarize_errors prompt and `blackbox errors` read the
+        # same session_errors, so they agree field for field.
+        self._init()
+        self._seed_error_log()
+        result = self._errors(2, {})
+        from blackbox.aggregates import session_errors
+        self.assertEqual(result,
+                         session_errors(load_records(self.path)))
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/errors"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, result)
+        query = self._query(4, {"errorsOnly": True})
+        self.assertEqual(query["matched"], result["errors"])
+        self.assertEqual(
+            [r["seq"] for r in query["records"]],
+            result["error_seqs"])
+        lines = self.server._error_lines()
+        self.assertIn("4 error steps in 3 groups:", lines)
+        self.assertIn("model_call other-model: 1 error (seqs 6)",
+                      lines)
+
+    def test_errors_tool_empty_and_clean_sessions(self):
+        self._init()
+        result = self._errors(2, {})
+        self.assertEqual(result, {"errors": 0, "groups": [],
+                                  "error_seqs": []})
+        self._seed_cost_log()
+        result = self._errors(3, {})
+        self.assertEqual(result, {"errors": 0, "groups": [],
+                                  "error_seqs": []})
+
+    def test_errors_tool_window_narrows_the_session(self):
+        self._init()
+        self._seed_error_log()
+        # Every step was recorded just now, so last=1h keeps the
+        # whole session and a window ending in 2020 keeps none
+        # of it.
+        result = self._errors(2, {"last": "1h"})
+        self.assertEqual(result["errors"], 4)
+        self.assertEqual(len(result["groups"]), 3)
+        result = self._errors(3, {"until": "2020-01-01T00:00:00Z"})
+        self.assertEqual(result, {"errors": 0, "groups": [],
+                                  "error_seqs": []})
+        result = self._errors(4, {"since": "2020-01-01T00:00:00Z"})
+        self.assertEqual(result["errors"], 4)
+
+    def test_errors_tool_rejects_bad_arguments(self):
+        self._init()
+        self._seed_error_log()
+        for arguments in (
+                {"since": 5},  # must be a string
+                {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10},
+                {"since": ""},  # empty is not a timestamp
+                {"until": ""},
+                {"last": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},  # not a duration
+                {"since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"last": "10m", "since": "2026-11-24T01:00:00Z"},
+                {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = _call(self.server, 2, "blackbox_errors",
+                             arguments)
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
 
@@ -1012,8 +1111,9 @@ class MCPServerTest(unittest.TestCase):
         capabilities = response["result"]["capabilities"]
         self.assertIn("resources", capabilities)
         self.assertIn("prompts", capabilities)
+        from blackbox import __version__
         self.assertEqual(response["result"]["serverInfo"]["version"],
-                         "0.92.0")
+                         __version__)
 
     def test_resources_list(self):
         self._init()

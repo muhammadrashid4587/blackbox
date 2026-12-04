@@ -402,6 +402,61 @@ def cost_totals_log(path, as_json=False, last=None, since=None,
     return totals
 
 
+def format_errors(data):
+    """A session errors dict as a short human-readable report.
+
+    The same report `errors_log` prints: the error count and how
+    many groups, then each group — type, tool and model with its
+    count and step numbers, newest first — in the same order
+    `session_errors` returns them. A session with no errors says
+    so instead of printing an empty list. Returns the report as
+    one string."""
+    if not data["errors"]:
+        return "No error steps recorded yet."
+    lines = ["%d error steps in %d groups:"
+             % (data["errors"], len(data["groups"]))]
+    for group in data["groups"]:
+        name = group["type"]
+        if group["tool"]:
+            name += " " + group["tool"]
+        if group["model"]:
+            name += " " + group["model"]
+        lines.append("  %s: %d error%s (seqs %s)"
+                     % (name, group["count"],
+                        "s" if group["count"] != 1 else "",
+                        ", ".join(str(s) for s in group["seqs"])))
+    return "\n".join(lines)
+
+
+def errors_log(path, as_json=False, last=None, since=None,
+               until=None, now=None):
+    """Compute a log's error steps and print them.
+
+    --json prints the errors dict as JSON; otherwise a short
+    human-readable report. last is a relative window — a duration
+    string like "10m" or a timedelta — keeping only steps from the
+    last that long, as a lower bound of now minus the duration (now
+    defaults to the current UTC time, and is a parameter so tests can
+    fix it); a value that is not a duration raises ValueError.
+    since / until are ISO 8601 timestamps with a timezone, keeping
+    only steps in the closed window [since, until], the same window
+    as `blackbox query --since` / `--until`; a value that does not
+    parse or carries no timezone raises ValueError, as does --since
+    after --until, and --last cannot be combined with --since or
+    --until. The summary and checkpoint records are kept, so
+    `sampled_out` and `compacted_count` still describe the whole log.
+    Returns the errors dict."""
+    records = load_records(path)
+    records = _window_records(records, last=last, since=since,
+                              until=until, now=now)
+    data = session_errors(records)
+    if as_json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return data
+    print(format_errors(data))
+    return data
+
+
 def format_aggregates(agg):
     """A session aggregates dict as a short human-readable report.
 

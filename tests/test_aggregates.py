@@ -12,7 +12,8 @@ from datetime import datetime, timezone
 from blackbox import Recorder
 from blackbox.__main__ import main
 from blackbox.aggregates import (aggregates_log, cost_totals,
-                                  cost_totals_log, session_aggregates,
+                                  cost_totals_log, errors_log,
+                                  format_errors, session_aggregates,
                                   session_errors)
 
 
@@ -749,6 +750,173 @@ class AggregatesSinceUntilTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cost_totals_log(self.path, last="5m",
                             since="2026-11-22T10:01:00Z", now=NOW)
+
+
+class ErrorsLogTest(unittest.TestCase):
+    """`blackbox errors` prints the grouped errors as a report or
+    JSON, through the shared `session_errors` — the same
+    computation the blackbox://session/errors resource and the
+    summarize_errors prompt use, so the three always agree.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "run.jsonl")
+        records = [
+            _record(0, "model_call", {"model": "gpt-5", "prompt": "plan"},
+                    {"input": 1000, "output": 500},
+                    "2026-11-22T10:00:00Z"),
+            _record(1, "tool_call", {"tool": "search", "args": {"q": "x"}},
+                    None, "2026-11-22T10:01:00Z"),
+            _record(2, "tool_result", {"tool": "search",
+                                       "result": "error: timeout"},
+                    None, "2026-11-22T10:01:30Z"),
+            _record(3, "tool_result", {"tool": "fetch",
+                                       "result": "error: 404"},
+                    None, "2026-11-22T10:04:00Z"),
+            _record(4, "tool_result", {"tool": "fetch",
+                                       "result": "Error: 500"},
+                    None, "2026-11-22T10:04:30Z"),
+            _record(5, "model_call", {"model": "other-model",
+                                      "prompt": "p", "status": "error"},
+                    {"input": 100, "output": 50},
+                    "2026-11-22T10:05:00Z"),
+            _record(6, "summary", {"events": 6, "total_tokens": 1650},
+                    None, "2026-11-22T10:06:00Z"),
+        ]
+        with open(self.path, "w", encoding="utf-8") as f:
+            for record in records:
+                f.write(json.dumps(record) + "\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_report_groups_newest_first_with_seqs_newest_first(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            data = errors_log(self.path)
+        self.assertEqual(data["errors"], 4)
+        self.assertEqual(data["error_seqs"], [2, 3, 4, 5])
+        text = out.getvalue()
+        self.assertIn("4 error steps in 3 groups:", text)
+        # Groups newest first; step numbers inside a group newest
+        # first too.
+        self.assertIn("  model_call other-model: 1 error (seqs 5)",
+                      text)
+        self.assertIn("  tool_result fetch: 2 errors (seqs 4, 3)", text)
+        self.assertIn("  tool_result search: 1 error (seqs 2)", text)
+        self.assertLess(text.index("other-model"),
+                        text.index("tool_result fetch"))
+        self.assertLess(text.index("tool_result fetch"),
+                        text.index("tool_result search"))
+
+    def test_json_output_round_trips(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            errors_log(self.path, as_json=True)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["errors"], 4)
+        self.assertEqual(data["groups"][1],
+                         {"type": "tool_result", "tool": "fetch",
+                          "model": "", "count": 2, "seqs": [4, 3]})
+
+    def test_clean_session_says_so(self):
+        clean = os.path.join(self.tmp.name, "clean.jsonl")
+        with open(clean, "w", encoding="utf-8") as f:
+            for record in [_record(0, "tool_call",
+                                   {"tool": "search", "args": {}},
+                                   None, "2026-11-22T10:00:00Z"),
+                          _record(1, "summary", {"events": 1},
+                                  None, "2026-11-22T10:01:00Z")]:
+                f.write(json.dumps(record) + "\n")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            data = errors_log(clean)
+        self.assertEqual(data, {"errors": 0, "groups": [],
+                                "error_seqs": []})
+        self.assertEqual(out.getvalue().strip(),
+                         "No error steps recorded yet.")
+        self.assertEqual(format_errors(data),
+                         "No error steps recorded yet.")
+
+    def test_last_keeps_only_recent_errors(self):
+        # NOW is 10:06, so --last 5m keeps steps from 10:01 on —
+        # the 10:00 model call is out, all four errors are in.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            data = errors_log(self.path, last="5m", now=NOW)
+        self.assertEqual(data["errors"], 4)
+        with redirect_stdout(io.StringIO()):
+            data = errors_log(self.path, last="2m", now=NOW)
+        # From 10:04 on: the two fetch errors and the model error.
+        self.assertEqual(data["errors"], 3)
+        self.assertEqual(data["error_seqs"], [3, 4, 5])
+        self.assertNotIn("search", [g["tool"] for g in data["groups"]])
+
+    def test_since_until_narrows_to_the_window(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            data = errors_log(self.path,
+                              since="2026-11-22T10:01:00Z",
+                              until="2026-11-22T10:04:30Z")
+        self.assertEqual(data["errors"], 3)
+        self.assertEqual(data["error_seqs"], [2, 3, 4])
+        self.assertEqual(data["groups"][0]["tool"], "fetch")
+        self.assertIn("3 error steps in 2 groups:", out.getvalue())
+
+    def test_window_rejects_bad_bounds(self):
+        for bad in ("10", "1.5m", "0m", "", "next week"):
+            with self.assertRaises(ValueError):
+                errors_log(self.path, last=bad, now=NOW)
+        for bad in ("tomorrow", "2026-11-22T10:00:00", "", "10m"):
+            with self.assertRaises(ValueError):
+                errors_log(self.path, since=bad)
+            with self.assertRaises(ValueError):
+                errors_log(self.path, until=bad)
+        with self.assertRaises(ValueError):
+            errors_log(self.path, since="2026-11-22T10:05:00Z",
+                       until="2026-11-22T10:01:00Z")
+        with self.assertRaises(ValueError):
+            errors_log(self.path, last="5m",
+                       since="2026-11-22T10:01:00Z", now=NOW)
+
+    def test_cli_errors_command(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["errors", self.path]), 0)
+        self.assertIn("4 error steps in 3 groups:", out.getvalue())
+
+    def test_cli_errors_json(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["errors", self.path, "--json"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["errors"], 4)
+
+    def test_cli_errors_bad_window_exits_2(self):
+        # A bad --last value, a reversed window, and --last
+        # combined with --since are all usage errors, exit code 2.
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["errors", self.path, "--last", "10"]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--since",
+                      "2027-01-01T00:00:00Z", "--until",
+                      "2026-01-01T00:00:00Z"]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--last", "1d",
+                      "--since", "2026-11-01T00:00:00Z"]), 2)
+
+    def test_works_on_sqlite_store(self):
+        db_path = os.path.join(self.tmp.name, "run.db")
+        with Recorder(db_path, task="test") as rec:
+            rec.record("tool_result", {"tool": "fetch",
+                                       "result": "error: 404"})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            data = errors_log(db_path)
+        self.assertEqual(data["errors"], 1)
+        self.assertIn("1 error steps in 1 groups:", out.getvalue())
 
 
 if __name__ == "__main__":

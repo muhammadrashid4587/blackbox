@@ -385,7 +385,8 @@ numbers newest first, and the error step numbers in log order —
 the same errors `blackbox query --errors-only` finds and the
 `summarize_errors` prompt groups, through the shared
 `session_errors` from `aggregates.py`, so the resource, the
-prompt and the CLI always agree. The same `--since` / `--until` /
+prompt, `blackbox errors` and `blackbox query --errors-only`
+always agree. The same `--since` / `--until` /
 `--last` window as `blackbox query` rides in the query string
 too, e.g.
 `blackbox://session/errors?since=2026-11-24T01:00:00Z
@@ -776,6 +777,19 @@ prints the same breakdown as JSON. `cost_totals` in `aggregates.py`
 is the same computation as a pure function over a list of records,
 read-only.
 
+**Error steps.** `python -m blackbox errors data/run.jsonl` prints
+the session's error steps grouped by type, tool and model, with
+counts and step numbers — groups newest first, step numbers newest
+first — the same grouping `blackbox query --errors-only` finds,
+through the shared `session_errors` from `aggregates.py`, so the
+command, the `blackbox://session/errors` resource and the
+`summarize_errors` prompt always agree. `--json` prints the same
+grouping as JSON, and `--since` / `--until` / `--last` narrow the
+groups to one window, the same window as `blackbox query`. A
+session with no errors says so instead of printing an empty list.
+`session_errors` is the same computation as a pure function over a
+list of records, read-only.
+
 **Live tail.** `python -m blackbox watch data/run.jsonl` follows a
 live log and prints each new step as it lands, in the same format as
 the `blackbox replay` transcript, so a running agent's flight
@@ -843,7 +857,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 731 tests, all passing (`make test`).
+- 741 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2083,10 +2097,20 @@ and `max_records` counts printed steps, not skipped ones.
   combined with `--since` / `--until` is an INVALID_PARAMS
   error, the resource-read analogue of the CLI's exit code 2.
   Works on `.jsonl` logs and `.db` stores, done (v0.92.0).
-  Next: a `blackbox errors` CLI command printing the same
-  grouped errors as a report or `--json`, mirroring
-  `blackbox costs` / `blackbox aggregates`, so the grouped
-  errors are readable without an MCP client.
+- Errors CLI: a `blackbox errors` command printing the same
+  grouped errors as a report or `--json`, mirroring `blackbox
+  costs` / `blackbox aggregates`, so the grouped errors are
+  readable without an MCP client — reusing the shared
+  `session_errors` from `aggregates.py`, so the command, the
+  resource and the `summarize_errors` prompt always agree, with
+  the same `--since` / `--until` / `--last` window as `blackbox
+  query` and a bad bound, a reversed window, or `--last` combined
+  with `--since` / `--until` as a usage error, exit code 2. Works
+  on `.jsonl` logs and `.db` stores, done (v0.93.0).
+  Next: a `blackbox_errors` MCP tool returning the same grouped
+  errors as JSON, the way `blackbox_cost` returns the cost totals
+  — so a client can ask for the failing steps as a tool call,
+  without a resource read or a prompt.
 
 ## Layout
 

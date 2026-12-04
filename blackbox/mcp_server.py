@@ -954,7 +954,29 @@ PROMPTS = [
                         "steps: error results, repeated identical tool "
                         "calls, tool calls with no result, and steps "
                         "that had a secret redacted."),
-        "arguments": [],
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
     },
     {
         "name": "summarize_sampling",
@@ -1122,7 +1144,7 @@ SUMMARIZE_ANOMALIES_PROMPT = (
     "what the agent should have done differently. These findings "
     "are heuristics computed from the log, not a verdict — a "
     "repeated call may be a legitimate retry, and an error result "
-    "may be expected. Say so where it matters.\n\n"
+    "may be expected. Say so where it matters.{window}\n\n"
     "Anomalies found:\n{anomalies}\n\n"
     "Session transcript:\n{transcript}"
 )
@@ -2004,7 +2026,7 @@ class MCPServer:
             lines.append("Total priced cost: $%s" % _usd(total))
         return "\n".join(lines)
 
-    def _anomaly_lines(self):
+    def _anomaly_lines(self, last=None, since=None, until=None):
         """Suspicious steps in the session, as readable lines.
 
         Four heuristics, computed from the log (the summary record
@@ -2013,9 +2035,18 @@ class MCPServer:
         with identical arguments more than once, tool calls with no
         matching result, and steps that had a secret redacted before
         writing. A repeated call may be a legitimate retry, so the
-        prompt says to treat these as leads, not verdicts.
+        prompt says to treat these as leads, not verdicts. With
+        last / since / until only the steps in that window are
+        checked, through the shared `_window_records` — the same
+        window as `blackbox query` — so a suspicious step outside
+        the window is not in these findings, and the transcript
+        the prompt prints is the window's steps too. A bad bound,
+        a reversed window, or --last combined with --since /
+        --until raises ValueError.
         """
-        records = [r for r in load_records(self.log_path)
+        records = [r for r in _window_records(
+                       load_records(self.log_path),
+                       last=last, since=since, until=until)
                    if r.get("type") != "summary"]
         findings = []
         for record in records:
@@ -3243,9 +3274,46 @@ class MCPServer:
                               "content": {"type": "text", "text": text}}],
             })
         if name == "summarize_anomalies":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_anomalies %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox query` takes — so suspicious "
+                          "steps outside the window are not in these "
+                          "findings. The transcript below is the "
+                          "window's steps; the summary line at its "
+                          "end still totals the whole log."
+                          % ", ".join(parts))
+            try:
+                anomalies = self._anomaly_lines(last=last, since=since,
+                                                until=until)
+                transcript = self._transcript(last=last, since=since,
+                                              until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
             text = SUMMARIZE_ANOMALIES_PROMPT.format(
-                anomalies=self._anomaly_lines(),
-                transcript=self._transcript())
+                window=window, anomalies=anomalies,
+                transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

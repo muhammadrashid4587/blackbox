@@ -2739,7 +2739,10 @@ class MCPServerTest(unittest.TestCase):
             [a["name"] for a in prompts[1]["arguments"]],
             ["since", "until", "last"])
         self.assertFalse(prompts[1]["arguments"][0]["required"])
-        self.assertEqual(prompts[2]["arguments"], [])
+        self.assertEqual(
+            [a["name"] for a in prompts[2]["arguments"]],
+            ["since", "until", "last"])
+        self.assertFalse(prompts[2]["arguments"][0]["required"])
         self.assertEqual(prompts[3]["arguments"], [])
         self.assertEqual(prompts[4]["arguments"], [])
         self.assertEqual(prompts[5]["arguments"][0]["name"],
@@ -2900,6 +2903,65 @@ class MCPServerTest(unittest.TestCase):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_costs",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def _prompt_anomalies(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_anomalies",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_anomalies_window_narrows_findings(self):
+        self._init()
+        self._seed_query_log()
+        # One anomaly, the error tool_result at t2. A window from t1
+        # keeps it; a window ending at t1 drops it, and says so.
+        text = self._prompt_anomalies(2, {"since": self._t1})
+        self.assertIn("step 2: search returned an error result", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("since %s" % self._t1, text)
+        self.assertNotIn("gpt-5", text)  # t0 is outside the window
+        text = self._prompt_anomalies(
+            3, {"until": "2020-01-01T00:00:00Z"})
+        self.assertIn("No anomalies found", text)
+        self.assertIn("covers only the steps in the window", text)
+        # A relative window: the steps are an hour old, so the last
+        # 30 minutes keeps none and the last 2 hours keeps the error.
+        text = self._prompt_anomalies(4, {"last": "30m"})
+        self.assertIn("No anomalies found", text)
+        self.assertIn("last 30m", text)
+        text = self._prompt_anomalies(5, {"last": "2h"})
+        self.assertIn("step 2: search returned an error result", text)
+        # With no window the prompt is unchanged and says nothing
+        # about a window.
+        text = self._prompt_anomalies(6, {})
+        self.assertIn("step 2: search returned an error result", text)
+        self.assertNotIn("covers only the steps in the window", text)
+
+    def test_prompts_get_summarize_anomalies_rejects_bad_window(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"since": 5},  # must be a string
+                {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10},
+                {"since": ""},  # empty is not a timestamp
+                {"until": ""},
+                {"last": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},  # not a duration
+                {"since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"last": "10m", "since": "2026-11-24T01:00:00Z"},
+                {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_anomalies",
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)

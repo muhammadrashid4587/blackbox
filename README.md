@@ -428,9 +428,14 @@ window's steps. A third prompt,
 `summarize_anomalies`, hands the client a prompt for the session's
 suspicious steps: error results, repeated identical tool calls,
 tool calls with no result, and steps where a secret was redacted
-before writing. The findings are heuristics computed from the log,
-and the prompt says to treat them as leads, not verdicts — a
-repeated call may be a legitimate retry. A fourth prompt,
+before writing. It takes optional `since` / `until` / `last`
+arguments that narrow the findings to one window — the same window
+as `blackbox query` — so a client can summarise one window's
+suspicious steps; the prompt says it covers only the window, and
+the transcript in it is the window's steps. The findings are
+heuristics computed from the log, and the prompt says to treat them
+as leads, not verdicts — a repeated call may be a legitimate retry.
+A fourth prompt,
 `summarize_sampling`, hands the client a prompt for the session's
 tail-sampling decisions: kept vs sampled-out counts, which
 triggers fired, parent gaps, and a per-model / per-type breakdown
@@ -740,7 +745,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 679 tests, all passing (`make test`).
+- 681 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -1787,10 +1792,29 @@ and `max_records` counts printed steps, not skipped ones.
   INVALID_PARAMS error, the prompt analogue of the CLI's
   exit code 2. Works on `.jsonl` logs and `.db` stores,
   done (v0.82.0).
-  Next: a `--since` / `--until` / `--last` window for the
+- A `--since` / `--until` / `--last` window for the
   `summarize_anomalies` prompt, so a client can summarise one
   window's suspicious steps the same way the errors prompt
-  summarises one window's failures.
+  summarises one window's failures: the prompt takes the same
+  `since` / `until` / `last` arguments, narrows the session
+  first through the shared `_window_records` from
+  `aggregates.py`, then runs the same four anomaly heuristics
+  on the window's steps — error results, repeated identical
+  tool calls, tool calls with no result, and redacted secrets —
+  so the prompt and the query command always agree, and the
+  transcript in the prompt is the window's steps too, so the
+  client sees the suspicious steps in context; the prompt says
+  it covers only the window, and the summary line at the
+  transcript's end still totals the whole log. A bad bound,
+  a reversed window, `--last` combined with `--since` /
+  `--until`, or a wrongly typed argument is an
+  INVALID_PARAMS error, the prompt analogue of the CLI's
+  exit code 2. Works on `.jsonl` logs and `.db` stores,
+  done (v0.83.0).
+  Next: a `--since` / `--until` / `--last` window for the
+  `summarize_sampling` prompt, so a client can summarise one
+  window's tail-sampling decisions the same way the anomalies
+  prompt summarises one window's suspicious steps.
 
 ## Layout
 
@@ -1890,5 +1914,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            679 tests, all passing
+tests/            681 tests, all passing
 ```

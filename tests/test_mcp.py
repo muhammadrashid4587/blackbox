@@ -2755,6 +2755,10 @@ class MCPServerTest(unittest.TestCase):
                          "other_path")
         self.assertTrue(prompts[5]["arguments"][0]["required"])
         self.assertEqual(
+            [a["name"] for a in prompts[5]["arguments"]],
+            ["other_path", "since", "until", "last"])
+        self.assertFalse(prompts[5]["arguments"][1]["required"])
+        self.assertEqual(
             [a["name"] for a in prompts[6]["arguments"]],
             ["keep_days", "keep_n"])
         self.assertFalse(prompts[6]["arguments"][0]["required"])
@@ -3511,6 +3515,125 @@ class MCPServerTest(unittest.TestCase):
                       "arguments": {"other_path": os.path.join(
                           self.tmp.name, "nope.jsonl")}}))
         self.assertEqual(response["error"]["code"], -32602)
+
+    def _prompt_diff(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_diff",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_diff_window_narrows_diff(self):
+        self._init()
+        # Four steps an hour ago, one second apart; run B differs
+        # at steps 1 and 2 (a different query, a different result).
+        from datetime import timedelta
+        base = datetime.now(timezone.utc) - timedelta(hours=1)
+        stamps = []
+        for i in range(4):
+            stamps.append((base + timedelta(seconds=i)).isoformat()
+                          .replace("+00:00", "Z"))
+        rec = self.server.recorder
+        rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                   tokens={"input": 1200, "output": 340}, ts=stamps[0])
+        rec.record("tool_call",
+                   {"tool": "search", "args": {"query": "mcp"}},
+                   ts=stamps[1])
+        rec.record("tool_result",
+                   {"tool": "search", "result": "3 results"},
+                   ts=stamps[2])
+        rec.record("model_call", {"model": "gpt-5", "prompt": "again"},
+                   tokens={"input": 100, "output": 50}, ts=stamps[3])
+        other = os.path.join(self.tmp.name, "other.jsonl")
+        with Recorder(other) as rec_b:
+            rec_b.record("model_call",
+                         {"model": "gpt-5", "prompt": "hi"},
+                         tokens={"input": 1200, "output": 340},
+                         ts=stamps[0])
+            rec_b.record("tool_call",
+                         {"tool": "search", "args": {"query": "other"}},
+                         ts=stamps[1])
+            rec_b.record("tool_result",
+                         {"tool": "search", "result": "different"},
+                         ts=stamps[2])
+            rec_b.record("model_call",
+                         {"model": "gpt-5", "prompt": "again"},
+                         tokens={"input": 100, "output": 50},
+                         ts=stamps[3])
+        # No window: the whole four-step diff, changed at 1 and 2.
+        text = self._prompt_diff(2, {"other_path": other})
+        self.assertIn("Run A (this session): 4 steps, 1690 tokens; "
+                      "run B (other run): 4 steps, 1690 tokens "
+                      "(token diff +0)", text)
+        self.assertIn("CHANGED step 1:", text)
+        self.assertIn("CHANGED step 2:", text)
+        self.assertNotIn("covers only the steps in the window", text)
+        # A window from the tool_result keeps steps 2-3: only the
+        # result differs there, so the windowed diff has one
+        # changed step, at window position 0.
+        text = self._prompt_diff(3, {"other_path": other,
+                                     "since": stamps[2]})
+        self.assertIn("Run A (this session): 2 steps, 150 tokens; "
+                      "run B (other run): 2 steps, 150 tokens "
+                      "(token diff +0)", text)
+        self.assertIn("CHANGED step 0:", text)
+        self.assertNotIn("CHANGED step 1:", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("since %s" % stamps[2], text)
+        self.assertIn("tool_result  search -> 3 results", text)
+        self.assertIn("model_call  model=gpt-5", text)
+        self.assertNotIn("tool_call", text)
+        # A window holding only the first step diffs just it —
+        # and the first step matches, so the runs are identical.
+        text = self._prompt_diff(4, {"other_path": other,
+                                     "until": stamps[0]})
+        self.assertIn("IDENTICAL: 1 steps match", text)
+        # A relative window: the steps are an hour old, so the
+        # last 30 minutes keeps none and the last 2 hours keeps
+        # them all.
+        text = self._prompt_diff(5, {"other_path": other,
+                                     "last": "30m"})
+        self.assertIn("No steps in either run.", text)
+        self.assertIn("last 30m", text)
+        text = self._prompt_diff(6, {"other_path": other,
+                                     "last": "2h"})
+        self.assertIn("Run A (this session): 4 steps, 1690 tokens; "
+                      "run B (other run): 4 steps, 1690 tokens "
+                      "(token diff +0)", text)
+        self.assertIn("CHANGED step 1:", text)
+        self.assertIn("CHANGED step 2:", text)
+
+    def test_prompts_get_summarize_diff_rejects_bad_window(self):
+        self._init()
+        self._record_session()
+        other = os.path.join(self.tmp.name, "other.jsonl")
+        self._write_other_run(other)
+        for arguments in (
+                {"other_path": other, "since": 5},  # must be a string
+                {"other_path": other,
+                 "until": ["2020-01-01T00:00:00Z"]},
+                {"other_path": other, "last": 10},
+                {"other_path": other, "since": ""},  # not a timestamp
+                {"other_path": other, "until": ""},
+                {"other_path": other, "last": ""},
+                {"other_path": other,
+                 "since": "2026-11-24T01:00:00"},  # no timezone
+                {"other_path": other, "last": "10x"},  # not a duration
+                {"other_path": other,
+                 "since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"other_path": other, "last": "10m",
+                 "since": "2026-11-24T01:00:00Z"},
+                {"other_path": other, "last": "10m",
+                 "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_diff",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_prompts_get_summarize_retention(self):
         self._init()

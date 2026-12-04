@@ -465,7 +465,12 @@ and another run: changed, added and removed steps (position by
 position, like `blackbox diff`), per-model token and cost deltas,
 and new vs fixed errors, with both transcripts included so the
 client can see the change in context. It takes the other run's
-log path as its `other_path` argument (.jsonl or .db).
+log path as its `other_path` argument (.jsonl or .db). It takes
+optional `since` / `until` / `last` arguments that narrow the
+diff to one window — the same window as `blackbox diff`, applied
+to both runs — so a client can summarise one window's diff; the
+prompt says it covers only the window, and the transcripts in it
+are the window's steps.
 A seventh prompt, `summarize_retention`, hands the client a
 prompt for the session's retention state: what earlier
 compactions already removed (and what the checkpoint certifies
@@ -1862,10 +1867,28 @@ and `max_records` counts printed steps, not skipped ones.
   typed argument is an INVALID_PARAMS error, the prompt
   analogue of the CLI's exit code 2. Works on `.jsonl` logs
   and `.db` stores, done (v0.85.0).
-  Next: a `--since` / `--until` / `--last` window for the
+- A `--since` / `--until` / `--last` window for the
   `summarize_diff` prompt, so a client can summarise one
   window's diff the same way the trace prompt summarises one
-  window's causal trace.
+  window's causal trace: the prompt takes the same `since` /
+  `until` / `last` arguments, narrows both runs first through
+  the shared `_window_records` from `aggregates.py`, then
+  compares the window's steps position by position with the
+  same `diff_records` from `replay.py` — a step outside the
+  window cannot make the runs look different — so the prompt
+  and `blackbox diff` always agree, and both transcripts in
+  the prompt are the window's steps too, so the client sees
+  the change in context; the prompt says it covers only the
+  window, and the summary line at each transcript's end still
+  totals the whole log. A bad bound, a reversed window,
+  `--last` combined with `--since` / `--until`, or a wrongly
+  typed argument is an INVALID_PARAMS error, the prompt
+  analogue of the CLI's exit code 2. Works on `.jsonl` logs
+  and `.db` stores, done (v0.86.0).
+  Next: a `--since` / `--until` / `--last` window for the
+  `summarize_retention` prompt, so a client can summarise one
+  window's retention state the same way the diff prompt
+  summarises one window's diff.
 
 ## Layout
 

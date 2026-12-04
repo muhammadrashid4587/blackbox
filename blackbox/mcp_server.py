@@ -1054,6 +1054,27 @@ PROMPTS = [
                                 "session against."),
                 "required": True,
             },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
         ],
     },
     {
@@ -1245,7 +1266,8 @@ SUMMARIZE_DIFF_PROMPT = (
     "bill; calls with no input/output token split, or a model "
     "with no published price, are unpriced, never guessed. "
     "Error steps are compared by position: a new error is one "
-    "run B has where run A had none, a fixed error the reverse.\n\n"
+    "run B has where run A had none, a fixed error the reverse."
+    "{window}\n\n"
     "Diff:\n{diff}\n\n"
     "Run A transcript (this session):\n{transcript_a}\n\n"
     "Run B transcript (other run):\n{transcript_b}"
@@ -2343,7 +2365,8 @@ class MCPServer:
         _tree_lines(roots, 0, lines)
         return "\n".join(lines)
 
-    def _diff_lines(self, other_path):
+    def _diff_lines(self, other_path, last=None, since=None,
+                    until=None):
         """What changed between this session (run A) and another
         run (run B), as readable lines.
 
@@ -2358,10 +2381,25 @@ class MCPServer:
         compared by position too: an error run B has where run A
         had none is new, one run A had that run B does not is
         fixed. The summary record is skipped in both runs — it is
-        bookkeeping, not a step.
+        bookkeeping, not a step. With last / since / until only
+        the steps in that window are compared, through the shared
+        `_window_records` — the same window as `blackbox diff`,
+        applied to both runs, so the prompt, the tool and the CLI
+        report always agree; a step outside the window cannot
+        make the runs look different. A bad bound, a reversed
+        window, or --last combined with --since / --until raises
+        ValueError.
         """
-        records_a = load_records(self.log_path)
-        records_b = load_records(other_path)
+        try:
+            records_a = load_records(self.log_path)
+            records_b = load_records(other_path)
+        except (OSError, ValueError) as exc:
+            raise ValueError("cannot read the other run's log %r: %s"
+                             % (other_path, exc))
+        records_a = _window_records(records_a, last=last,
+                                    since=since, until=until)
+        records_b = _window_records(records_b, last=last,
+                                    since=since, until=until)
         steps_a = [r for r in records_a if r["type"] != "summary"]
         steps_b = [r for r in records_b if r["type"] != "summary"]
         if not steps_a and not steps_b:
@@ -3483,18 +3521,58 @@ class MCPServer:
                     msg_id, INVALID_PARAMS,
                     "summarize_diff needs an 'other_path' argument: "
                     "the path of the second run's log")
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_diff %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox diff` takes — so steps outside "
+                          "the window are not in this diff. The "
+                          "transcripts below are the window's steps; "
+                          "the summary line at each transcript's end "
+                          "still totals the whole log."
+                          % ", ".join(parts))
             try:
-                diff_text = self._diff_lines(other_path)
+                transcript_a = self._transcript(last=last, since=since,
+                                                until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            try:
+                diff_text = self._diff_lines(other_path, last=last,
+                                             since=since, until=until)
                 other_transcript = "\n".join(
                     format_record(r)
-                    for r in load_records(other_path))
-            except (OSError, ValueError) as exc:
-                return _error(
-                    msg_id, INVALID_PARAMS,
-                    "cannot read run B (%s): %s" % (other_path, exc))
+                    for r in _window_records(load_records(other_path),
+                                             last=last, since=since,
+                                             until=until))
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read run B (%s): %s"
+                              % (other_path, exc))
             text = SUMMARIZE_DIFF_PROMPT.format(
-                diff=diff_text,
-                transcript_a=self._transcript(),
+                window=window, diff=diff_text,
+                transcript_a=transcript_a,
                 transcript_b=other_transcript)
             return _result(msg_id, {
                 "description": description,

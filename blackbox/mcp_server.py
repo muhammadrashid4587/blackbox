@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-eleven tools:
+twelve tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -28,6 +28,12 @@ eleven tools:
                       bounded window of consecutive lines around
                       it, like the
                       blackbox://session/transcript/{seq} template
+    blackbox_retention
+                      the session's retention state as JSON — what
+                      earlier compactions removed, how much history
+                      is still in the log, and what `blackbox
+                      compact` would remove next, like the
+                      summarize_retention prompt
 
 It also exposes the session as five resources, seven resource
 templates, and nine prompts:
@@ -218,7 +224,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .aggregates import (_window_records, cost_totals, format_aggregates,
                         session_aggregates)
-from .compact import _parse_ts, compact_log
+from .compact import _parse_ts, compact_log, session_retention
 from .costs import cost_for
 from .otel import session_span, span_window
 from .query import _parse_bound, _record_cost, query_records
@@ -552,6 +558,48 @@ TOOLS = [
                                         "or until"},
             },
             "required": ["seq"],
+        },
+    },
+    {
+        "name": "blackbox_retention",
+        "description": ("The session's retention state as JSON, like "
+                        "the summarize_retention prompt: what earlier "
+                        "compactions removed (certified by the "
+                        "checkpoint — the removed count and the head "
+                        "hash, never the removed records), how much "
+                        "history is still in the log and how old it "
+                        "is, and what `blackbox compact --keep-days` "
+                        "and `--keep-n` would remove next, as dry "
+                        "runs. With 'keepDays' / 'keepN' the "
+                        "projections use those limits; with 'since' / "
+                        "'until' / 'last' only the steps in that "
+                        "window are counted, while the checkpoint "
+                        "line and the projections still describe the "
+                        "whole log."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keepDays": {"type": "integer",
+                             "description": "Project --keep-days with "
+                                            "this many days (default "
+                                            "30)"},
+                "keepN": {"type": "integer",
+                          "description": "Project --keep-n with this "
+                                         "many records (default 1000)"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or after this "
+                                         "ISO 8601 timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or before this "
+                                         "ISO 8601 timestamp with a "
+                                         "timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the last this "
+                                        "long, a duration like 10m — "
+                                        "cannot be combined with since "
+                                        "or until"},
+            },
         },
     },
     {
@@ -1476,6 +1524,8 @@ class MCPServer:
             return self._tool_span(msg_id, arguments)
         if name == "blackbox_transcript":
             return self._tool_transcript(msg_id, arguments)
+        if name == "blackbox_retention":
+            return self._tool_retention(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -1718,6 +1768,54 @@ class MCPServer:
         agg = session_aggregates(records)
         return self._tool_result(msg_id, json.dumps(
             agg, indent=2, sort_keys=True))
+
+    def _tool_retention(self, msg_id, arguments):
+        """The session's retention state, like `summarize_retention`.
+
+        The same computation — `session_retention` from compact.py —
+        so the tool and the prompt always agree: what earlier
+        compactions removed (and what the checkpoint certifies —
+        the removed count and the head hash, never the removed
+        records themselves), how much history is still in the log
+        and how old it is, and what `blackbox compact --keep-days`
+        / `--keep-n` would remove next, as dry runs. With no
+        arguments the whole session, with 'keepDays' / 'keepN' the
+        projections use those limits instead of the defaults
+        (30 days / 1000 records), and with 'since' / 'until' /
+        'last' only the steps in that window are counted, the same
+        window as `blackbox replay`; the checkpoint line and the
+        projections still describe the whole log, not just the
+        window. A bad bound, a reversed window, --last combined
+        with --since / --until, or a wrongly typed argument is an
+        INVALID_PARAMS error, the tool-call analogue of the CLI's
+        exit code 2. Read-only: it removes or changes nothing.
+        """
+        keep_days = arguments.get("keepDays", 30)
+        keep_n = arguments.get("keepN", 1000)
+        for label, value in (("keepDays", keep_days),
+                             ("keepN", keep_n)):
+            if (not isinstance(value, int) or isinstance(value, bool)
+                    or value < 0):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_retention %r must be a "
+                              "non-negative integer" % label)
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since), ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_retention %r must be a string"
+                              % flag)
+        try:
+            data = session_retention(
+                self.log_path, keep_days=keep_days, keep_n=keep_n,
+                last=last, since=since, until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        return self._tool_result(msg_id, json.dumps(
+            data, indent=2, sort_keys=True))
 
     def _tool_trace(self, msg_id, arguments):
         """One step's full record, or a bounded window of
@@ -2542,56 +2640,51 @@ class MCPServer:
         projections still describe the whole log, not just the
         window, because the projections are dry runs of
         `compact_log` on the log itself, the same dry runs
-        `blackbox compact --dry-run` prints. Read-only — asking
-        for the summary removes nothing. A bad bound, a reversed
-        window, or --last combined with --since / --until raises
-        ValueError.
+        `blackbox compact --dry-run` prints. The lines are the
+        `session_retention` dict from `compact.py` formatted for
+        the prompt, so the prompt and the `blackbox_retention`
+        tool always agree. Read-only — asking for the summary
+        removes nothing. A bad bound, a reversed window, or --last
+        combined with --since / --until raises ValueError.
         """
-        records = _window_records(load_records(self.log_path),
-                                  last=last, since=since, until=until)
-        windowed = (last is not None or since is not None
-                    or until is not None)
-        checkpoint = (records[0]
-                      if records and records[0].get("type") == "checkpoint"
-                      else None)
-        steps = [r for r in records
-                 if r["type"] not in ("summary", "checkpoint")]
-        if not steps and checkpoint is None:
+        data = session_retention(self.log_path, keep_days=keep_days,
+                                 keep_n=keep_n, last=last,
+                                 since=since, until=until)
+        windowed = data["windowed"]
+        if not data["steps"] and not data["compacted"]:
             return ("No steps in this window." if windowed
                     else "No steps recorded yet.")
         lines = []
-        if checkpoint is not None:
-            payload = checkpoint.get("payload") or {}
-            head = payload.get("head_hash") or "?"
+        if data["compacted"]:
+            head = data["head_hash"] or "?"
             lines.append(
                 "Already compacted: %d record(s) were removed by "
                 "earlier compaction(s), certified by a checkpoint "
                 "(head hash %s..., cutoff %s, %s kept at the time)"
-                % (payload.get("compacted_count", 0), head[:16],
-                   payload.get("cutoff_ts") or "no date cutoff",
-                   payload.get("kept_count", "?")))
-            if payload.get("original_events") is not None:
+                % (data["compacted_count"], head[:16],
+                   data["cutoff_ts"] or "no date cutoff",
+                   data["kept_count"]
+                   if data["kept_count"] is not None else "?"))
+            if data["original_events"] is not None:
                 lines.append(
                     "  The checkpoint carries the dropped run's "
                     "totals: %s events, %s tokens"
-                    % (payload["original_events"],
-                       payload.get("original_total_tokens", "?")))
+                    % (data["original_events"],
+                       data["original_total_tokens"]
+                       if data["original_total_tokens"] is not None
+                       else "?"))
         else:
             lines.append(
                 "Never compacted: no checkpoint record — the full "
                 "history is still in the log.")
-        if steps:
-            oldest = _parse_ts(steps[0]["ts"], steps[0]["seq"])
-            newest = _parse_ts(steps[-1]["ts"], steps[-1]["seq"])
-            now = datetime.now(timezone.utc)
+        if data["steps"]:
             lines.append(
                 "%s: %d step(s), oldest %s (%.1f days ago), "
                 "newest %s, spanning %.1f day(s)"
                 % ("Log in window" if windowed else "Log now",
-                   len(steps), steps[0]["ts"],
-                   (now - oldest).total_seconds() / 86400,
-                   steps[-1]["ts"],
-                   (newest - oldest).total_seconds() / 86400))
+                   data["steps"], data["oldest_ts"],
+                   data["oldest_days_ago"], data["newest_ts"],
+                   data["span_days"]))
         else:
             if windowed:
                 lines.append("Log in window: no steps — only the "
@@ -2601,20 +2694,18 @@ class MCPServer:
                              "checkpoint.")
         lines.append("Retention projections (dry run — nothing is "
                      "removed):")
-        for label, kwargs in (
-                ("--keep-days %d" % keep_days,
-                 {"keep_days": keep_days}),
-                ("--keep-n %d" % keep_n, {"keep_n": keep_n})):
-            result = compact_log(self.log_path, dry_run=True, **kwargs)
-            if not result["changed"]:
+        for projection in data["projections"]:
+            if not projection["would_remove"]:
                 lines.append("  %s: would remove nothing (%d step(s) "
-                             "kept)" % (label, result["kept"]))
+                             "kept)" % (projection["rule"],
+                                        projection["kept"]))
             else:
                 lines.append(
                     "  %s: would remove %d record(s), keep %d; the "
                     "new checkpoint would certify head hash %s..."
-                    % (label, result["compacted"], result["kept"],
-                       (result["head_hash"] or "")[:16]))
+                    % (projection["rule"], projection["would_remove"],
+                       projection["kept"],
+                       (projection["head_hash"] or "")[:16]))
         lines.append(
             "Removed records are gone: the checkpoint certifies "
             "only how many were removed and the head hash up to "

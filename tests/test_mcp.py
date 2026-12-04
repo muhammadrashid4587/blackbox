@@ -75,6 +75,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_cost", "blackbox_aggregates",
                                  "blackbox_trace", "blackbox_diff",
                                  "blackbox_span", "blackbox_transcript",
+                                 "blackbox_retention",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -3794,6 +3795,144 @@ class MCPServerTest(unittest.TestCase):
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
+
+    def _retention(self, msg_id, arguments):
+        response = _call(self.server, msg_id, "blackbox_retention",
+                         arguments)
+        self.assertNotIn("error", response)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(response["result"]["content"][0]["text"])
+
+    def test_retention_tool_returns_state(self):
+        self._init()
+        self._record_session()
+        data = self._retention(6, {})
+        self.assertFalse(data["compacted"])
+        self.assertEqual(data["compacted_count"], 0)
+        self.assertIsNone(data["head_hash"])
+        self.assertFalse(data["windowed"])
+        self.assertEqual(data["steps"], 4)
+        self.assertIsNotNone(data["oldest_ts"])
+        self.assertIsNotNone(data["newest_ts"])
+        self.assertAlmostEqual(data["span_days"], 0.0, places=3)
+        self.assertEqual(data["projections"], [
+            {"rule": "--keep-days 30", "would_remove": 0, "kept": 4,
+             "head_hash": None},
+            {"rule": "--keep-n 1000", "would_remove": 0, "kept": 4,
+             "head_hash": None},
+        ])
+
+    def test_retention_tool_keep_n_argument(self):
+        self._init()
+        self._record_session()
+        data = self._retention(6, {"keepN": 2})
+        self.assertEqual(data["projections"][0],
+                         {"rule": "--keep-days 30", "would_remove": 0,
+                          "kept": 4, "head_hash": None})
+        self.assertEqual(data["projections"][1]["rule"], "--keep-n 2")
+        self.assertEqual(data["projections"][1]["would_remove"], 2)
+        self.assertEqual(data["projections"][1]["kept"], 2)
+        self.assertIsNotNone(data["projections"][1]["head_hash"])
+
+    def test_retention_tool_compacted(self):
+        self._init()
+        self._record_session()
+        self.server.close()
+        from blackbox.compact import compact_log
+        result = compact_log(self.path, keep_n=2)
+        self.assertTrue(result["changed"])
+        self.server = MCPServer(self.path, task="mcp test")
+        self._init()
+        data = self._retention(2, {})
+        self.assertTrue(data["compacted"])
+        self.assertEqual(data["compacted_count"], 2)
+        self.assertIsNotNone(data["head_hash"])
+        self.assertEqual(data["kept_count"], 2)
+        self.assertEqual(data["original_events"], 4)
+        self.assertEqual(data["original_total_tokens"], 1690)
+        self.assertEqual(data["steps"], 2)
+        self.assertEqual(data["projections"][1]["would_remove"], 0)
+
+    def test_retention_tool_empty_session(self):
+        self._init()
+        data = self._retention(2, {})
+        self.assertFalse(data["compacted"])
+        self.assertEqual(data["steps"], 0)
+        self.assertIsNone(data["oldest_ts"])
+        self.assertIsNone(data["newest_ts"])
+        self.assertIsNone(data["span_days"])
+        self.assertEqual(data["projections"][0]["kept"], 0)
+
+    def test_retention_tool_window_narrows_step_count(self):
+        self._init()
+        # Four steps an hour ago, one second apart.
+        from datetime import timedelta
+        base = datetime.now(timezone.utc) - timedelta(hours=1)
+        stamps = []
+        for i in range(4):
+            stamps.append((base + timedelta(seconds=i)).isoformat()
+                          .replace("+00:00", "Z"))
+        rec = self.server.recorder
+        rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                   tokens={"input": 1200, "output": 340}, ts=stamps[0])
+        rec.record("tool_call",
+                   {"tool": "search", "args": {"query": "mcp"}},
+                   ts=stamps[1])
+        rec.record("tool_result",
+                   {"tool": "search", "result": "3 results"},
+                   ts=stamps[2])
+        rec.record("model_call", {"model": "gpt-5", "prompt": "again"},
+                   tokens={"input": 100, "output": 50}, ts=stamps[3])
+        # A window from the tool_result keeps steps 2-3, but the
+        # projections still describe the whole log (keep-n 2 would
+        # remove 2 of the 4).
+        data = self._retention(2, {"since": stamps[2], "keepN": 2})
+        self.assertTrue(data["windowed"])
+        self.assertEqual(data["steps"], 2)
+        self.assertEqual(data["projections"][1]["would_remove"], 2)
+        # A relative window: the steps are an hour old, so the
+        # last 30 minutes keeps none and the last 2 hours keeps
+        # them all.
+        data = self._retention(3, {"last": "30m"})
+        self.assertEqual(data["steps"], 0)
+        data = self._retention(4, {"last": "2h"})
+        self.assertEqual(data["steps"], 4)
+
+    def test_retention_tool_rejects_bad_arguments(self):
+        self._init()
+        self._record_session()
+        for arguments in ({"keepDays": -1}, {"keepN": -5},
+                          {"keepDays": "30"}, {"keepN": 2.5},
+                          {"keepDays": True},
+                          {"since": 5},
+                          {"until": ["2020-01-01T00:00:00Z"]},
+                          {"last": 10},
+                          {"since": ""},
+                          {"until": ""},
+                          {"last": ""},
+                          {"since": "2026-11-24T01:00:00"},
+                          {"last": "10x"},
+                          {"since": "2026-11-24T02:00:00Z",
+                           "until": "2026-11-24T01:00:00Z"},
+                          {"last": "10m",
+                           "since": "2026-11-24T01:00:00Z"},
+                          {"last": "10m",
+                           "until": "2026-11-24T01:00:00Z"}):
+            response = _call(self.server, 2, "blackbox_retention",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_retention_tool_agrees_with_prompt(self):
+        self._init()
+        self._record_session()
+        data = self._retention(6, {"keepN": 2})
+        text = self._prompt_retention(7, {"keep_n": 2})
+        self.assertIn("Never compacted", text)
+        self.assertIn("Log now: %d step(s)" % data["steps"], text)
+        self.assertIn("--keep-n 2: would remove %d record(s), keep %d"
+                      % (data["projections"][1]["would_remove"],
+                         data["projections"][1]["kept"]), text)
 
     def test_prompts_get_summarize_aggregates(self):
         self._init()

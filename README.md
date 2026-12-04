@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes eleven tools: `blackbox_record` (append one step — same
+exposes twelve tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back),
 `blackbox_query` (filter the session's steps — by type, model,
@@ -303,7 +303,23 @@ bookkeeping, not a step — a negative `before` / `after`, a window
 over 100 steps, a bad bound, a reversed window, `--last` combined
 with `--since` / `--until`, or a wrongly typed argument is an
 INVALID_PARAMS error, the tool-call analogue of the CLI's exit
-code 2; read-only, it removes or changes nothing).
+code 2; read-only, it removes or changes nothing), and
+`blackbox_retention` (the session's retention state as JSON —
+whether an earlier compaction removed records and what the
+checkpoint certifies about them, how many steps are in the log
+and how old they are, and what `blackbox compact --keep-days`
+and `--keep-n` would remove next, as dry runs — the same
+`session_retention` from `compact.py` the
+`summarize_retention` prompt formats, so the tool and the
+prompt always agree; with optional `keepDays` / `keepN` the
+projections use those limits, and with `since` / `until` /
+`last` only the steps in that window are counted, the same
+window as `blackbox replay`, while the checkpoint line and the
+projections still describe the whole log; a bad bound, a
+reversed window, `--last` combined with `--since` / `--until`,
+or a wrongly typed argument is an INVALID_PARAMS error, the
+tool-call analogue of the CLI's exit code 2; read-only, it
+removes or changes nothing).
 The session is also readable as five resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
@@ -765,7 +781,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 685 tests, all passing (`make test`).
+- 696 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -1912,12 +1928,35 @@ and `max_records` counts printed steps, not skipped ones.
   INVALID_PARAMS error, the prompt analogue of the CLI's
   exit code 2. Works on `.jsonl` logs and `.db` stores,
   done (v0.87.0).
-  Next: a `blackbox_retention` MCP tool mirroring the
-  `summarize_retention` prompt — the same retention lines
+- A `blackbox_retention` MCP tool mirroring the
+  `summarize_retention` prompt — the same retention state
   over the same `_window_records` window, as JSON — so a
   client can read the retention state without asking for a
   prompt, the way `blackbox_diff` mirrors
-  `summarize_diff`.
+  `summarize_diff`: the shared `session_retention` from
+  `compact.py` returns whether an earlier compaction
+  removed records (the removed count and the head hash
+  from the checkpoint, never the removed records), how
+  many steps are in the log (or the window) and how old
+  they are, and what `blackbox compact --keep-days` and
+  `--keep-n` would remove next, as dry runs — the prompt
+  now formats the same dict, so the tool and the prompt
+  always agree. It takes optional `keepDays` (default 30)
+  and `keepN` (default 1000) arguments for the
+  projections, and optional `since` / `until` / `last`
+  arguments that narrow the step count to one window —
+  the same window as `blackbox replay` — while the
+  checkpoint line and the projections still describe the
+  whole log. A bad bound, a reversed window, `--last`
+  combined with `--since` / `--until`, or a wrongly
+  typed argument is an INVALID_PARAMS error, the
+  tool-call analogue of the CLI's exit code 2. Works on
+  `.jsonl` logs and `.db` stores, done (v0.88.0).
+  Next: a `blackbox retention` CLI command mirroring the
+  tool — the same retention lines (or `--json`, the same
+  dict the tool returns) — so the retention state is
+  readable without an MCP client, the way `blackbox
+  aggregates` mirrors the `blackbox_aggregates` tool.
 
 ## Layout
 
@@ -1929,7 +1968,7 @@ blackbox/
   costs.py        per-model cost tracking: list prices, cost math
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
-                  transcript tools, session resources, resource
+                  transcript / retention tools, session resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
                   step's raw record, one step's transcript line and
@@ -1963,7 +2002,10 @@ blackbox/
                   blackbox://session/trace/{seq} template
   compact.py      retention / compaction: drop old records, anchor
                   them with a hash-chain checkpoint record (head
-                  hash, removed count, cutoff); `blackbox compact` CLI
+                  hash, removed count, cutoff); `blackbox compact` CLI;
+                  `session_retention` returns the retention state as
+                  JSON-able data for the summarize_retention prompt
+                  and the blackbox_retention tool
   aggregates.py   session aggregates: per-session totals (steps,
                   duration, per-model tokens/cost, per-tool calls,
                   errors, slowest step) and cost totals (per-model
@@ -2017,5 +2059,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            685 tests, all passing
+tests/            696 tests, all passing
 ```

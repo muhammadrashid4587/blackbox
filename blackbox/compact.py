@@ -46,6 +46,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 
+from .aggregates import _window_records
 from .recorder import GENESIS_PREV_HASH, _hash_record, _now_iso
 from .replay import load_records
 from .sqlite_store import SQLiteStore, is_sqlite_path
@@ -63,6 +64,74 @@ def _parse_ts(ts, seq):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def session_retention(path, keep_days=30, keep_n=1000, last=None,
+                      since=None, until=None):
+    """The session's retention / compaction state, as JSON-able data.
+
+    What earlier compactions already removed (and what the checkpoint
+    certifies about them — the removed count and the head hash, never
+    the removed records themselves), how much history is still in the
+    log and how old it is, and what `compact_log` with `--keep-days`
+    / `--keep-n` would remove next, as dry runs — asking for the
+    state removes nothing. With last / since / until only the steps
+    in that window are counted in "steps" — the same window as
+    `blackbox replay`, through the shared `_window_records` — while
+    the checkpoint line and the projections still describe the whole
+    log, because the projections are dry runs of `compact_log` on
+    the log itself, the same dry runs `blackbox compact --dry-run`
+    prints. The checkpoint and the summary record are bookkeeping,
+    not steps. A bad bound, a reversed window, or --last combined
+    with --since / --until raises ValueError. A step whose timestamp
+    does not parse raises ValueError, like `compact_log` itself.
+    """
+    records = _window_records(load_records(path),
+                              last=last, since=since, until=until)
+    windowed = (last is not None or since is not None
+                or until is not None)
+    checkpoint = (records[0]
+                  if records and records[0].get("type") == "checkpoint"
+                  else None)
+    steps = [r for r in records
+             if r["type"] not in ("summary", "checkpoint")]
+    payload = (checkpoint.get("payload") or {}) if checkpoint else {}
+    oldest = newest = None
+    span_days = None
+    oldest_days_ago = None
+    if steps:
+        oldest = _parse_ts(steps[0]["ts"], steps[0]["seq"])
+        newest = _parse_ts(steps[-1]["ts"], steps[-1]["seq"])
+        span_days = (newest - oldest).total_seconds() / 86400
+        oldest_days_ago = (datetime.now(timezone.utc) - oldest) \
+            .total_seconds() / 86400
+    projections = []
+    for label, kwargs in (
+            ("--keep-days %d" % keep_days, {"keep_days": keep_days}),
+            ("--keep-n %d" % keep_n, {"keep_n": keep_n})):
+        result = compact_log(path, dry_run=True, **kwargs)
+        projections.append({
+            "rule": label,
+            "would_remove": result["compacted"] if result["changed"] else 0,
+            "kept": result["kept"],
+            "head_hash": result["head_hash"],
+        })
+    return {
+        "compacted": checkpoint is not None,
+        "compacted_count": payload.get("compacted_count", 0),
+        "head_hash": payload.get("head_hash"),
+        "cutoff_ts": payload.get("cutoff_ts"),
+        "kept_count": payload.get("kept_count"),
+        "original_events": payload.get("original_events"),
+        "original_total_tokens": payload.get("original_total_tokens"),
+        "windowed": windowed,
+        "steps": len(steps),
+        "oldest_ts": steps[0]["ts"] if steps else None,
+        "newest_ts": steps[-1]["ts"] if steps else None,
+        "span_days": span_days,
+        "oldest_days_ago": oldest_days_ago,
+        "projections": projections,
+    }
 
 
 def compact_log(path, keep_days=None, keep_n=None, dry_run=False):

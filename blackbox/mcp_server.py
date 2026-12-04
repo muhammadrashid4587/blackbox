@@ -1097,6 +1097,27 @@ PROMPTS = [
                                 "--keep-n projection (default 1000)."),
                 "required": False,
             },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
         ],
     },
     {
@@ -1286,7 +1307,7 @@ SUMMARIZE_RETENTION_PROMPT = (
     "existed; the removed records themselves are gone and "
     "cannot be re-verified, so say what would be lost before "
     "recommending a compaction, and whether the log looks safe "
-    "to compact or worth keeping whole.\n\n"
+    "to compact or worth keeping whole.{window}\n\n"
     "Retention summary:\n{retention}\n\n"
     "Session transcript:\n{transcript}"
 )
@@ -2502,7 +2523,8 @@ class MCPServer:
                 lines.append("Error steps: same in both runs.")
         return "\n".join(lines)
 
-    def _retention_lines(self, keep_days=30, keep_n=1000):
+    def _retention_lines(self, keep_days=30, keep_n=1000, last=None,
+                         since=None, until=None):
         """The session's retention / compaction state, as readable
         lines.
 
@@ -2512,16 +2534,31 @@ class MCPServer:
         retention rules would remove next — as dry runs of
         `compact_log`, so asking for the summary removes nothing.
         The checkpoint and the summary record are bookkeeping, not
-        steps; the projections count steps only.
+        steps; the projections count steps only. With last / since
+        / until only the steps in that window are counted in the
+        "Log in window" line, through the shared `_window_records`
+        — the same window as `blackbox replay` — so a step outside
+        the window does not change it; the checkpoint line and the
+        projections still describe the whole log, not just the
+        window, because the projections are dry runs of
+        `compact_log` on the log itself, the same dry runs
+        `blackbox compact --dry-run` prints. Read-only — asking
+        for the summary removes nothing. A bad bound, a reversed
+        window, or --last combined with --since / --until raises
+        ValueError.
         """
-        records = load_records(self.log_path)
+        records = _window_records(load_records(self.log_path),
+                                  last=last, since=since, until=until)
+        windowed = (last is not None or since is not None
+                    or until is not None)
         checkpoint = (records[0]
                       if records and records[0].get("type") == "checkpoint"
                       else None)
         steps = [r for r in records
                  if r["type"] not in ("summary", "checkpoint")]
         if not steps and checkpoint is None:
-            return "No steps recorded yet."
+            return ("No steps in this window." if windowed
+                    else "No steps recorded yet.")
         lines = []
         if checkpoint is not None:
             payload = checkpoint.get("payload") or {}
@@ -2548,15 +2585,20 @@ class MCPServer:
             newest = _parse_ts(steps[-1]["ts"], steps[-1]["seq"])
             now = datetime.now(timezone.utc)
             lines.append(
-                "Log now: %d step(s), oldest %s (%.1f days ago), "
+                "%s: %d step(s), oldest %s (%.1f days ago), "
                 "newest %s, spanning %.1f day(s)"
-                % (len(steps), steps[0]["ts"],
+                % ("Log in window" if windowed else "Log now",
+                   len(steps), steps[0]["ts"],
                    (now - oldest).total_seconds() / 86400,
                    steps[-1]["ts"],
                    (newest - oldest).total_seconds() / 86400))
         else:
-            lines.append("Log now: no steps left — only the "
-                         "checkpoint.")
+            if windowed:
+                lines.append("Log in window: no steps — only the "
+                             "checkpoint.")
+            else:
+                lines.append("Log now: no steps left — only the "
+                             "checkpoint.")
         lines.append("Retention projections (dry run — nothing is "
                      "removed):")
         for label, kwargs in (
@@ -3589,15 +3631,53 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "%s must be a non-negative integer" % label)
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_retention %r must be a string"
+                        % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox replay` takes — so steps outside "
+                          "the window are not in the \"Log in window\" "
+                          "line. The checkpoint line and the "
+                          "retention projections still describe the "
+                          "whole log, not just the window: the "
+                          "projections are dry runs of `blackbox "
+                          "compact` on the log itself. The transcript "
+                          "below is the window's steps; the summary "
+                          "line at its end still totals the whole "
+                          "log."
+                          % ", ".join(parts))
             try:
                 retention = self._retention_lines(
-                    keep_days=keep_days, keep_n=keep_n)
-            except (OSError, ValueError) as exc:
+                    keep_days=keep_days, keep_n=keep_n,
+                    last=last, since=since, until=until)
+                transcript = self._transcript(last=last, since=since,
+                                              until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
                 return _error(msg_id, INVALID_PARAMS,
                               "cannot read session: %s" % exc)
             text = SUMMARIZE_RETENTION_PROMPT.format(
-                keep_days=keep_days, keep_n=keep_n,
-                retention=retention, transcript=self._transcript())
+                keep_days=keep_days, keep_n=keep_n, window=window,
+                retention=retention, transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

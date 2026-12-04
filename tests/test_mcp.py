@@ -2760,7 +2760,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[5]["arguments"][1]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[6]["arguments"]],
-            ["keep_days", "keep_n"])
+            ["keep_days", "keep_n", "since", "until", "last"])
         self.assertFalse(prompts[6]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
@@ -3709,6 +3709,91 @@ class MCPServerTest(unittest.TestCase):
                          {"name": "summarize_retention",
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602)
+
+    def _prompt_retention(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_retention",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_retention_window_narrows_log_line(self):
+        self._init()
+        # Four steps an hour ago, one second apart.
+        from datetime import timedelta
+        base = datetime.now(timezone.utc) - timedelta(hours=1)
+        stamps = []
+        for i in range(4):
+            stamps.append((base + timedelta(seconds=i)).isoformat()
+                          .replace("+00:00", "Z"))
+        rec = self.server.recorder
+        rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                   tokens={"input": 1200, "output": 340}, ts=stamps[0])
+        rec.record("tool_call",
+                   {"tool": "search", "args": {"query": "mcp"}},
+                   ts=stamps[1])
+        rec.record("tool_result",
+                   {"tool": "search", "result": "3 results"},
+                   ts=stamps[2])
+        rec.record("model_call", {"model": "gpt-5", "prompt": "again"},
+                   tokens={"input": 100, "output": 50}, ts=stamps[3])
+        # No window: the whole four-step log, no window note.
+        text = self._prompt_retention(2, {})
+        self.assertIn("Log now: 4 step(s)", text)
+        self.assertNotIn("covers only the steps in the window", text)
+        # A window from the tool_result keeps steps 2-3: the Log
+        # line counts only the window, the transcript holds only
+        # the window's steps — but the projections still describe
+        # the whole log (keep-n 2 would remove 2 of the 4).
+        text = self._prompt_retention(3, {"since": stamps[2],
+                                          "keep_n": 2})
+        self.assertIn("Log in window: 2 step(s)", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("since %s" % stamps[2], text)
+        self.assertIn("still describe the whole log", text)
+        self.assertIn("--keep-n 2: would remove 2 record(s), keep 2",
+                      text)
+        self.assertIn("tool_result  search -> 3 results", text)
+        self.assertIn("model_call  model=gpt-5", text)
+        self.assertNotIn("tool_call", text)
+        # A window holding only the first step counts just it.
+        text = self._prompt_retention(4, {"until": stamps[0]})
+        self.assertIn("Log in window: 1 step(s)", text)
+        # A relative window: the steps are an hour old, so the
+        # last 30 minutes keeps none and the last 2 hours keeps
+        # them all.
+        text = self._prompt_retention(5, {"last": "30m"})
+        self.assertIn("No steps in this window.", text)
+        self.assertIn("last 30m", text)
+        text = self._prompt_retention(6, {"last": "2h"})
+        self.assertIn("Log in window: 4 step(s)", text)
+
+    def test_prompts_get_summarize_retention_rejects_bad_window(self):
+        self._init()
+        self._record_session()
+        for arguments in (
+                {"since": 5},  # must be a string
+                {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10},
+                {"since": ""},  # not a timestamp
+                {"until": ""},
+                {"last": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},  # not a duration
+                {"since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"last": "10m",
+                 "since": "2026-11-24T01:00:00Z"},
+                {"last": "10m",
+                 "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_retention",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_prompts_get_summarize_aggregates(self):
         self._init()

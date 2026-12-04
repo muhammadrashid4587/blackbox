@@ -479,7 +479,13 @@ removed records themselves), how much history is still in the
 log and how old it is, and what `blackbox compact --keep-days`
 and `--keep-n` would remove next, as dry runs — asking for the
 prompt removes nothing. It takes optional `keep_days` (default
-30) and `keep_n` (default 1000) arguments for the projections.
+30) and `keep_n` (default 1000) arguments for the projections,
+and optional `since` / `until` / `last` arguments that narrow
+the "Log in window" line and the transcript to one window —
+the same window as `blackbox replay` — while the checkpoint
+line and the projections still describe the whole log, and
+the summary line at the transcript's end still totals the
+whole log.
 An eighth prompt, `summarize_aggregates`, hands the client a
 prompt for the session at a glance: the same totals `blackbox
 aggregates` prints — step count and duration, per-type and
@@ -1885,10 +1891,33 @@ and `max_records` counts printed steps, not skipped ones.
   typed argument is an INVALID_PARAMS error, the prompt
   analogue of the CLI's exit code 2. Works on `.jsonl` logs
   and `.db` stores, done (v0.86.0).
-  Next: a `--since` / `--until` / `--last` window for the
+- A `--since` / `--until` / `--last` window for the
   `summarize_retention` prompt, so a client can summarise one
   window's retention state the same way the diff prompt
-  summarises one window's diff.
+  summarises one window's diff: the prompt takes the same
+  `since` / `until` / `last` arguments, narrows the session
+  first through the shared `_window_records` from
+  `aggregates.py`, then counts only the window's steps in the
+  "Log in window" line and prints only the window's steps in
+  the transcript — a step outside the window does not change
+  either — while the checkpoint line and the retention
+  projections still describe the whole log, because the
+  projections are dry runs of `compact_log` on the log
+  itself, the same dry runs `blackbox compact --dry-run`
+  prints, so the prompt and `blackbox compact` always agree;
+  the prompt says it covers only the window, and the summary
+  line at the transcript's end still totals the whole log. A
+  bad bound, a reversed window, `--last` combined with
+  `--since` / `--until`, or a wrongly typed argument is an
+  INVALID_PARAMS error, the prompt analogue of the CLI's
+  exit code 2. Works on `.jsonl` logs and `.db` stores,
+  done (v0.87.0).
+  Next: a `blackbox_retention` MCP tool mirroring the
+  `summarize_retention` prompt — the same retention lines
+  over the same `_window_records` window, as JSON — so a
+  client can read the retention state without asking for a
+  prompt, the way `blackbox_diff` mirrors
+  `summarize_diff`.
 
 ## Layout
 

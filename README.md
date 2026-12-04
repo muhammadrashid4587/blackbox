@@ -480,7 +480,12 @@ a prompt for the session's recent error steps: the error
 steps from `blackbox query --errors-only`, grouped by type,
 tool and model with counts, newest first, bounded to a
 `limit` argument (default 10 groups), with the transcript
-included so the client can see the failures in context. The
+included so the client can see the failures in context. It takes
+optional `since` / `until` / `last` arguments that narrow the
+summary to one window — the same window as `blackbox query
+--errors-only` — so a client can summarise one window's recent
+errors; the prompt says it covers only the window, and the
+transcript in it is the window's steps. The
 prompt says the groups are leads, not verdicts — a repeated
 failure may be a legitimate retry — and that a bounded summary
 only covers the newest groups, so it never claims a session
@@ -735,7 +740,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 672 tests, all passing (`make test`).
+- 679 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -1763,10 +1768,29 @@ and `max_records` counts printed steps, not skipped ones.
   typed argument is an INVALID_PARAMS error, the prompt
   analogue of the CLI's exit code 2. Works on `.jsonl` logs
   and `.db` stores, done (v0.81.0).
-  Next: a `--since` / `--until` / `--last` window for the
+- A `--since` / `--until` / `--last` window for the
   `summarize_errors` prompt, so a client can summarise one
   window's recent errors the same way the aggregates prompt
-  summarises one window's totals.
+  summarises one window's totals: the prompt takes the same
+  `since` / `until` / `last` arguments, narrows the session
+  first through the shared `_window_records` from
+  `aggregates.py`, then groups the window's error steps the
+  same way `blackbox query --errors-only` groups them, so
+  the prompt and the command always agree — a failure
+  outside the window is not in these groups — and the
+  transcript in the prompt is the window's steps too, so the
+  client sees the failures in context; the prompt says it
+  covers only the window, and the summary line at the
+  transcript's end still totals the whole log. A bad bound,
+  a reversed window, `--last` combined with `--since` /
+  `--until`, or a wrongly typed argument is an
+  INVALID_PARAMS error, the prompt analogue of the CLI's
+  exit code 2. Works on `.jsonl` logs and `.db` stores,
+  done (v0.82.0).
+  Next: a `--since` / `--until` / `--last` window for the
+  `summarize_anomalies` prompt, so a client can summarise one
+  window's suspicious steps the same way the errors prompt
+  summarises one window's failures.
 
 ## Layout
 
@@ -1866,5 +1890,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            677 tests, all passing
+tests/            679 tests, all passing
 ```

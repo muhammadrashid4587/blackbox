@@ -1056,6 +1056,27 @@ PROMPTS = [
                                 "(default 10)."),
                 "required": False,
             },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
         ],
     },
 ]
@@ -1218,7 +1239,7 @@ SUMMARIZE_ERRORS_PROMPT = (
     "when the summary only covers the newest groups. A repeated "
     "failure may be a legitimate retry, and an error result may "
     "be expected, so treat the groups as leads, not verdicts. "
-    "Asking for this prompt changes nothing.\n\n"
+    "Asking for this prompt changes nothing.{window}\n\n"
     "Error summary:\n{errors}\n\n"
     "Session transcript:\n{transcript}"
 )
@@ -2450,7 +2471,7 @@ class MCPServer:
             return "No steps recorded yet."
         return format_aggregates(agg)
 
-    def _error_lines(self, limit=10):
+    def _error_lines(self, limit=10, last=None, since=None, until=None):
         """The session's recent error steps, as readable lines.
 
         The same error rule as `blackbox query --errors-only`,
@@ -2461,10 +2482,17 @@ class MCPServer:
         bookkeeping, not agent behaviour. Errors are grouped by
         (type, tool, model) with counts, groups newest first, and
         bounded to `limit` groups; the step numbers inside a
-        group are newest first too. Read-only — asking for the
-        summary removes nothing.
+        group are newest first too. With last / since / until only
+        the steps in that window are grouped, through the shared
+        `_window_records` — the same window as `blackbox query` —
+        so a failure outside the window is not in these groups,
+        and the transcript the prompt prints is the window's steps
+        too. Read-only — asking for the summary removes nothing.
+        A bad bound, a reversed window, or --last combined with
+        --since / --until raises ValueError.
         """
-        records = load_records(self.log_path)
+        records = _window_records(load_records(self.log_path),
+                                  last=last, since=since, until=until)
         errors = query_records(records, errors_only=True)
         if not errors:
             return "No error steps recorded yet."
@@ -3345,14 +3373,46 @@ class MCPServer:
                 return _error(
                     msg_id, INVALID_PARAMS,
                     "limit must be a positive integer")
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_errors %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox query --errors-only` takes — so "
+                          "steps outside the window are not in these "
+                          "groups. The transcript below is the "
+                          "window's steps; the summary line at its "
+                          "end still totals the whole log."
+                          % ", ".join(parts))
             try:
-                errors = self._error_lines(limit=limit)
-            except (OSError, ValueError) as exc:
+                errors = self._error_lines(limit=limit, last=last,
+                                           since=since, until=until)
+                transcript = self._transcript(last=last, since=since,
+                                              until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
                 return _error(msg_id, INVALID_PARAMS,
                               "cannot read session: %s" % exc)
             text = SUMMARIZE_ERRORS_PROMPT.format(
-                limit=limit, errors=errors,
-                transcript=self._transcript())
+                limit=limit, errors=errors, window=window,
+                transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

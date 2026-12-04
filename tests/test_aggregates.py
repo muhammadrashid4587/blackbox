@@ -12,7 +12,8 @@ from datetime import datetime, timezone
 from blackbox import Recorder
 from blackbox.__main__ import main
 from blackbox.aggregates import (aggregates_log, cost_totals,
-                                  cost_totals_log, session_aggregates)
+                                  cost_totals_log, session_aggregates,
+                                  session_errors)
 
 
 def _record(seq, event_type, payload, tokens=None, ts="2026-11-22T10:00:00Z"):
@@ -334,6 +335,71 @@ class CostTotalsTest(unittest.TestCase):
         self.assertEqual(totals["per_tool"], {})
         self.assertEqual(totals["total_cost_usd"], 0.0)
         self.assertEqual(totals["unpriced_model_calls"], 0)
+
+
+class SessionErrorsTest(unittest.TestCase):
+    def setUp(self):
+        # seq 2: a search result mentioning an error. seqs 4 and 5:
+        # two fetch failures (an explicit error field, and a result
+        # mentioning an error). seq 6: a model_call with an error
+        # status. seq 7: a summary — bookkeeping, never an error.
+        self.records = [
+            _record(0, "model_call", {"model": "gpt-5", "prompt": "plan"},
+                    {"input": 1000, "output": 500},
+                    "2026-11-22T10:00:00Z"),
+            _record(1, "tool_call", {"tool": "search", "args": {"q": "x"}},
+                    None, "2026-11-22T10:01:00Z"),
+            _record(2, "tool_result", {"tool": "search",
+                                       "result": "error: timeout"},
+                    None, "2026-11-22T10:01:30Z"),
+            _record(3, "tool_call", {"tool": "fetch", "args": {}},
+                    None, "2026-11-22T10:02:00Z"),
+            _record(4, "tool_result", {"tool": "fetch",
+                                       "error": "connection refused"},
+                    None, "2026-11-22T10:02:30Z"),
+            _record(5, "tool_result", {"tool": "fetch",
+                                       "result": "Error: 500"},
+                    None, "2026-11-22T10:03:00Z"),
+            _record(6, "model_call", {"model": "other-model",
+                                      "prompt": "p", "status": "error"},
+                    {"input": 100, "output": 50},
+                    "2026-11-22T10:04:00Z"),
+            _record(7, "summary", {"events": 7, "total_tokens": 1650},
+                    None, "2026-11-22T10:05:00Z"),
+        ]
+
+    def test_groups_by_type_tool_and_model_newest_first(self):
+        data = session_errors(self.records)
+        self.assertEqual(data["errors"], 4)
+        self.assertEqual(data["error_seqs"], [2, 4, 5, 6])
+        # Groups newest first by their newest step; the step
+        # numbers inside a group newest first too.
+        self.assertEqual(data["groups"], [
+            {"type": "model_call", "tool": "", "model": "other-model",
+             "count": 1, "seqs": [6]},
+            {"type": "tool_result", "tool": "fetch", "model": "",
+             "count": 2, "seqs": [5, 4]},
+            {"type": "tool_result", "tool": "search", "model": "",
+             "count": 1, "seqs": [2]},
+        ])
+
+    def test_agrees_with_session_aggregates_error_count(self):
+        data = session_errors(self.records)
+        agg = session_aggregates(self.records)
+        self.assertEqual(data["errors"], agg["errors"])
+        self.assertEqual(data["error_seqs"], agg["error_seqs"])
+
+    def test_clean_session_has_no_groups(self):
+        records = [r for r in self.records
+                   if r["seq"] not in (2, 4, 5, 6)]
+        data = session_errors(records)
+        self.assertEqual(data, {"errors": 0, "groups": [],
+                                "error_seqs": []})
+
+    def test_empty_log_has_no_errors(self):
+        data = session_errors([])
+        self.assertEqual(data, {"errors": 0, "groups": [],
+                                "error_seqs": []})
 
 
 class CostTotalsLogTest(unittest.TestCase):

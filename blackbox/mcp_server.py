@@ -35,7 +35,7 @@ twelve tools:
                       compact` would remove next, like the
                       summarize_retention prompt
 
-It also exposes the session as seven resources, seven resource
+It also exposes the session as eight resources, seven resource
 templates, and nine prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -82,6 +82,16 @@ templates, and nine prompts:
                               `blackbox costs` rides in the query
                               string too, and narrows the session
                               before the totals are computed
+    blackbox://session/errors the session's error steps as JSON,
+                              grouped by type, tool and model with
+                              counts and step numbers — the same
+                              errors `blackbox query --errors-only`
+                              finds and the summarize_errors prompt
+                              groups — the same --since / --until /
+                              --last window as `blackbox query`
+                              rides in the query string too, and
+                              narrows the session before the errors
+                              are grouped
     blackbox://session/trace  the session's reconstructed causal
                               trace as JSON, the same trace
                               `blackbox trace` prints
@@ -247,7 +257,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .aggregates import (_window_records, cost_totals, format_aggregates,
-                        session_aggregates)
+                        session_aggregates, session_errors)
 from .compact import compact_log, format_retention, session_retention
 from .costs import cost_for
 from .otel import session_span, span_window
@@ -777,6 +787,32 @@ RESOURCES = [
                         "computed; a bad bound, a reversed window, "
                         "or --last combined with --since / --until "
                         "is an error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/errors",
+        "name": "session/errors",
+        "description": ("The recorded session's error steps as "
+                        "JSON: the error count, the error steps "
+                        "grouped by type, tool and model with "
+                        "counts and step numbers (groups newest "
+                        "first, step numbers newest first), and "
+                        "the error step numbers in log order — the "
+                        "same errors `blackbox query --errors-only` "
+                        "finds and the summarize_errors prompt "
+                        "groups, through the shared "
+                        "`session_errors` from aggregates.py, so "
+                        "the resource, the prompt and the CLI "
+                        "always agree. The same --since / --until "
+                        "/ --last window as `blackbox query` rides "
+                        "in the query string too, e.g. "
+                        "blackbox://session/errors"
+                        "?since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and narrows "
+                        "the session before the errors are grouped; "
+                        "a bad bound, a reversed window, or --last "
+                        "combined with --since / --until is an "
+                        "error."),
         "mimeType": "application/json",
     },
     {
@@ -2757,55 +2793,46 @@ class MCPServer:
         """The session's recent error steps, as readable lines.
 
         The same error rule as `blackbox query --errors-only`,
-        through the shared `query_records` from query.py, so the
-        prompt and the command always agree: an explicit error
-        field, a status of "error", or a tool result mentioning an
-        error. The summary record is never an error step — it is
-        bookkeeping, not agent behaviour. Errors are grouped by
-        (type, tool, model) with counts, groups newest first, and
-        bounded to `limit` groups; the step numbers inside a
-        group are newest first too. With last / since / until only
-        the steps in that window are grouped, through the shared
-        `_window_records` — the same window as `blackbox query` —
-        so a failure outside the window is not in these groups,
-        and the transcript the prompt prints is the window's steps
-        too. Read-only — asking for the summary removes nothing.
-        A bad bound, a reversed window, or --last combined with
-        --since / --until raises ValueError.
+        through the shared `session_errors` from aggregates.py —
+        an explicit error field, a status of "error", or a tool
+        result mentioning an error — so the prompt, the
+        blackbox://session/errors resource and the command always
+        agree: the errors are grouped by (type, tool, model) with
+        counts, groups newest first, and the step numbers inside
+        a group newest first too. The summary record is never an
+        error step — it is bookkeeping, not agent behaviour.
+        With last / since / until only the steps in that window
+        are grouped, through the shared `_window_records` — the
+        same window as `blackbox query` — so a failure outside
+        the window is not in these groups, and the transcript
+        the prompt prints is the window's steps too. Read-only —
+        asking for the summary removes nothing. A bad bound, a
+        reversed window, or --last combined with --since / --until
+        raises ValueError.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
-        errors = query_records(records, errors_only=True)
-        if not errors:
+        data = session_errors(records)
+        if not data["errors"]:
             return "No error steps recorded yet."
-        groups = {}
-        for record in errors:
-            payload = record.get("payload") or {}
-            key = (record["type"],
-                   str(payload.get("tool", "") or ""),
-                   str(payload.get("model", "") or ""))
-            groups.setdefault(key, []).append(record["seq"])
-        ordered = sorted(groups.items(),
-                         key=lambda item: max(item[1]), reverse=True)
         lines = ["%d error steps in %d groups:"
-                 % (len(errors), len(groups))]
+                 % (data["errors"], len(data["groups"]))]
         shown = 0
-        for (step_type, tool, model), seqs in ordered[:limit]:
-            name = step_type
-            if tool:
-                name += " " + tool
-            if model:
-                name += " " + model
-            seqs = sorted(seqs, reverse=True)
+        for group in data["groups"][:limit]:
+            name = group["type"]
+            if group["tool"]:
+                name += " " + group["tool"]
+            if group["model"]:
+                name += " " + group["model"]
             lines.append("  %s: %d error%s (seqs %s)"
-                         % (name, len(seqs),
-                            "s" if len(seqs) != 1 else "",
-                            ", ".join(str(s) for s in seqs)))
-            shown += len(seqs)
-        if len(ordered) > limit:
+                         % (name, group["count"],
+                            "s" if group["count"] != 1 else "",
+                            ", ".join(str(s) for s in group["seqs"])))
+            shown += group["count"]
+        if len(data["groups"]) > limit:
             lines.append("  ... and %d more error steps in %d more "
-                         "groups" % (len(errors) - shown,
-                                     len(ordered) - limit))
+                         "groups" % (data["errors"] - shown,
+                                     len(data["groups"]) - limit))
         return "\n".join(lines)
 
     def _read_diff(self, msg_id, uri, other_path, last=None, since=None,
@@ -3324,6 +3351,37 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             totals = cost_totals(records)
             text = json.dumps(totals, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/errors"
+                or uri.startswith("blackbox://session/errors?")):
+            # The --since / --until / --last window rides in the
+            # query string, e.g. blackbox://session/errors
+            # ?since=2026-11-24T01:00:00Z, and narrows the session
+            # through the shared _window_records before the errors
+            # are grouped, so a failure outside the window cannot
+            # change them — the same computation, `session_errors`
+            # from aggregates.py, as the summarize_errors prompt
+            # (through the shared _error_lines) and `blackbox
+            # query --errors-only`, so the resource, the prompt
+            # and the CLI always agree; the summary record is never
+            # an error step, like the CLI. A bad bound, a reversed
+            # window, or --last combined with --since / --until
+            # is an INVALID_PARAMS error — the resource-read
+            # analogue of the CLI query's exit code 2.
+            records = load_records(self.log_path)
+            query = parse_qs(urlparse(uri).query)
+            try:
+                records = _window_records(
+                    records,
+                    last=query.get("last", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            data = session_errors(records)
+            text = json.dumps(data, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})

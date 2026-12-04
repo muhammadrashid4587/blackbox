@@ -1013,7 +1013,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("resources", capabilities)
         self.assertIn("prompts", capabilities)
         self.assertEqual(response["result"]["serverInfo"]["version"],
-                         "0.91.0")
+                         "0.92.0")
 
     def test_resources_list(self):
         self._init()
@@ -1025,6 +1025,7 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session/aggregates",
                                 "blackbox://session/retention",
                                 "blackbox://session/costs",
+                                "blackbox://session/errors",
                                 "blackbox://session/trace",
                                 "blackbox://session/diff"])
         for resource in response["result"]["resources"]:
@@ -1650,6 +1651,143 @@ class MCPServerTest(unittest.TestCase):
         self._init()
         self._seed_cost_log()
         base = "blackbox://session/costs"
+        for suffix in ("?since=not-a-time",
+                       "?since=2026-11-24T02:00:00Z"
+                       "&until=2026-11-24T01:00:00Z",
+                       "?last=1h&since=2026-11-24T01:00:00Z",
+                       "?last=soon"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
+    def _seed_error_log(self):
+        """A session with four error steps in three groups: a search
+        result mentioning an error, two fetch failures, and a
+        model_call with an error status."""
+        rec = self.server.recorder
+        rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                   tokens={"input": 1200, "output": 340})
+        rec.record("tool_call", {"tool": "search", "args": {}})
+        rec.record("tool_result",
+                   {"tool": "search", "result": "error: timeout"})
+        rec.record("tool_call", {"tool": "fetch", "args": {}})
+        rec.record("tool_result",
+                   {"tool": "fetch", "error": "connection refused"})
+        rec.record("tool_result",
+                   {"tool": "fetch", "result": "Error: 500"})
+        rec.record("model_call", {"model": "other-model", "prompt": "hi",
+                                  "status": "error"},
+                   tokens={"input": 100, "output": 50})
+
+    def test_resources_read_session_errors(self):
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors"}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"],
+                         "blackbox://session/errors")
+        self.assertEqual(content["mimeType"], "application/json")
+        data = json.loads(content["text"])
+        # The same errors `blackbox query --errors-only` finds for
+        # this session: 4 error steps in 3 groups, groups newest
+        # first, step numbers newest first inside a group.
+        self.assertEqual(data["errors"], 4)
+        self.assertEqual(data["error_seqs"], [2, 4, 5, 6])
+        self.assertEqual(data["groups"], [
+            {"type": "model_call", "tool": "", "model": "other-model",
+             "count": 1, "seqs": [6]},
+            {"type": "tool_result", "tool": "fetch", "model": "",
+             "count": 2, "seqs": [5, 4]},
+            {"type": "tool_result", "tool": "search", "model": "",
+             "count": 1, "seqs": [2]},
+        ])
+
+    def test_resources_read_session_errors_agrees_with_prompt_and_cli(self):
+        # The resource, the summarize_errors prompt and `blackbox
+        # query --errors-only` read the same session_errors, so
+        # they agree field for field.
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        from blackbox.aggregates import session_errors
+        self.assertEqual(data, session_errors(load_records(self.path)))
+        result = self._query(3, {"errorsOnly": True})
+        self.assertEqual(result["matched"], data["errors"])
+        self.assertEqual(
+            [r["seq"] for r in result["records"]], data["error_seqs"])
+        lines = self.server._error_lines()
+        self.assertIn("4 error steps in 3 groups:", lines)
+        self.assertIn("model_call other-model: 1 error (seqs 6)",
+                      lines)
+        self.assertIn("tool_result fetch: 2 errors (seqs 5, 4)", lines)
+        self.assertIn("tool_result search: 1 error (seqs 2)", lines)
+
+    def test_resources_read_session_errors_empty_session(self):
+        self._init()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, {"errors": 0, "groups": [],
+                                "error_seqs": []})
+
+    def test_resources_read_session_errors_clean_session(self):
+        self._init()
+        self._seed_cost_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, {"errors": 0, "groups": [],
+                                "error_seqs": []})
+
+    def test_resources_read_session_errors_window_last(self):
+        # The same --last window as `blackbox query --last`: the
+        # session was recorded just now, so last=1h keeps every
+        # step and the groups are the unwindowed ones.
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors?last=1h"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["errors"], 4)
+        self.assertEqual(len(data["groups"]), 3)
+
+    def test_resources_read_session_errors_window_since_excludes_all(self):
+        # A --since window after every step drops the session to
+        # zero steps, so the errors are the empty ones — the
+        # failures outside the window cannot change them.
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors"
+                            "?since=2999-01-01T00:00:00Z"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, {"errors": 0, "groups": [],
+                                "error_seqs": []})
+
+    def test_resources_read_session_errors_window_bad_bounds_are_errors(self):
+        # A bad bound, a reversed window, --last combined with
+        # --since, and a bad --last are INVALID_PARAMS errors —
+        # the resource-read analogue of the CLI query's exit
+        # code 2.
+        self._init()
+        self._seed_error_log()
+        base = "blackbox://session/errors"
         for suffix in ("?since=not-a-time",
                        "?since=2026-11-24T02:00:00Z"
                        "&until=2026-11-24T01:00:00Z",

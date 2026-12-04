@@ -320,7 +320,7 @@ reversed window, `--last` combined with `--since` / `--until`,
 or a wrongly typed argument is an INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
 removes or changes nothing).
-The session is also readable as seven resources:
+The session is also readable as eight resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -377,6 +377,20 @@ query string too, e.g.
 `blackbox://session/costs?since=2026-11-24T01:00:00Z
 &until=2026-11-24T02:00:00Z`, and narrows the session before
 the totals are computed; a bad bound, a reversed window, or
+`--last` combined with `--since` / `--until` is an error),
+`blackbox://session/errors` (the session's error steps as JSON —
+the error count, the error steps grouped by type, tool and model
+with counts and step numbers, groups newest first and step
+numbers newest first, and the error step numbers in log order —
+the same errors `blackbox query --errors-only` finds and the
+`summarize_errors` prompt groups, through the shared
+`session_errors` from `aggregates.py`, so the resource, the
+prompt and the CLI always agree. The same `--since` / `--until` /
+`--last` window as `blackbox query` rides in the query string
+too, e.g.
+`blackbox://session/errors?since=2026-11-24T01:00:00Z
+&until=2026-11-24T02:00:00Z`, and narrows the session before
+the errors are grouped; a bad bound, a reversed window, or
 `--last` combined with `--since` / `--until` is an error), and
 `blackbox://session/trace` (the reconstructed causal trace as
 JSON — step count, span-type breakdown, the slowest steps, error
@@ -388,7 +402,7 @@ too, e.g. `blackbox://session/trace?since=2026-11-24T01:00:00Z
 the trace is built; a bad bound, a reversed window, or `--last`
 combined with `--since` / `--until` is an error — all read from
 the same log the tools write to, so a client always sees the
-current session. A fifth resource, `blackbox://session/diff`, exposes
+current session. An eighth resource, `blackbox://session/diff`, exposes
 what changed between this session and another run as JSON —
 changed, added and removed steps (position by position, like
 `blackbox diff`), per-model token and cost deltas, and new vs
@@ -829,7 +843,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 714 tests, all passing (`make test`).
+- 731 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2051,7 +2065,28 @@ and `max_records` counts printed steps, not skipped ones.
   session's error steps as JSON, the way
   `blackbox://session/costs` serves the cost totals — so a
   client can read the failing steps as a resource, without a
-  tool call or a prompt.
+  tool call or a prompt, done (v0.92.0).
+- Errors resource: `blackbox://session/errors` exposes the
+  session's error steps as JSON — the error count, the error
+  steps grouped by type, tool and model with counts and step
+  numbers (groups newest first, step numbers newest first),
+  and the error step numbers in log order — so a client can
+  read the failing steps as a resource, without a tool call
+  or a prompt, reusing the shared `session_errors` from
+  `aggregates.py`, so the resource, the `summarize_errors`
+  prompt (which now formats the same `session_errors` instead
+  of grouping the errors itself) and `blackbox query
+  --errors-only` always agree. It takes the same `--since` /
+  `--until` / `--last` window as `blackbox query`, as query
+  parameters, which narrows the session before the errors are
+  grouped. A bad bound, a reversed window, or `--last`
+  combined with `--since` / `--until` is an INVALID_PARAMS
+  error, the resource-read analogue of the CLI's exit code 2.
+  Works on `.jsonl` logs and `.db` stores, done (v0.92.0).
+  Next: a `blackbox errors` CLI command printing the same
+  grouped errors as a report or `--json`, mirroring
+  `blackbox costs` / `blackbox aggregates`, so the grouped
+  errors are readable without an MCP client.
 
 ## Layout
 

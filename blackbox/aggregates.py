@@ -307,6 +307,39 @@ def cost_totals(records, default_model=None):
             "unpriced_model_calls": unpriced_model_calls}
 
 
+def session_errors(records):
+    """The session's error steps, grouped, as JSON-able data.
+
+    The same error rule as `blackbox query --errors-only`,
+    through the shared `query_records` from query.py — an
+    explicit error field, a status of "error", or a tool result
+    mentioning an error — so the resource, the summarize_errors
+    prompt and the CLI always agree. The summary record is never
+    an error step: it is bookkeeping, not agent behaviour.
+    Errors are grouped by (type, tool, model) with counts and
+    step numbers, groups newest first and the step numbers inside
+    a group newest first too, the same grouping the
+    summarize_errors prompt prints. Read-only — it removes or
+    changes nothing.
+    """
+    errors = query_records(records, errors_only=True)
+    groups = {}
+    for record in errors:
+        payload = record.get("payload") or {}
+        key = (record["type"],
+               str(payload.get("tool", "") or ""),
+               str(payload.get("model", "") or ""))
+        groups.setdefault(key, []).append(record["seq"])
+    ordered = sorted(groups.items(),
+                     key=lambda item: max(item[1]), reverse=True)
+    return {"errors": len(errors),
+            "groups": [{"type": step_type, "tool": tool,
+                        "model": model, "count": len(seqs),
+                        "seqs": sorted(seqs, reverse=True)}
+                       for (step_type, tool, model), seqs in ordered],
+            "error_seqs": [r["seq"] for r in errors]}
+
+
 def format_cost_totals(totals):
     """A cost totals dict as a short human-readable report.
 

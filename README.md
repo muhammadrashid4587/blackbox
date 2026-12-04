@@ -454,7 +454,12 @@ breakdown, slowest steps, error steps, parent gaps, and per-tool
 printed so the parent-child shape is visible, not just the
 counts. A parent gap here is a kept span whose causal parent
 would be sampled out by the tail-sample defaults, so a sampled
-export would leave it dangling. A sixth prompt, `summarize_diff`,
+export would leave it dangling. It takes optional `since` /
+`until` / `last` arguments that narrow the trace to one window
+— the same window as `blackbox trace` — so a client can
+summarise one window's causal trace; the prompt says it covers
+only the window, and the transcript in it is the window's
+steps. A sixth prompt, `summarize_diff`,
 hands the client a prompt for what changed between this session
 and another run: changed, added and removed steps (position by
 position, like `blackbox diff`), per-model token and cost deltas,
@@ -749,7 +754,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 683 tests, all passing (`make test`).
+- 685 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -1838,10 +1843,29 @@ and `max_records` counts printed steps, not skipped ones.
   INVALID_PARAMS error, the prompt analogue of the CLI's
   exit code 2. Works on `.jsonl` logs and `.db` stores,
   done (v0.84.0).
-  Next: a `--since` / `--until` / `--last` window for the
+- A `--since` / `--until` / `--last` window for the
   `summarize_trace` prompt, so a client can summarise one
   window's causal trace the same way the sampling prompt
-  summarises one window's tail-sampling decisions.
+  summarises one window's tail-sampling decisions: the prompt
+  takes the same `since` / `until` / `last` arguments, narrows
+  the session first through the shared `_window_records` from
+  `aggregates.py`, then rebuilds the causal links on the
+  window's steps — a kept step whose parent fell outside the
+  window becomes a root, and the tail-sample triggers are
+  judged on the windowed steps only — so the prompt and
+  `blackbox trace` always agree, and the transcript in the
+  prompt is the window's steps too, so the client sees the
+  trace in context; the prompt says it covers only the
+  window, and the summary line at the transcript's end still
+  totals the whole log. A bad bound, a reversed window,
+  `--last` combined with `--since` / `--until`, or a wrongly
+  typed argument is an INVALID_PARAMS error, the prompt
+  analogue of the CLI's exit code 2. Works on `.jsonl` logs
+  and `.db` stores, done (v0.85.0).
+  Next: a `--since` / `--until` / `--last` window for the
+  `summarize_diff` prompt, so a client can summarise one
+  window's diff the same way the trace prompt summarises one
+  window's causal trace.
 
 ## Layout
 
@@ -1941,5 +1965,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            683 tests, all passing
+tests/            685 tests, all passing
 ```

@@ -1016,7 +1016,29 @@ PROMPTS = [
                         "the slowest steps, error steps, parent gaps, "
                         "and per-tool and per-model cost and token "
                         "totals."),
-        "arguments": [],
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
     },
     {
         "name": "summarize_diff",
@@ -1205,7 +1227,7 @@ SUMMARIZE_TRACE_PROMPT = (
     "decision is reproducible): in a sampled export that span "
     "would dangle without its parent. The sampled-out spans are "
     "still in the log — tail sampling only decides what an "
-    "export keeps, it never deletes steps.\n\n"
+    "export keeps, it never deletes steps.{window}\n\n"
     "Trace summary:\n{trace}\n\n"
     "Session transcript:\n{transcript}"
 )
@@ -2213,7 +2235,7 @@ class MCPServer:
                 lines.append("  %s: %d" % (label, by_label[label]))
         return "\n".join(lines)
 
-    def _trace_lines(self):
+    def _trace_lines(self, last=None, since=None, until=None):
         """The session's reconstructed causal trace, as readable
         lines.
 
@@ -2227,9 +2249,18 @@ class MCPServer:
         sampled export that span would dangle without its parent.
         A kept-all trace (a trigger fired) has no gaps. The trace
         tree itself is printed last, so the shape is visible, not
-        just the counts.
+        just the counts. With last / since / until only the steps
+        in that window are traced, through the shared
+        `_window_records` — the same window as `blackbox trace`
+        — so the links are rebuilt on the windowed steps only, a
+        kept step whose parent fell outside the window becomes a
+        root, the triggers are judged on the windowed steps only,
+        and the transcript the prompt prints is the window's steps
+        too. A bad bound, a reversed window, or --last combined
+        with --since / --until raises ValueError.
         """
-        records = load_records(self.log_path)
+        records = _window_records(load_records(self.log_path),
+                                  last=last, since=since, until=until)
         steps = [r for r in records if r["type"] != "summary"]
         if not steps:
             return "No steps recorded yet."
@@ -2294,7 +2325,8 @@ class MCPServer:
                 lines.append("  step %d: %s (causal parent step %d)"
                              % (record["seq"], _label(record), parent))
         lines.append("Cost and tokens (per model):")
-        lines.append(self._cost_lines())
+        lines.append(self._cost_lines(last=last, since=since,
+                                      until=until))
         tool_counts = {}
         for record in steps:
             if record["type"] != "tool_call":
@@ -3399,9 +3431,46 @@ class MCPServer:
                               "content": {"type": "text", "text": text}}],
             })
         if name == "summarize_trace":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_trace %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox trace` takes — so steps outside "
+                          "the window are not in this trace. The "
+                          "transcript below is the window's steps; "
+                          "the summary line at its end still totals "
+                          "the whole log."
+                          % ", ".join(parts))
+            try:
+                trace = self._trace_lines(last=last, since=since,
+                                          until=until)
+                transcript = self._transcript(last=last, since=since,
+                                              until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
             text = SUMMARIZE_TRACE_PROMPT.format(
-                trace=self._trace_lines(),
-                transcript=self._transcript())
+                window=window, trace=trace,
+                transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

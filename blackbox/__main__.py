@@ -588,6 +588,12 @@ def main(argv=None):
                          "template serves, so the command and the "
                          "template always agree; a tool the session "
                          "does not have is an error")
+    p_costs.add_argument("--model", help="print only one model's cost "
+                         "totals — the same entry the "
+                         "blackbox://session/costs/model/{model} "
+                         "template serves, so the command and the "
+                         "template always agree; a model the session "
+                         "does not have is an error")
     p_costs.add_argument("--last", help="keep steps from the last "
                          "this long, e.g. 10m, 2h, 1d, 1h30m "
                          "(the same relative window as query --last)")
@@ -1072,11 +1078,13 @@ def main(argv=None):
         try:
             cost_totals_log(args.logfile, as_json=args.as_json,
                             last=args.last, since=args.since,
-                            until=args.until, tool=args.tool)
+                            until=args.until, tool=args.tool,
+                            model=args.model)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
             # --since after --until, --last combined with --since /
-            # --until, or a tool the session does not have.
+            # --until, a tool or model the session does not have,
+            # or --model combined with --tool.
             print("costs: %s" % exc, file=sys.stderr)
             return 2
         return 0

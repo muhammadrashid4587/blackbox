@@ -791,6 +791,12 @@ search` prints only that tool's totals — the same entry the
 `blackbox://session/costs/tool/{tool}` template serves, through
 the shared `cost_slice`, so the command and the template always
 agree; a tool the session does not have is an error, exit code 2.
+`blackbox costs --model gpt-5` prints only that model's totals
+the same way — the same entry the
+`blackbox://session/costs/model/{model}` template serves, through
+the shared `cost_slice`; a model the session does not have is an
+error, exit code 2, and a model whose calls are all unpriced
+prints `unpriced`. `--model` and `--tool` cannot be combined.
 `cost_totals` in `aggregates.py`
 is the same computation as a pure function over a list of records,
 read-only.
@@ -876,7 +882,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 783 tests, all passing (`make test`).
+- 790 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2236,6 +2242,23 @@ and `max_records` counts printed steps, not skipped ones.
   serves, and a tool whose invoking calls are all unpriced
   prints `unpriced`, never a guessed number. Works on `.jsonl`
   logs and `.db` stores, done (v0.99.0).
+- Costs CLI filter: `blackbox costs --model NAME` prints one
+  model's cost totals — calls, input/output tokens, and USD
+  cost, for that model only — the way
+  `blackbox://session/costs/model/{model}` serves one model's
+  totals, so a client can read one model's spend from the shell
+  without the whole breakdown. It reuses the shared
+  `cost_slice` over `cost_totals` from `aggregates.py` — the
+  same entry the template serves, through the same
+  `format_cost_slice` line the full report prints for that
+  model — so the command, the template, the resource and the
+  `blackbox_cost` tool always agree; a model the session does
+  not have, or an empty name, is a usage error, exit code 2,
+  and a model with no steps in the window is not in the
+  session. `--json` prints the same slice dict the template
+  serves, an unpriced model prints `unpriced`, never a guessed
+  number, and `--model` cannot be combined with `--tool`.
+  Works on `.jsonl` logs and `.db` stores, done (v0.100.0).
 
 ## Layout
 
@@ -2341,5 +2364,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            783 tests, all passing
+tests/            790 tests, all passing
 ```

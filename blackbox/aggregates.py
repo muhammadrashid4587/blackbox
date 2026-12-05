@@ -402,7 +402,7 @@ def format_cost_totals(totals):
 
 
 def cost_totals_log(path, as_json=False, last=None, since=None,
-                    until=None, tool=None, now=None):
+                    until=None, tool=None, model=None, now=None):
     """Compute a log's cost totals and print them.
 
     --json prints the cost totals dict as JSON; otherwise a short
@@ -421,14 +421,23 @@ def cost_totals_log(path, as_json=False, last=None, since=None,
     through the shared `cost_slice`, so the command and the
     template always agree; a tool the session does not have, or
     an empty name, raises ValueError, and a tool with no steps in
-    the window is not in the session. The summary and checkpoint
-    records are kept, so `sampled_out` and `compacted_count`
-    still describe the whole log. Returns the cost totals dict,
-    or the one tool's slice dict when tool is given."""
+    the window is not in the session. model narrows the report to
+    one model the same way — the same entry the
+    `blackbox://session/costs/model/{model}` template serves,
+    through the shared `cost_slice`; a model the session does not
+    have, or an empty name, raises ValueError, and a model with
+    no steps in the window is not in the session. model and tool
+    cannot be combined. The summary and checkpoint records are
+    kept, so `sampled_out` and `compacted_count` still describe
+    the whole log. Returns the cost totals dict, or the one
+    tool's or one model's slice dict when tool or model is
+    given."""
     records = load_records(path)
     records = _window_records(records, last=last, since=since,
                               until=until, now=now)
     totals = cost_totals(records)
+    if tool is not None and model is not None:
+        raise ValueError("--model and --tool cannot be combined")
     if tool is not None:
         entry = cost_slice(totals, "tool", tool)
         if entry is None:
@@ -438,6 +447,16 @@ def cost_totals_log(path, as_json=False, last=None, since=None,
             return entry
         print("cost totals for tool %s:" % tool)
         print(format_cost_slice("tool", tool, entry))
+        return entry
+    if model is not None:
+        entry = cost_slice(totals, "model", model)
+        if entry is None:
+            raise ValueError("no model %r in this session" % model)
+        if as_json:
+            print(json.dumps(entry, indent=2, sort_keys=True))
+            return entry
+        print("cost totals for model %s:" % model)
+        print(format_cost_slice("model", model, entry))
         return entry
     if as_json:
         print(json.dumps(totals, indent=2, sort_keys=True))

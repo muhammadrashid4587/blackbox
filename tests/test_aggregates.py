@@ -598,6 +598,102 @@ class CostTotalsLogTest(unittest.TestCase):
                 main(["costs", self.path, "--tool", ""]), 2)
 
 
+class CostTotalsModelLogTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "run.jsonl")
+        with Recorder(self.path, task="test") as rec:
+            rec.record("model_call", {"model": "gpt-5", "prompt": "plan"},
+                       tokens={"input": 1000, "output": 500})
+            rec.record("tool_call", {"tool": "search",
+                                     "args": {"query": "x"}})
+            rec.record("model_call", {"model": "gpt-5-mini",
+                                      "prompt": "draft"},
+                       tokens={"input": 2000, "output": 1000})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_costs_model_report_prints_only_that_model(self):
+        # gpt-5-mini: 2000 * $0.25 + 1000 * $2.00 per 1M tokens.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            entry = cost_totals_log(self.path, model="gpt-5-mini")
+        text = out.getvalue()
+        self.assertEqual(entry,
+                         {"model": "gpt-5-mini", "calls": 1,
+                          "input_tokens": 2000, "output_tokens": 1000,
+                          "tokens": 0, "cost_usd": 0.0025})
+        self.assertIn("cost totals for model gpt-5-mini:", text)
+        self.assertIn("gpt-5-mini: 1 calls, 2000 in / 1000 out / 0 "
+                      "tokens -> $0.002500", text)
+        self.assertNotIn("  gpt-5: 1 calls", text)
+        self.assertNotIn("per tool:", text)
+
+    def test_costs_model_json_round_trips(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cost_totals_log(self.path, model="gpt-5", as_json=True)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data, {"model": "gpt-5", "calls": 1,
+                                "input_tokens": 1000,
+                                "output_tokens": 500, "tokens": 0,
+                                "cost_usd": 0.00625})
+
+    def test_costs_model_unknown_or_empty_is_an_error(self):
+        for bad in ("nope", ""):
+            with self.assertRaises(ValueError):
+                cost_totals_log(self.path, model=bad)
+
+    def test_costs_model_window_that_drops_the_model_is_an_error(self):
+        # A window after the run drops every step, so the model is
+        # not in the session — the same rule as the costs/model
+        # template.
+        with self.assertRaises(ValueError):
+            cost_totals_log(self.path, model="gpt-5",
+                            since="2027-01-01T00:00:00Z")
+
+    def test_costs_model_unpriced_says_unpriced_never_a_guess(self):
+        # A call from an unknown model has no price: the slice is
+        # still there, with cost None and the line saying unpriced.
+        path = os.path.join(self.tmp.name, "unpriced.jsonl")
+        with Recorder(path, task="test") as rec:
+            rec.record("model_call", {"model": "unknown-model",
+                                      "prompt": "p"},
+                       tokens={"input": 100, "output": 50})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            entry = cost_totals_log(path, model="unknown-model")
+        self.assertIsNone(entry["cost_usd"])
+        self.assertIn("unknown-model: 1 calls, 100 in / 50 out / 0 "
+                      "tokens -> unpriced", out.getvalue())
+
+    def test_costs_model_and_tool_together_is_an_error(self):
+        with self.assertRaises(ValueError):
+            cost_totals_log(self.path, model="gpt-5", tool="search")
+
+    def test_cli_costs_model(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["costs", self.path, "--model", "gpt-5-mini"]), 0)
+        self.assertIn("cost totals for model gpt-5-mini:",
+                      out.getvalue())
+        self.assertIn("gpt-5-mini: 1 calls, 2000 in / 1000 out / 0 "
+                      "tokens -> $0.002500", out.getvalue())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["costs", self.path, "--model", "gpt-5-mini",
+                      "--json"]), 0)
+            self.assertEqual(
+                main(["costs", self.path, "--model", "nope"]), 2)
+            self.assertEqual(
+                main(["costs", self.path, "--model", ""]), 2)
+            self.assertEqual(
+                main(["costs", self.path, "--model", "gpt-5",
+                      "--tool", "search"]), 2)
+
+
 NOW = datetime(2026, 11, 22, 10, 6, tzinfo=timezone.utc)
 
 

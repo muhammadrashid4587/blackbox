@@ -497,7 +497,14 @@ optional `since` / `until` / `last` arguments that narrow the
 summary to one window — the same window as `blackbox costs` —
 so a client can summarise one window's spend; the prompt says
 it covers only the window, and the transcript in it is the
-window's steps. A third prompt,
+window's steps. It takes an optional `model` argument that
+narrows the summary to one model's calls — the same slice
+`blackbox costs --model` prints, through the shared
+`cost_slice` — so a client can summarise one model's spend;
+the prompt says it covers only that model, the transcript in
+it is that model's steps, and a model the session does not
+have, an empty name, or a wrongly typed argument is an
+INVALID_PARAMS error. A third prompt,
 `summarize_anomalies`, hands the client a prompt for the session's
 suspicious steps: error results, repeated identical tool calls,
 tool calls with no result, and steps where a secret was redacted
@@ -882,7 +889,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 790 tests, all passing (`make test`).
+- 792 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2259,6 +2266,26 @@ and `max_records` counts printed steps, not skipped ones.
   serves, an unpriced model prints `unpriced`, never a guessed
   number, and `--model` cannot be combined with `--tool`.
   Works on `.jsonl` logs and `.db` stores, done (v0.100.0).
+- Per-model summarize prompt: `summarize_costs` takes an
+  optional `model` argument that narrows the summary to one
+  model's calls — the same slice `blackbox costs --model`
+  prints, through the shared `cost_slice` over `cost_totals`
+  from `aggregates.py` and the same `format_cost_slice` line
+  the full report prints for that model — so the prompt, the
+  `blackbox://session/costs/model/{model}` template, the
+  `blackbox_cost` tool and `blackbox costs --model` always
+  agree; the transcript in the prompt is that model's steps
+  too, through the shared `query_records` model filter, so
+  the client sees the model's spend in context, while the
+  summary line at the transcript's end still totals the whole
+  log. The prompt says it covers only that model, and it
+  combines with the `since` / `until` / `last` window, so a
+  model with no steps in the window is not in the session. A
+  model the session does not have, an empty name, or a
+  wrongly typed argument is an INVALID_PARAMS error, the
+  prompt analogue of the CLI's exit code 2, and an unpriced
+  model prints `unpriced`, never a guessed number. Works on
+  `.jsonl` logs and `.db` stores, done (v0.101.0).
 
 ## Layout
 
@@ -2364,5 +2391,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            790 tests, all passing
+tests/            792 tests, all passing
 ```

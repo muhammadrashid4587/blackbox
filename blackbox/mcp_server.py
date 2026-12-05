@@ -294,7 +294,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .aggregates import (_window_records, cost_slice, cost_totals,
-                        format_aggregates,
+                        format_aggregates, format_cost_slice,
                         session_aggregates, session_errors)
 from .compact import compact_log, format_retention, session_retention
 from .costs import cost_for
@@ -1272,6 +1272,13 @@ PROMPTS = [
                         "and USD per model, and which calls look "
                         "wasteful."),
         "arguments": [
+            {
+                "name": "model",
+                "description": ("Only this model's calls are "
+                                "summarised, e.g. gpt-5. Optional; "
+                                "defaults to all models."),
+                "required": False,
+            },
             {
                 "name": "since",
                 "description": ("Only steps at or after this ISO 8601 "
@@ -2474,7 +2481,7 @@ class MCPServer:
         })
         return self._tool_result(msg_id, result.text)
 
-    def _transcript(self, last=None, since=None, until=None):
+    def _transcript(self, last=None, since=None, until=None, model=None):
         """The session as a readable transcript, one step per line.
 
         last / since / until are the same --last / --since /
@@ -2488,10 +2495,20 @@ class MCPServer:
         INVALID_PARAMS error on a resource read, the resource-read
         analogue of the CLI replay's exit code 2. With no window
         arguments this is the unwindowed transcript the tools and
-        prompts use.
+        prompts use. With model only that model's model_call steps
+        are kept — the same match as `blackbox query --model` —
+        so a per-model prompt shows the model in context; the
+        summary and checkpoint records are still kept untouched,
+        so the transcript still ends with the whole log's totals.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
+        if model is not None:
+            matched = query_records(records, model=model)
+            kept = set(map(id, matched))
+            records = [r for r in records
+                       if r["type"] in ("summary", "checkpoint")
+                       or id(r) in kept]
         return "\n".join(format_record(r) for r in records)
 
     def _model_usage(self, records, default_model=None):
@@ -2504,7 +2521,7 @@ class MCPServer:
         """
         return model_usage(records, default_model)
 
-    def _cost_lines(self, last=None, since=None, until=None):
+    def _cost_lines(self, last=None, since=None, until=None, model=None):
         """Per-model token usage and USD cost, as readable lines.
 
         Computed from the recorded model_call records, with the same
@@ -2517,10 +2534,25 @@ class MCPServer:
         prompt, the tool and the CLI report always agree; a model
         with no steps in the window is not in the session. A bad
         bound, a reversed window, or --last combined with --since /
-        --until raises ValueError.
+        --until raises ValueError. With model only that model's
+        slice is returned — the same entry the
+        `blackbox://session/costs/model/{model}` template serves
+        and `blackbox costs --model` prints, through the shared
+        `cost_slice` over `cost_totals` and the same
+        `format_cost_slice` line the full report prints for that
+        model — so the prompt, the template and the command always
+        agree; a model the session does not have raises ValueError,
+        and an unpriced model prints `unpriced`, never a guessed
+        number.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
+        if model is not None:
+            totals = cost_totals(records)
+            entry = cost_slice(totals, "model", model)
+            if entry is None:
+                raise ValueError("no model %r in this session" % model)
+            return format_cost_slice("model", model, entry)
         usage = self._model_usage(records,
                                   default_model=self.recorder.model)
         if not usage:
@@ -4020,6 +4052,7 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS,
                           "unknown prompt: %r" % (name,))
         if name == "summarize_costs":
+            model = arguments.get("model")
             since = arguments.get("since")
             until = arguments.get("until")
             last = arguments.get("last")
@@ -4029,7 +4062,21 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "summarize_costs %r must be a string" % flag)
+            if model is not None and (not isinstance(model, str)
+                                     or not model):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_costs 'model' must be a non-empty "
+                    "string")
             window = ""
+            if model is not None:
+                window += ("\n\nThis summary covers only model %s — "
+                           "the same model slice `blackbox costs "
+                           "--model` prints — so spend by other "
+                           "models is not counted. The transcript "
+                           "below is that model's steps; the summary "
+                           "line at its end still totals the whole "
+                           "log." % model)
             if (since is not None or until is not None
                     or last is not None):
                 parts = []
@@ -4039,18 +4086,18 @@ class MCPServer:
                     parts.append("until %s" % until)
                 if last is not None:
                     parts.append("last %s" % last)
-                window = ("\n\nThis summary covers only the steps in "
-                          "the window (%s) — the same window "
-                          "`blackbox costs` takes — so spend outside "
-                          "the window is not counted. The transcript "
-                          "below is the window's steps; the summary "
-                          "line at its end still totals the whole "
-                          "log." % ", ".join(parts))
+                window += ("\n\nThis summary covers only the steps in "
+                           "the window (%s) — the same window "
+                           "`blackbox costs` takes — so spend outside "
+                           "the window is not counted. The transcript "
+                           "below is the window's steps; the summary "
+                           "line at its end still totals the whole "
+                           "log." % ", ".join(parts))
             try:
                 costs = self._cost_lines(last=last, since=since,
-                                         until=until)
+                                         until=until, model=model)
                 transcript = self._transcript(last=last, since=since,
-                                              until=until)
+                                              until=until, model=model)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             text = SUMMARIZE_COSTS_PROMPT.format(

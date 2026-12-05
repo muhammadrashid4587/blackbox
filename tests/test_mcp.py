@@ -3820,7 +3820,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[0]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[1]["arguments"]],
-            ["since", "until", "last"])
+            ["model", "since", "until", "last"])
         self.assertFalse(prompts[1]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[2]["arguments"]],
@@ -3992,6 +3992,50 @@ class MCPServerTest(unittest.TestCase):
                  "until": "2026-11-24T01:00:00Z"},  # reversed
                 {"last": "10m", "since": "2026-11-24T01:00:00Z"},
                 {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_costs",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_prompts_get_summarize_costs_model_narrows_to_one_model(self):
+        self._init()
+        self._seed_query_log()
+        # gpt-5 at t0 ($0.0049), unpriced other-model at t1, an error
+        # tool_result at t2. The model slice shows only gpt-5's
+        # calls and cost, and the transcript is only its steps.
+        text = self._prompt_costs(2, {"model": "gpt-5"})
+        self.assertIn("gpt-5", text)
+        self.assertIn("1200 in / 340 out", text)
+        self.assertIn("$0.004900", text)
+        self.assertIn("covers only model gpt-5", text)
+        self.assertNotIn("other-model", text)
+        self.assertNotIn("error: timeout", text)
+        # An unpriced model prints unpriced, never a guessed number.
+        text = self._prompt_costs(3, {"model": "other-model"})
+        self.assertIn("other-model", text)
+        self.assertIn("50 tokens", text)
+        self.assertIn("unpriced", text)
+        self.assertNotIn("gpt-5", text)
+        # A model and a window combine: gpt-5's call is before t1,
+        # so the window drops it and the model is not in the session.
+        text = self._prompt_costs(4, {"model": "gpt-5",
+                                      "until": self._t1})
+        self.assertIn("gpt-5", text)
+        self.assertIn("covers only model gpt-5", text)
+        self.assertIn("covers only the steps in the window", text)
+
+    def test_prompts_get_summarize_costs_rejects_bad_model(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"model": 5},  # must be a string
+                {"model": ""},  # empty is not a model
+                {"model": "no-such-model"},
+                {"model": "gpt-5", "since": self._t1},
+                # the window drops gpt-5's only call
         ):
             response = self.server.handle_message(
                 _request(2, "prompts/get",

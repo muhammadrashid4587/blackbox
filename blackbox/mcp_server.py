@@ -86,6 +86,14 @@ templates, and nine prompts:
                               `blackbox costs` rides in the query
                               string too, and narrows the session
                               before the totals are computed
+    blackbox://session/costs/model/{model}
+                              one model's cost totals as a resource
+                              template: calls, input/output tokens
+                              and USD cost for that model — the
+                              same entry the blackbox costs report
+                              carries for that model, so a client
+                              can read one model's spend without
+                              the whole breakdown
     blackbox://session/errors the session's error steps as JSON,
                               grouped by type, tool and model with
                               counts and step numbers — the same
@@ -939,10 +947,13 @@ RESOURCES = [
 # fetch, and blackbox://session/errors/model/gpt-5 is the grouped
 # errors for gpt-5 — the same groups `session_errors` computes for
 # the blackbox://session/errors resource, so the template and the
-# resource always agree. A model or tool name may itself contain
-# slashes, so the name is the whole remainder of the URI after
-# the prefix, percent-decoded on read, like the diff template's
-# path.
+# resource always agree. The costs template names one model too:
+# blackbox://session/costs/model/gpt-5 is the per-model entry for
+# gpt-5 — the same entry `cost_totals` computes for the `blackbox
+# costs` report, so the template and the report always agree. A
+# model or tool name may itself contain slashes, so the name is the
+# whole remainder of the URI after the prefix, percent-decoded on
+# read, like the diff template's path.
 RESOURCE_TEMPLATES = [
     {
         "uriTemplate": "blackbox://session/diff/{other_path}",
@@ -1092,6 +1103,32 @@ RESOURCE_TEMPLATES = [
                         "errors returns the empty groups. Read it by "
                         "expanding the template with a model name, "
                         "e.g. blackbox://session/errors/model/gpt-5."),
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "blackbox://session/costs/model/{model}",
+        "name": "session/costs/model/{model}",
+        "description": ("One model's cost totals as JSON: calls, "
+                        "input/output tokens and USD cost — for that "
+                        "model only, the same entry the "
+                        "blackbox://session/costs resource carries "
+                        "for that model, through the shared "
+                        "`cost_totals` from aggregates.py, so the "
+                        "template and the resource always agree. The "
+                        "same --since / --until / --last window as "
+                        "`blackbox costs` rides in the query string "
+                        "after the model name, e.g. blackbox://session/"
+                        "costs/model/gpt-5"
+                        "?since=2026-11-24T01:00:00Z, and narrows "
+                        "the session before the totals are computed; "
+                        "a bad bound, a reversed window, or --last "
+                        "combined with --since / --until is an error. "
+                        "A model the session does not have, or an "
+                        "empty name, is an error; an unpriced call "
+                        "costs None, never a guessed number. Read it "
+                        "by expanding the template with a model "
+                        "name, e.g. blackbox://session/costs/model/"
+                        "gpt-5."),
         "mimeType": "application/json",
     },
     {
@@ -1889,16 +1926,16 @@ class MCPServer:
         `link_parents`. With no arguments the whole breakdown is
         returned, the same dict `blackbox costs --json` prints.
         With 'model' or 'tool' only that model's or tool's slice
-        is returned, the same entry the aggregates/model and
-        aggregates/tool templates serve (`{"model": name,
-        ...entry}`). With 'since' / 'until' / 'last' only the
-        steps in that window are totalled, the same window as
-        `blackbox costs` and the aggregates templates; the window
-        is applied to the session before the totals are computed,
-        so a model or tool with no steps in the window is not in
-        the session, and a tool whose invoking model call fell
-        outside the window is still counted, with no cost — the
-        windowed totals never charge spend from outside the
+        is returned, the same entry the aggregates/model,
+        aggregates/tool and costs/model templates serve
+        (`{"model": name, ...entry}`). With 'since' / 'until' /
+        'last' only the steps in that window are totalled, the same
+        window as `blackbox costs` and the aggregates templates;
+        the window is applied to the session before the totals are
+        computed, so a model or tool with no steps in the window
+        is not in the session, and a tool whose invoking model call
+        fell outside the window is still counted, with no cost —
+        the windowed totals never charge spend from outside the
         window. A model or tool the session does not have, an
         empty name, a bad bound, a reversed window, --last
         combined with --since / --until, or a wrongly typed
@@ -3070,14 +3107,17 @@ class MCPServer:
             {"uri": uri, "mimeType": "application/json",
              "text": text}]})
 
-    def _read_aggregates_slice(self, msg_id, uri, kind, name_text,
-                               since=None, until=None, last=None):
+    def _read_cost_slice(self, msg_id, uri, kind, name_text,
+                         namespace="aggregates",
+                         since=None, until=None, last=None):
         """One model's or one tool's cost totals, as a resource
         read.
 
-        One implementation for both aggregates templates:
-        blackbox://session/aggregates/model/{model} and
-        blackbox://session/aggregates/tool/{tool}. Both reuse
+        One implementation for the cost slices:
+        blackbox://session/aggregates/model/{model},
+        blackbox://session/aggregates/tool/{tool} and
+        blackbox://session/costs/model/{model} — the namespace
+        picks which prefix the URI carries. All reuse
         `cost_totals` from aggregates.py — the same totals the
         `blackbox costs` report prints — so the template and the
         report always agree, and an unpriced call costs None,
@@ -3093,9 +3133,9 @@ class MCPServer:
         if not name:
             return _error(
                 msg_id, INVALID_PARAMS,
-                "blackbox://session/aggregates/%s/{%s} needs a %s "
-                "name, e.g. blackbox://session/aggregates/%s/%s"
-                % (kind, kind, kind, kind,
+                "blackbox://session/%s/%s/{%s} needs a %s "
+                "name, e.g. blackbox://session/%s/%s/%s"
+                % (namespace, kind, kind, kind, namespace, kind,
                    "gpt-5" if kind == "model" else "search"))
         records = load_records(self.log_path)
         try:
@@ -3578,6 +3618,29 @@ class MCPServer:
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})
+        if uri.startswith("blackbox://session/costs/model/"):
+            # The resource template
+            # blackbox://session/costs/model/{model}: the
+            # per-model cost totals for one model — the same entry
+            # `cost_totals` computes for the `blackbox costs`
+            # report and the blackbox://session/costs resource.
+            # The name is the whole remainder of the URI,
+            # percent-decoded, so a model name with a slash in it
+            # still names one model. The --since / --until / --last
+            # window rides in the query string after the name,
+            # e.g. blackbox://session/costs/model/gpt-5
+            # ?since=2026-11-24T01:00:00Z, and narrows the session
+            # before the totals are computed — so it is split off
+            # before the name is read.
+            name_part, _, query_text = uri.partition("?")
+            name_text = name_part[
+                len("blackbox://session/costs/model/"):]
+            query = parse_qs(query_text)
+            return self._read_cost_slice(
+                msg_id, uri, "model", name_text, namespace="costs",
+                since=query.get("since", [None])[0],
+                until=query.get("until", [None])[0],
+                last=query.get("last", [None])[0])
         if (uri == "blackbox://session/errors"
                 or uri.startswith("blackbox://session/errors?")):
             # The --since / --until / --last window rides in the
@@ -3702,7 +3765,7 @@ class MCPServer:
             name_text = name_part[
                 len("blackbox://session/aggregates/model/"):]
             query = parse_qs(query_text)
-            return self._read_aggregates_slice(
+            return self._read_cost_slice(
                 msg_id, uri, "model", name_text,
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],
@@ -3724,7 +3787,7 @@ class MCPServer:
             name_text = name_part[
                 len("blackbox://session/aggregates/tool/"):]
             query = parse_qs(query_text)
-            return self._read_aggregates_slice(
+            return self._read_cost_slice(
                 msg_id, uri, "tool", name_text,
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],

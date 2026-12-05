@@ -871,7 +871,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 761 tests, all passing (`make test`).
+- 768 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2176,6 +2176,24 @@ and `max_records` counts printed steps, not skipped ones.
   query`, as query parameters, which narrows the session before
   the errors are grouped. Works on `.jsonl` logs and `.db`
   stores, done (v0.96.0).
+- Costs template: a `blackbox://session/costs/model/{model}`
+  resource template serving one model's cost totals as JSON —
+  calls, input/output tokens and USD cost, for that model only —
+  the way `blackbox://session/aggregates/model/{model}` serves
+  one model's totals, so a client can read one model's spend
+  without the whole breakdown. It reuses the shared `cost_totals`
+  from `aggregates.py` — the same entry the
+  `blackbox://session/costs` resource carries for that model and
+  the `blackbox_cost` tool returns for it — through the shared
+  `_read_cost_slice`, so the template, the resource, the tool
+  and `blackbox costs` always agree; a model the session does
+  not have, or an empty name, is an INVALID_PARAMS error, and
+  an unpriced call costs `None`, never a guessed number. It
+  takes the same `--since` / `--until` / `--last` window as
+  `blackbox costs`, as query parameters, which narrows the
+  session before the totals are computed, so a model with no
+  steps in the window is not in the session. Works on `.jsonl`
+  logs and `.db` stores, done (v0.97.0).
 
 ## Layout
 
@@ -2190,9 +2208,9 @@ blackbox/
                   transcript / retention tools, session resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
-                  tool's or one model's error steps, one step's raw
-                  record, one step's transcript line and one step's
-                  OTLP span,
+                  tool's or one model's error steps, one model's
+                  cost totals, one step's raw record, one step's
+                  transcript line and one step's OTLP span,
                   analyze_session,
                   summarize_costs, summarize_anomalies,
                   summarize_sampling, summarize_trace,
@@ -2280,5 +2298,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            761 tests, all passing
+tests/            768 tests, all passing
 ```

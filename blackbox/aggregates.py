@@ -307,6 +307,46 @@ def cost_totals(records, default_model=None):
             "unpriced_model_calls": unpriced_model_calls}
 
 
+def cost_slice(totals, kind, name):
+    """One model's or one tool's cost totals, as JSON-able data.
+
+    The same entry `cost_totals` computes for the `blackbox costs`
+    report — the `blackbox://session/costs/model/{model}` and
+    `blackbox://session/costs/tool/{tool}` templates and the
+    `blackbox_cost` tool read it through this helper, and
+    `blackbox costs --tool` prints it, so the report, the
+    templates, the tool and the command always agree; an unpriced
+    call costs None, never a guessed number. kind is "model" or
+    "tool". Returns {"model": name, ...} or {"tool": name, ...},
+    or None when the session has no such model or tool. Read-only
+    — it removes or changes nothing.
+    """
+    section = "per_model" if kind == "model" else "per_tool"
+    entry = totals[section].get(name)
+    if entry is None:
+        return None
+    result = {kind: name}
+    result.update(entry)
+    return result
+
+
+def format_cost_slice(kind, name, entry):
+    """One model's or one tool's cost totals as a one-line report.
+
+    The same line `format_cost_totals` prints for that model or
+    tool in the full breakdown — a tool line adds how many
+    attributed calls were unpriced — so the single-slice report
+    `blackbox costs --tool` prints and the full report always
+    agree. Returns the line as one string."""
+    cost = entry["cost_usd"]
+    cost_text = "$%.6f" % cost if cost is not None else "unpriced"
+    if kind == "tool" and entry.get("unpriced_calls"):
+        cost_text += " (%d unpriced)" % entry["unpriced_calls"]
+    return ("  %s: %d calls, %d in / %d out / %d tokens -> %s"
+            % (name, entry["calls"], entry["input_tokens"],
+               entry["output_tokens"], entry["tokens"], cost_text))
+
+
 def session_errors(records):
     """The session's error steps, grouped, as JSON-able data.
 
@@ -352,29 +392,17 @@ def format_cost_totals(totals):
                     totals["unpriced_model_calls"]))
     lines.append("per model:")
     for model in sorted(totals["per_model"]):
-        entry = totals["per_model"][model]
-        cost = entry["cost_usd"]
-        cost_text = "$%.6f" % cost if cost is not None else "unpriced"
-        lines.append("  %s: %d calls, %d in / %d out / %d tokens -> %s"
-                     % (model, entry["calls"], entry["input_tokens"],
-                        entry["output_tokens"], entry["tokens"],
-                        cost_text))
+        lines.append(format_cost_slice(
+            "model", model, totals["per_model"][model]))
     lines.append("per tool (cost of the model call that invoked it):")
     for tool in sorted(totals["per_tool"]):
-        entry = totals["per_tool"][tool]
-        cost = entry["cost_usd"]
-        cost_text = "$%.6f" % cost if cost is not None else "unpriced"
-        if entry["unpriced_calls"]:
-            cost_text += " (%d unpriced)" % entry["unpriced_calls"]
-        lines.append("  %s: %d calls, %d in / %d out / %d tokens -> %s"
-                     % (tool, entry["calls"], entry["input_tokens"],
-                        entry["output_tokens"], entry["tokens"],
-                        cost_text))
+        lines.append(format_cost_slice(
+            "tool", tool, totals["per_tool"][tool]))
     return "\n".join(lines)
 
 
 def cost_totals_log(path, as_json=False, last=None, since=None,
-                    until=None, now=None):
+                    until=None, tool=None, now=None):
     """Compute a log's cost totals and print them.
 
     --json prints the cost totals dict as JSON; otherwise a short
@@ -388,13 +416,29 @@ def cost_totals_log(path, as_json=False, last=None, since=None,
     as `blackbox query --since` / `--until`; a value that does not
     parse or carries no timezone raises ValueError, as does --since
     after --until, and --last cannot be combined with --since or
-    --until. The summary and checkpoint records are kept, so
-    `sampled_out` and `compacted_count` still describe the whole log.
-    Returns the cost totals dict."""
+    --until. tool narrows the report to one tool — the same entry
+    the `blackbox://session/costs/tool/{tool}` template serves,
+    through the shared `cost_slice`, so the command and the
+    template always agree; a tool the session does not have, or
+    an empty name, raises ValueError, and a tool with no steps in
+    the window is not in the session. The summary and checkpoint
+    records are kept, so `sampled_out` and `compacted_count`
+    still describe the whole log. Returns the cost totals dict,
+    or the one tool's slice dict when tool is given."""
     records = load_records(path)
     records = _window_records(records, last=last, since=since,
                               until=until, now=now)
     totals = cost_totals(records)
+    if tool is not None:
+        entry = cost_slice(totals, "tool", tool)
+        if entry is None:
+            raise ValueError("no tool %r in this session" % tool)
+        if as_json:
+            print(json.dumps(entry, indent=2, sort_keys=True))
+            return entry
+        print("cost totals for tool %s:" % tool)
+        print(format_cost_slice("tool", tool, entry))
+        return entry
     if as_json:
         print(json.dumps(totals, indent=2, sort_keys=True))
         return totals

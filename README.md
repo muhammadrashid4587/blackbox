@@ -786,7 +786,12 @@ reconstruction — a tool_call hangs off the most recent model_call.
 A model call invoking several tools is counted in full under each
 of them, so per-tool totals can exceed the session total; a tool
 with no invoking model call is counted with no cost. `--json`
-prints the same breakdown as JSON. `cost_totals` in `aggregates.py`
+prints the same breakdown as JSON. `blackbox costs --tool
+search` prints only that tool's totals — the same entry the
+`blackbox://session/costs/tool/{tool}` template serves, through
+the shared `cost_slice`, so the command and the template always
+agree; a tool the session does not have is an error, exit code 2.
+`cost_totals` in `aggregates.py`
 is the same computation as a pure function over a list of records,
 read-only.
 
@@ -871,7 +876,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 775 tests, all passing (`make test`).
+- 783 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2213,6 +2218,24 @@ and `max_records` counts printed steps, not skipped ones.
   session before the totals are computed, so a tool with no
   steps in the window is not in the session. Works on `.jsonl`
   logs and `.db` stores, done (v0.98.0).
+- Costs CLI filter: `blackbox costs --tool NAME` prints one
+  tool's cost totals — calls, the input/output tokens of the
+  model calls that invoked it, and their USD cost, for that
+  tool only — the way
+  `blackbox://session/costs/tool/{tool}` serves one tool's
+  totals, so a client can read one tool's spend from the shell
+  without the whole breakdown. It reuses the shared
+  `cost_slice` over `cost_totals` from `aggregates.py` — the
+  same entry the template serves, through the same
+  `format_cost_slice` line the full report prints for that
+  tool — so the command, the template, the resource and the
+  `blackbox_cost` tool always agree; a tool the session does
+  not have, or an empty name, is a usage error, exit code 2,
+  and a tool with no steps in the window is not in the
+  session. `--json` prints the same slice dict the template
+  serves, and a tool whose invoking calls are all unpriced
+  prints `unpriced`, never a guessed number. Works on `.jsonl`
+  logs and `.db` stores, done (v0.99.0).
 
 ## Layout
 
@@ -2228,8 +2251,9 @@ blackbox/
                   templates for the
                   diff, a trace subtree, aggregates slices, one
                   tool's or one model's error steps, one model's
-                  cost totals, one step's raw record, one step's
-                  transcript line and one step's OTLP span,
+                  or one tool's cost totals, one step's raw record,
+                  one step's transcript line and one step's OTLP
+                  span,
                   analyze_session,
                   summarize_costs, summarize_anomalies,
                   summarize_sampling, summarize_trace,
@@ -2317,5 +2341,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            768 tests, all passing
+tests/            783 tests, all passing
 ```

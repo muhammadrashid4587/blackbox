@@ -11,8 +11,9 @@ from datetime import datetime, timezone
 
 from blackbox import Recorder
 from blackbox.__main__ import main
-from blackbox.aggregates import (aggregates_log, cost_totals,
-                                  cost_totals_log, errors_log,
+from blackbox.aggregates import (aggregates_log, cost_slice,
+                                  cost_totals, cost_totals_log,
+                                  errors_log, format_cost_slice,
                                   format_errors, session_aggregates,
                                   session_errors)
 
@@ -412,6 +413,8 @@ class CostTotalsLogTest(unittest.TestCase):
                        tokens={"input": 1000, "output": 500})
             rec.record("tool_call", {"tool": "search",
                                      "args": {"query": "x"}})
+            rec.record("tool_call", {"tool": "fetch",
+                                     "args": {"url": "y"}})
             rec.record("tool_result", {"tool": "search",
                                        "result": "error: timeout"})
 
@@ -489,6 +492,110 @@ class CostTotalsLogTest(unittest.TestCase):
             self.assertEqual(
                 main(["costs", self.path, "--last", "1d",
                       "--until", "2027-01-01T00:00:00Z"]), 2)
+
+
+    def test_costs_tool_report_prints_only_that_tool(self):
+        # The same model call invoked both tools, so each is charged
+        # the full $0.006250; the filtered report names only fetch.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            entry = cost_totals_log(self.path, tool="fetch")
+        text = out.getvalue()
+        self.assertEqual(entry,
+                         {"tool": "fetch", "calls": 1,
+                          "input_tokens": 1000, "output_tokens": 500,
+                          "tokens": 0, "cost_usd": 0.00625,
+                          "unpriced_calls": 0})
+        self.assertIn("cost totals for tool fetch:", text)
+        self.assertIn("fetch: 1 calls, 1000 in / 500 out / 0 tokens "
+                      "-> $0.006250", text)
+        self.assertNotIn("search:", text)
+        self.assertNotIn("per model:", text)
+
+    def test_costs_tool_json_round_trips(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cost_totals_log(self.path, tool="search", as_json=True)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data, {"tool": "search", "calls": 1,
+                                "input_tokens": 1000,
+                                "output_tokens": 500, "tokens": 0,
+                                "cost_usd": 0.00625,
+                                "unpriced_calls": 0})
+
+    def test_costs_tool_unknown_or_empty_is_an_error(self):
+        for bad in ("nope", ""):
+            with self.assertRaises(ValueError):
+                cost_totals_log(self.path, tool=bad)
+
+    def test_costs_tool_window_that_drops_the_tool_is_an_error(self):
+        # A window after the run drops every step, so the tool is
+        # not in the session — the same rule as the costs/tool
+        # template.
+        with self.assertRaises(ValueError):
+            cost_totals_log(self.path, tool="search",
+                            since="2027-01-01T00:00:00Z")
+
+    def test_costs_tool_unpriced_call_says_unpriced_never_a_guess(self):
+        # A tool invoked by an unknown model has no price: the
+        # slice is still there, with cost None and the line saying
+        # unpriced.
+        path = os.path.join(self.tmp.name, "unpriced.jsonl")
+        with Recorder(path, task="test") as rec:
+            rec.record("model_call", {"model": "unknown-model",
+                                      "prompt": "p"},
+                       tokens={"input": 100, "output": 50})
+            rec.record("tool_call", {"tool": "search",
+                                     "args": {"query": "x"}})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            entry = cost_totals_log(path, tool="search")
+        self.assertIsNone(entry["cost_usd"])
+        self.assertEqual(entry["unpriced_calls"], 1)
+        self.assertIn("search: 1 calls, 100 in / 50 out / 0 tokens "
+                      "-> unpriced (1 unpriced)", out.getvalue())
+
+    def test_cost_slice_matches_the_full_totals(self):
+        with redirect_stdout(io.StringIO()):
+            totals = cost_totals_log(self.path)
+        self.assertEqual(cost_slice(totals, "tool", "search"),
+                         {"tool": "search", "calls": 1,
+                          "input_tokens": 1000, "output_tokens": 500,
+                          "tokens": 0, "cost_usd": 0.00625,
+                          "unpriced_calls": 0})
+        self.assertEqual(cost_slice(totals, "model", "gpt-5"),
+                         {"model": "gpt-5", "calls": 1,
+                          "input_tokens": 1000, "output_tokens": 500,
+                          "tokens": 0, "cost_usd": 0.00625})
+        self.assertIsNone(cost_slice(totals, "tool", "nope"))
+        self.assertIsNone(cost_slice(totals, "model", "nope"))
+
+    def test_format_cost_slice_is_the_line_the_full_report_prints(self):
+        with redirect_stdout(io.StringIO()):
+            totals = cost_totals_log(self.path)
+        full = io.StringIO()
+        with redirect_stdout(full):
+            cost_totals_log(self.path)
+        line = format_cost_slice(
+            "tool", "search", totals["per_tool"]["search"])
+        self.assertIn(line, full.getvalue())
+
+    def test_cli_costs_tool(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["costs", self.path, "--tool", "search"]), 0)
+        self.assertIn("cost totals for tool search:", out.getvalue())
+        self.assertIn("search: 1 calls, 1000 in / 500 out / 0 tokens "
+                      "-> $0.006250", out.getvalue())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["costs", self.path, "--tool", "search",
+                      "--json"]), 0)
+            self.assertEqual(
+                main(["costs", self.path, "--tool", "nope"]), 2)
+            self.assertEqual(
+                main(["costs", self.path, "--tool", ""]), 2)
 
 
 NOW = datetime(2026, 11, 22, 10, 6, tzinfo=timezone.utc)

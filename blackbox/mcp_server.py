@@ -293,7 +293,8 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
-from .aggregates import (_window_records, cost_totals, format_aggregates,
+from .aggregates import (_window_records, cost_slice, cost_totals,
+                        format_aggregates,
                         session_aggregates, session_errors)
 from .compact import compact_log, format_retention, session_retention
 from .costs import cost_for
@@ -3155,11 +3156,13 @@ class MCPServer:
         blackbox://session/aggregates/tool/{tool},
         blackbox://session/costs/model/{model} and
         blackbox://session/costs/tool/{tool} — the namespace
-        picks which prefix the URI carries. All reuse
-        `cost_totals` from aggregates.py — the same totals the
-        `blackbox costs` report prints — so the template and the
-        report always agree, and an unpriced call costs None,
-        never a guessed number. With `since` / `until` / `last`
+        picks which prefix the URI carries. All reuse the shared
+        `cost_slice` over `cost_totals` from aggregates.py — the
+        same entry the `blackbox costs` report prints and
+        `blackbox costs --tool` prints for one tool — so the
+        templates, the tool and the command always agree, and an
+        unpriced call costs None, never a guessed number. With
+        `since` / `until` / `last`
         in the query string the session is narrowed first through
         the shared `_window_records`, so a model or tool with no
         steps in the window is not in the session, the same window
@@ -3182,13 +3185,10 @@ class MCPServer:
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         totals = cost_totals(records)
-        section = ("per_model" if kind == "model" else "per_tool")
-        entry = totals[section].get(name)
-        if entry is None:
+        result = cost_slice(totals, kind, name)
+        if result is None:
             return _error(msg_id, INVALID_PARAMS,
                           "no %s %r in this session" % (kind, name))
-        result = {kind: name}
-        result.update(entry)
         text = json.dumps(result, indent=2, sort_keys=True)
         return _result(msg_id, {"contents": [
             {"uri": uri, "mimeType": "application/json",

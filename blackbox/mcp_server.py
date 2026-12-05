@@ -94,6 +94,15 @@ templates, and nine prompts:
                               carries for that model, so a client
                               can read one model's spend without
                               the whole breakdown
+    blackbox://session/costs/tool/{tool}
+                              one tool's cost totals as a resource
+                              template: calls, the input/output
+                              tokens of the model calls that
+                              invoked it, and their USD cost — the
+                              same entry the blackbox costs report
+                              carries for that tool, so a client
+                              can read one tool's spend without
+                              the whole breakdown
     blackbox://session/errors the session's error steps as JSON,
                               grouped by type, tool and model with
                               counts and step numbers — the same
@@ -947,13 +956,14 @@ RESOURCES = [
 # fetch, and blackbox://session/errors/model/gpt-5 is the grouped
 # errors for gpt-5 — the same groups `session_errors` computes for
 # the blackbox://session/errors resource, so the template and the
-# resource always agree. The costs template names one model too:
-# blackbox://session/costs/model/gpt-5 is the per-model entry for
-# gpt-5 — the same entry `cost_totals` computes for the `blackbox
-# costs` report, so the template and the report always agree. A
-# model or tool name may itself contain slashes, so the name is the
-# whole remainder of the URI after the prefix, percent-decoded on
-# read, like the diff template's path.
+# resource always agree. The costs templates name one model or one
+# tool too: blackbox://session/costs/model/gpt-5 is the per-model
+# entry for gpt-5 and blackbox://session/costs/tool/search is the
+# per-tool entry for search — the same entries `cost_totals`
+# computes for the `blackbox costs` report, so the template and
+# the report always agree. A model or tool name may itself contain
+# slashes, so the name is the whole remainder of the URI after the
+# prefix, percent-decoded on read, like the diff template's path.
 RESOURCE_TEMPLATES = [
     {
         "uriTemplate": "blackbox://session/diff/{other_path}",
@@ -1129,6 +1139,33 @@ RESOURCE_TEMPLATES = [
                         "by expanding the template with a model "
                         "name, e.g. blackbox://session/costs/model/"
                         "gpt-5."),
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "blackbox://session/costs/tool/{tool}",
+        "name": "session/costs/tool/{tool}",
+        "description": ("One tool's cost totals as JSON: calls, "
+                        "the input/output tokens of the model "
+                        "calls that invoked it, and their USD cost "
+                        "— for that tool only, the same entry the "
+                        "blackbox://session/costs resource carries "
+                        "for that tool, through the shared "
+                        "`cost_totals` from aggregates.py, so the "
+                        "template and the resource always agree. "
+                        "The same --since / --until / --last window "
+                        "as `blackbox costs` rides in the query "
+                        "string after the tool name, e.g. "
+                        "blackbox://session/costs/tool/search"
+                        "?since=2026-11-24T01:00:00Z, and narrows "
+                        "the session before the totals are "
+                        "computed; a bad bound, a reversed window, "
+                        "or --last combined with --since / --until "
+                        "is an error. A tool the session does not "
+                        "have, or an empty name, is an error; an "
+                        "unpriced call costs None, never a guessed "
+                        "number. Read it by expanding the template "
+                        "with a tool name, e.g. blackbox://session/"
+                        "costs/tool/search."),
         "mimeType": "application/json",
     },
     {
@@ -1927,7 +1964,7 @@ class MCPServer:
         returned, the same dict `blackbox costs --json` prints.
         With 'model' or 'tool' only that model's or tool's slice
         is returned, the same entry the aggregates/model,
-        aggregates/tool and costs/model templates serve
+        aggregates/tool, costs/model and costs/tool templates serve
         (`{"model": name, ...entry}`). With 'since' / 'until' /
         'last' only the steps in that window are totalled, the same
         window as `blackbox costs` and the aggregates templates;
@@ -3115,8 +3152,9 @@ class MCPServer:
 
         One implementation for the cost slices:
         blackbox://session/aggregates/model/{model},
-        blackbox://session/aggregates/tool/{tool} and
-        blackbox://session/costs/model/{model} — the namespace
+        blackbox://session/aggregates/tool/{tool},
+        blackbox://session/costs/model/{model} and
+        blackbox://session/costs/tool/{tool} — the namespace
         picks which prefix the URI carries. All reuse
         `cost_totals` from aggregates.py — the same totals the
         `blackbox costs` report prints — so the template and the
@@ -3638,6 +3676,29 @@ class MCPServer:
             query = parse_qs(query_text)
             return self._read_cost_slice(
                 msg_id, uri, "model", name_text, namespace="costs",
+                since=query.get("since", [None])[0],
+                until=query.get("until", [None])[0],
+                last=query.get("last", [None])[0])
+        if uri.startswith("blackbox://session/costs/tool/"):
+            # The resource template
+            # blackbox://session/costs/tool/{tool}: the
+            # per-tool cost totals for one tool — the same entry
+            # `cost_totals` computes for the `blackbox costs`
+            # report and the blackbox://session/costs resource.
+            # The name is the whole remainder of the URI,
+            # percent-decoded, so a tool name with a slash in it
+            # still names one tool. The --since / --until / --last
+            # window rides in the query string after the name,
+            # e.g. blackbox://session/costs/tool/search
+            # ?since=2026-11-24T01:00:00Z, and narrows the session
+            # before the totals are computed — so it is split off
+            # before the name is read.
+            name_part, _, query_text = uri.partition("?")
+            name_text = name_part[
+                len("blackbox://session/costs/tool/"):]
+            query = parse_qs(query_text)
+            return self._read_cost_slice(
+                msg_id, uri, "tool", name_text, namespace="costs",
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],
                 last=query.get("last", [None])[0])

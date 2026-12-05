@@ -1136,7 +1136,7 @@ class MCPServerTest(unittest.TestCase):
         response = self.server.handle_message(
             _request(2, "resources/templates/list"))
         templates = response["result"]["resourceTemplates"]
-        self.assertEqual(len(templates), 10)
+        self.assertEqual(len(templates), 11)
         self.assertEqual(
             [t["uriTemplate"] for t in templates],
             ["blackbox://session/diff/{other_path}",
@@ -1146,6 +1146,7 @@ class MCPServerTest(unittest.TestCase):
              "blackbox://session/errors/tool/{tool}",
              "blackbox://session/errors/model/{model}",
              "blackbox://session/costs/model/{model}",
+             "blackbox://session/costs/tool/{tool}",
              "blackbox://session/record/{seq}",
              "blackbox://session/transcript/{seq}",
              "blackbox://session/span/{seq}"])
@@ -1157,11 +1158,12 @@ class MCPServerTest(unittest.TestCase):
              "session/errors/tool/{tool}",
              "session/errors/model/{model}",
              "session/costs/model/{model}",
+             "session/costs/tool/{tool}",
              "session/record/{seq}", "session/transcript/{seq}",
              "session/span/{seq}"])
         self.assertEqual(
             [t["mimeType"] for t in templates],
-            ["application/json"] * 8 + ["text/plain",
+            ["application/json"] * 9 + ["text/plain",
                                         "application/json"])
         self.assertIn("other run", templates[0]["description"])
         self.assertIn("step", templates[1]["description"])
@@ -1170,9 +1172,10 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("tool", templates[4]["description"])
         self.assertIn("model", templates[5]["description"])
         self.assertIn("model", templates[6]["description"])
-        self.assertIn("record", templates[7]["description"])
-        self.assertIn("transcript", templates[8]["description"])
-        self.assertIn("span", templates[9]["description"])
+        self.assertIn("tool", templates[7]["description"])
+        self.assertIn("record", templates[8]["description"])
+        self.assertIn("transcript", templates[9]["description"])
+        self.assertIn("span", templates[10]["description"])
 
     def test_resources_read_session_transcript(self):
         self._init()
@@ -2291,6 +2294,135 @@ class MCPServerTest(unittest.TestCase):
         self._init()
         self._seed_cost_log()
         base = "blackbox://session/costs/model/gpt-5"
+        for suffix in ("?since=not-a-time",
+                       "?since=2026-11-24T02:00:00Z"
+                       "&until=2026-11-24T01:00:00Z",
+                       "?last=1h&since=2026-11-24T01:00:00Z",
+                       "?last=soon"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
+    def test_resources_read_session_costs_tool_template(self):
+        # The same per-tool entry `blackbox costs` prints for
+        # search: 1 call, charged with the 1200 in + 340 out of
+        # the model call that invoked it = $0.0049.
+        self._init()
+        self._seed_cost_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs/tool/"
+                            "search"}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(
+            content["uri"],
+            "blackbox://session/costs/tool/search")
+        self.assertEqual(content["mimeType"], "application/json")
+        entry = json.loads(content["text"])
+        self.assertEqual(entry["tool"], "search")
+        self.assertEqual(entry["calls"], 1)
+        self.assertEqual(entry["input_tokens"], 1200)
+        self.assertEqual(entry["output_tokens"], 340)
+        self.assertEqual(entry["tokens"], 0)
+        self.assertAlmostEqual(entry["cost_usd"], 0.0049, places=6)
+        self.assertEqual(entry["unpriced_calls"], 0)
+
+    def test_resources_read_session_costs_tool_template_agrees(self):
+        # The template is the costs resource filtered to one
+        # tool: the same entry `cost_totals` computes, and the
+        # same slice the blackbox_cost tool returns for that
+        # tool — an unpriced tool costs None, never a guessed
+        # number.
+        self._init()
+        self._seed_cost_log()
+        from blackbox.aggregates import cost_totals
+        totals = cost_totals(load_records(self.path))
+        for tool in ("search", "fetch"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": "blackbox://session/costs/tool/"
+                                + tool}))
+            entry = json.loads(
+                response["result"]["contents"][0]["text"])
+            expected = {"tool": tool}
+            expected.update(totals["per_tool"][tool])
+            self.assertEqual(entry, expected)
+            tool_entry = self._cost(3, {"tool": tool})["tool"]
+            self.assertEqual(entry, tool_entry)
+
+    def test_resources_read_session_costs_tool_template_slash(self):
+        # A tool name with a slash in it is one tool, not two
+        # path segments: the name is the whole remainder of the
+        # URI. An orphaned tool call — no invoking model call —
+        # costs None, never a guessed number.
+        self._init()
+        _call(self.server, 2, "blackbox_record",
+              {"type": "tool_call",
+               "payload": {"tool": "acme/search", "args": {}}})
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/costs/tool/"
+                            "acme/search"}))
+        entry = json.loads(response["result"]["contents"][0]["text"])
+        self.assertEqual(entry["tool"], "acme/search")
+        self.assertEqual(entry["calls"], 1)
+        self.assertEqual(entry["input_tokens"], 0)
+        self.assertEqual(entry["output_tokens"], 0)
+        self.assertIsNone(entry["cost_usd"])
+
+    def test_resources_read_session_costs_tool_template_unknown(self):
+        # A tool the session does not have is an INVALID_PARAMS
+        # error naming the tool — the template cannot serve a
+        # tool that never ran.
+        self._init()
+        self._seed_cost_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs/tool/"
+                            "browse"}))
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("browse", response["error"]["message"])
+
+    def test_resources_read_session_costs_tool_template_needs_name(self):
+        self._init()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs/tool/"}))
+        self.assertEqual(response["error"]["code"], -32602)
+
+    def test_resources_read_session_costs_tool_template_window(self):
+        # The same --last / --since window as `blackbox costs`:
+        # last=1h keeps every step, so search still costs
+        # $0.0049; a --since after every step leaves the tool
+        # with no steps in the window, so it is not in the
+        # session — an error, the same rule as the aggregates
+        # templates.
+        self._init()
+        self._seed_cost_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/costs/tool/"
+                            "search?last=1h"}))
+        entry = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertAlmostEqual(entry["cost_usd"], 0.0049, places=6)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/costs/tool/"
+                            "search?since=2999-01-01T00:00:00Z"}))
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("search", response["error"]["message"])
+
+    def test_resources_read_session_costs_tool_template_bad_window(self):
+        # A bad bound, a reversed window, --last combined with
+        # --since, and a bad --last are INVALID_PARAMS errors —
+        # the resource-read analogue of the CLI costs' exit
+        # code 2.
+        self._init()
+        self._seed_cost_log()
+        base = "blackbox://session/costs/tool/search"
         for suffix in ("?since=not-a-time",
                        "?since=2026-11-24T02:00:00Z"
                        "&until=2026-11-24T01:00:00Z",

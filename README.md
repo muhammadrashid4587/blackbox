@@ -871,7 +871,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 741 tests, all passing (`make test`).
+- 761 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2158,6 +2158,24 @@ and `max_records` counts printed steps, not skipped ones.
   query`, as query parameters, which narrows the session before
   the errors are grouped. Works on `.jsonl` logs and `.db`
   stores, done (v0.95.0).
+- Errors template: a `blackbox://session/errors/model/{model}`
+  resource template serving one model's error steps as JSON — the
+  error count, the error steps grouped by type, tool and model
+  with counts and step numbers (groups newest first, step
+  numbers newest first), and the error step numbers in log
+  order, for that model only — the way
+  `blackbox://session/errors/tool/{tool}` serves one tool's
+  error steps, so a client can read one model's failures without
+  the whole error report. It reuses the shared `session_errors`
+  from `aggregates.py`, so the template, the
+  `blackbox://session/errors` resource, the `blackbox_errors`
+  tool and `blackbox errors` always agree; a model the session
+  does not have, or an empty name, is an INVALID_PARAMS error,
+  and a model with no errors returns the empty groups. It takes
+  the same `--since` / `--until` / `--last` window as `blackbox
+  query`, as query parameters, which narrows the session before
+  the errors are grouped. Works on `.jsonl` logs and `.db`
+  stores, done (v0.96.0).
 
 ## Layout
 
@@ -2172,8 +2190,9 @@ blackbox/
                   transcript / retention tools, session resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
-                  tool's error steps, one step's raw record, one
-                  step's transcript line and one step's OTLP span,
+                  tool's or one model's error steps, one step's raw
+                  record, one step's transcript line and one step's
+                  OTLP span,
                   analyze_session,
                   summarize_costs, summarize_anomalies,
                   summarize_sampling, summarize_trace,
@@ -2261,5 +2280,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            696 tests, all passing
+tests/            761 tests, all passing
 ```

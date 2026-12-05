@@ -149,6 +149,14 @@ templates, and nine prompts:
                               carries for that tool, so a client
                               can read one tool's failures without
                               the whole error report
+    blackbox://session/errors/model/{model}
+                              one model's error steps as a resource
+                              template: the grouped errors for that
+                              model — the same groups the
+                              blackbox://session/errors resource
+                              carries for that model, so a client
+                              can read one model's failures without
+                              the whole error report
     blackbox://session/record/{seq}
                               one step's raw record as a resource
                               template: the record for step seq as
@@ -902,9 +910,9 @@ RESOURCES = [
 
 # Resource templates: the diff against a named run, one branch of
 # the causal trace, one model's or one tool's cost totals, one
-# tool's error steps, one step's raw record, one step's transcript
-# line, and one step as a single OTLP span, so a client can discover
-# them from
+# tool's or one model's error steps, one step's raw record, one
+# step's transcript line, and one step as a single OTLP span, so a
+# client can discover them from
 # resources/templates/list and expand the template instead of
 # building a URI by hand. The diff template
 # parameter is the other run's log path, exactly the other_path the
@@ -926,10 +934,11 @@ RESOURCES = [
 # blackbox://session/aggregates/tool/search the per-tool entry
 # for search — the same entries `cost_totals` computes for the
 # `blackbox costs` report, so the template and the report always
-# agree. The errors template names one tool too:
+# agree. The errors templates name one tool or one model too:
 # blackbox://session/errors/tool/fetch is the grouped errors for
-# fetch — the same groups `session_errors` computes for the
-# blackbox://session/errors resource, so the template and the
+# fetch, and blackbox://session/errors/model/gpt-5 is the grouped
+# errors for gpt-5 — the same groups `session_errors` computes for
+# the blackbox://session/errors resource, so the template and the
 # resource always agree. A model or tool name may itself contain
 # slashes, so the name is the whole remainder of the URI after
 # the prefix, percent-decoded on read, like the diff template's
@@ -1055,6 +1064,34 @@ RESOURCE_TEMPLATES = [
                         "errors returns the empty groups. Read it by "
                         "expanding the template with a tool name, "
                         "e.g. blackbox://session/errors/tool/fetch."),
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "blackbox://session/errors/model/{model}",
+        "name": "session/errors/model/{model}",
+        "description": ("One model's error steps as JSON: the error "
+                        "count, the error steps grouped by type, tool "
+                        "and model with counts and step numbers "
+                        "(groups newest first, step numbers newest "
+                        "first), and the error step numbers in log "
+                        "order — for that model only, the same groups "
+                        "the blackbox://session/errors resource "
+                        "carries for that model, through the shared "
+                        "`session_errors` from aggregates.py, so the "
+                        "template and the resource always agree. The "
+                        "same --since / --until / --last window as "
+                        "`blackbox query` rides in the query string "
+                        "after the model name, e.g. blackbox://session/"
+                        "errors/model/gpt-5"
+                        "?since=2026-11-24T01:00:00Z, and narrows "
+                        "the session before the errors are grouped; "
+                        "a bad bound, a reversed window, or --last "
+                        "combined with --since / --until is an error. "
+                        "A model the session does not have, or an "
+                        "empty name, is an error; a model with no "
+                        "errors returns the empty groups. Read it by "
+                        "expanding the template with a model name, "
+                        "e.g. blackbox://session/errors/model/gpt-5."),
         "mimeType": "application/json",
     },
     {
@@ -3079,43 +3116,53 @@ class MCPServer:
             {"uri": uri, "mimeType": "application/json",
              "text": text}]})
 
-    def _read_errors_slice(self, msg_id, uri, tool_text,
+    def _read_errors_slice(self, msg_id, uri, kind, name_text,
                            since=None, until=None, last=None):
-        """One tool's error steps, as a resource read.
+        """One tool's or one model's error steps, as a resource
+        read.
 
-        One implementation for the
-        blackbox://session/errors/tool/{tool} template: the grouped
-        errors for one tool — the same groups `session_errors`
-        from aggregates.py computes for the
-        blackbox://session/errors resource, filtered to that tool,
-        so the template and the resource always agree. The name is
-        the whole remainder of the URI, percent-decoded, so a tool
-        name with a slash in it still names one tool. With `since`
-        / `until` / `last` in the query string the session is
-        narrowed first through the shared `_window_records`, so a
-        failure outside the window cannot change them — the same
-        window as `blackbox query`, so a window that drops every
-        step leaves the tool with no errors in the window, the
-        empty groups, not an error. A tool the session does not
-        have, an empty name, a bad bound, a reversed window, or
-        --last combined with --since / --until is an error; a tool
-        the session has but with no error steps returns the empty
-        groups.
+        One implementation for both errors templates:
+        blackbox://session/errors/tool/{tool} and
+        blackbox://session/errors/model/{model}: the grouped
+        errors for one tool or one model — the same groups
+        `session_errors` from aggregates.py computes for the
+        blackbox://session/errors resource, filtered to that tool
+        or model, so the template and the resource always agree.
+        The name is the whole remainder of the URI,
+        percent-decoded, so a tool or model name with a slash in
+        it still names one tool or model. With `since` / `until`
+        / `last` in the query string the session is narrowed
+        first through the shared `_window_records`, so a failure
+        outside the window cannot change them — the same window
+        as `blackbox query`, so a window that drops every step
+        leaves the tool or model with no errors in the window,
+        the empty groups, not an error. A tool or model the
+        session does not have, an empty name, a bad bound, a
+        reversed window, or --last combined with --since / --until
+        is an error; a tool or model the session has but with no
+        error steps returns the empty groups.
         """
-        tool = unquote(tool_text)
-        if not tool:
+        name = unquote(name_text)
+        if not name:
             return _error(
                 msg_id, INVALID_PARAMS,
-                "blackbox://session/errors/tool/{tool} needs a tool "
-                "name, e.g. blackbox://session/errors/tool/fetch")
+                "blackbox://session/errors/%s/{%s} needs a %s "
+                "name, e.g. blackbox://session/errors/%s/%s"
+                % (kind, kind, kind, kind,
+                   "fetch" if kind == "tool" else "gpt-5"))
         records = load_records(self.log_path)
+        # The summary is bookkeeping, not a step, and its payload
+        # names the session's model — so a model counts as known
+        # only when a step (not the summary) names it, the same
+        # way a tool counts as known only when a step names it.
         known = any(
-            str((record.get("payload") or {}).get("tool", "") or "")
-            == tool
+            record.get("type") != "summary"
+            and str((record.get("payload") or {}).get(kind, "") or "")
+            == name
             for record in records)
         if not known:
             return _error(msg_id, INVALID_PARAMS,
-                          "no tool %r in this session" % tool)
+                          "no %s %r in this session" % (kind, name))
         try:
             records = _window_records(
                 records, last=last, since=since, until=until)
@@ -3123,10 +3170,10 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         data = session_errors(records)
         groups = [group for group in data["groups"]
-                  if group["tool"] == tool]
+                  if group[kind] == name]
         error_seqs = sorted(
             seq for group in groups for seq in group["seqs"])
-        result = {"tool": tool,
+        result = {kind: name,
                   "errors": sum(group["count"] for group in groups),
                   "groups": groups,
                   "error_seqs": error_seqs}
@@ -3582,7 +3629,31 @@ class MCPServer:
                 len("blackbox://session/errors/tool/"):]
             query = parse_qs(query_text)
             return self._read_errors_slice(
-                msg_id, uri, tool_text,
+                msg_id, uri, "tool", tool_text,
+                since=query.get("since", [None])[0],
+                until=query.get("until", [None])[0],
+                last=query.get("last", [None])[0])
+        if uri.startswith("blackbox://session/errors/model/"):
+            # The resource template
+            # blackbox://session/errors/model/{model}: the grouped
+            # error steps for one model — the same groups
+            # `session_errors` computes for the
+            # blackbox://session/errors resource, filtered to
+            # that model, so the template and the resource always
+            # agree. The name is the whole remainder of the URI,
+            # percent-decoded, so a model name with a slash in it
+            # still names one model. The --since / --until / --last
+            # window rides in the query string after the name,
+            # e.g. blackbox://session/errors/model/gpt-5
+            # ?since=2026-11-24T01:00:00Z, and narrows the session
+            # before the errors are grouped — so it is split off
+            # before the name is read.
+            name_part, _, query_text = uri.partition("?")
+            model_text = name_part[
+                len("blackbox://session/errors/model/"):]
+            query = parse_qs(query_text)
+            return self._read_errors_slice(
+                msg_id, uri, "model", model_text,
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],
                 last=query.get("last", [None])[0])

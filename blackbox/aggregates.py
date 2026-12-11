@@ -388,7 +388,8 @@ def errors_slice(data, kind, name):
     type, tool or model — the slice the
     `blackbox://session/errors/type/{type}` template serves,
     `blackbox errors --type` prints and the
-    `blackbox://session/errors?type=` resource returns, so the
+    `blackbox://session/errors?type=` / `?tool=` /
+    `?model=` resource returns, so the
     template, the resource, the `blackbox_errors` tool, the
     summarize_errors prompt and the command always agree. kind is
     "type", "tool" or "model". Returns {kind: name, "errors": ...,

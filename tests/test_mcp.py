@@ -2333,6 +2333,108 @@ class MCPServerTest(unittest.TestCase):
                      {"uri": base + "?type=bogus"}))
         self.assertIn("bogus", response["error"]["message"])
 
+    def test_resources_read_session_errors_tool_query_filter(self):
+        # ?tool= narrows to one tool's error steps — the same
+        # slice the errors/tool/{tool} template serves, through
+        # the shared errors_slice.
+        self._init()
+        self._seed_error_log()
+        uri = "blackbox://session/errors?tool=fetch"
+        response = self.server.handle_message(
+            _request(2, "resources/read", {"uri": uri}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        data = json.loads(content["text"])
+        self.assertEqual(data, {
+            "tool": "fetch", "errors": 2, "error_seqs": [4, 5],
+            "groups": [
+                {"type": "tool_result", "tool": "fetch",
+                 "model": "", "count": 2, "seqs": [5, 4]},
+            ]})
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/errors/tool/fetch"}))
+        self.assertEqual(
+            json.loads(response["result"]["contents"][0]["text"]),
+            data)
+        from blackbox.aggregates import errors_slice, session_errors
+        self.assertEqual(data, errors_slice(
+            session_errors(load_records(self.path)), "tool", "fetch"))
+
+    def test_resources_read_session_errors_model_query_filter(self):
+        # ?model= narrows to one model's error steps — the same
+        # slice the errors/model/{model} template serves. A known
+        # model with no error steps returns the empty groups, and
+        # a window dropping every error does too — the model is
+        # checked against the whole session first, like ?type=.
+        self._init()
+        self._seed_error_log()
+        for uri, expected in (
+                ("blackbox://session/errors?model=other-model",
+                 {"model": "other-model", "errors": 1,
+                  "error_seqs": [6],
+                  "groups": [{"type": "model_call", "tool": "",
+                              "model": "other-model", "count": 1,
+                              "seqs": [6]}]}),
+                ("blackbox://session/errors?model=gpt-5",
+                 {"model": "gpt-5", "errors": 0,
+                  "groups": [], "error_seqs": []}),
+                ("blackbox://session/errors?tool=fetch"
+                 "&until=2020-01-01T00:00:00Z",
+                 {"tool": "fetch", "errors": 0,
+                  "groups": [], "error_seqs": []}),
+                ("blackbox://session/errors?tool=search&last=1h",
+                 {"tool": "search", "errors": 1,
+                  "error_seqs": [2],
+                  "groups": [{"type": "tool_result",
+                              "tool": "search", "model": "",
+                              "count": 1, "seqs": [2]}]})):
+            response = self.server.handle_message(
+                _request(2, "resources/read", {"uri": uri}))
+            self.assertEqual(
+                json.loads(
+                    response["result"]["contents"][0]["text"]),
+                expected, uri)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/errors/model/"
+                            "other-model"}))
+        self.assertEqual(
+            json.loads(response["result"]["contents"][0]["text"])
+            ["error_seqs"], [6])
+
+    def test_resources_read_session_errors_tool_model_query_rejects(self):
+        # A tool or model the session does not have, an empty
+        # ?tool= / ?model=, more than one of ?type= / ?tool= /
+        # ?model=, and a bad window alongside a known name are
+        # INVALID_PARAMS errors naming the offender.
+        self._init()
+        self._seed_error_log()
+        base = "blackbox://session/errors"
+        for suffix in ("?tool=bogus", "?tool=", "?model=bogus",
+                       "?model=",
+                       "?type=tool_result&tool=fetch",
+                       "?tool=fetch&model=other-model",
+                       "?type=model_call&model=other-model",
+                       "?tool=fetch&since=not-a-time",
+                       "?model=other-model&last=1h"
+                       "&since=2026-11-24T01:00:00Z"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?tool=bogus"}))
+        self.assertIn("bogus", response["error"]["message"])
+        response = self.server.handle_message(
+            _request(4, "resources/read",
+                     {"uri": base + "?tool=fetch&model=gpt-5"}))
+        self.assertIn("cannot be combined",
+                      response["error"]["message"])
+
     def test_resources_read_session_errors_tool_template(self):
         # One tool's grouped errors: fetch has 2 errors (seqs 5,
         # 4) in one group — the same group the

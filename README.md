@@ -426,19 +426,23 @@ the same errors `blackbox query --errors-only` finds and the
 too, e.g.
 `blackbox://session/errors?since=2026-11-24T01:00:00Z
 &until=2026-11-24T02:00:00Z`, and narrows the session before
-the errors are grouped. With `?type=tool_result` only that step
-type's error steps are returned — the same slice
+the errors are grouped. With `?type=tool_result`,
+`?tool=fetch` or `?model=gpt-5` only that step type's, tool's or
+model's error steps are returned — the same slice the matching
+`blackbox://session/errors/type/{type}`, `.../tool/{tool}` or
+`.../model/{model}` template serves (and, for `?type=`,
 `blackbox errors --type --json` prints, the `blackbox_errors`
-tool's `type` argument returns, the `summarize_errors` prompt's
-`type` argument summarises and the
-`blackbox://session/errors/type/{type}` template serves, through
-the shared `errors_slice`; the type is checked against the whole
-session before the window, so a window that drops every error
-still leaves a known type with the empty groups, and a type with
-no error steps returns the empty groups. A type the session does
-not have (the summary record is not a step type), an empty
-`?type=`, a bad bound, a reversed window, or `--last` combined
-with `--since` / `--until` is an error), and
+tool's `type` argument returns and the `summarize_errors`
+prompt's `type` argument summarises), through the shared
+`errors_slice`; the name is checked against the whole session
+before the window, so a window that drops every error still
+leaves a known type, tool or model with the empty groups, and a
+known name with no error steps returns the empty groups. A type,
+tool or model the session does not have (the summary record is
+not a step, so its type and its session model do not count), an
+empty `?type=` / `?tool=` / `?model=`, more than one of the
+three filters, a bad bound, a reversed window, or `--last`
+combined with `--since` / `--until` is an error), and
 `blackbox://session/trace` (the reconstructed causal trace as
 JSON — step count, span-type breakdown, the slowest steps, error
 steps, parent gaps, and the parent-child tree, the same trace
@@ -2619,8 +2623,27 @@ and `max_records` counts printed steps, not skipped ones.
   session, so a window that drops every error still leaves the
   type with the empty groups, like the CLI, the template, the
   tool and the prompt. Works on `.jsonl` logs and `.db` stores,
-  done (v0.113.0). Next: `?tool=` / `?model=` on the
-  `blackbox://session/errors` resource.
+  done (v0.113.0).
+
+- Errors resource tool/model filters: `?tool=` / `?model=` on
+  the `blackbox://session/errors` resource return only that
+  tool's or model's grouped error steps — the same slice the
+  `blackbox://session/errors/tool/{tool}` /
+  `.../model/{model}` template serves, through the shared
+  `errors_slice` over `session_errors` from `aggregates.py`,
+  so the resource and the templates always agree; a tool or
+  model the session does not have (the summary record is not a
+  step, so its session model does not count), an empty
+  `?tool=` / `?model=`, or more than one of `?type=` /
+  `?tool=` / `?model=` is an INVALID_PARAMS error, and a known
+  tool or model with no error steps returns the empty groups.
+  It takes the same `?since=` / `?until=` / `?last=` window as
+  the full resource, checked after the name is validated
+  against the whole session, so a window that drops every
+  error still leaves the tool or model with the empty groups,
+  like the templates. Works on `.jsonl` logs and `.db` stores,
+  done (v0.114.0). Next: `--tool` / `--model` on the
+  `blackbox errors` CLI command.
 
 ## Layout
 
@@ -2734,5 +2757,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            831 tests, all passing
+tests/            840 tests, all passing
 ```

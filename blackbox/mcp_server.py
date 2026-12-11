@@ -14,7 +14,10 @@ thirteen tools:
     blackbox_cost     cost totals per model and per tool, like
                       `blackbox costs`
     blackbox_aggregates
-                      session totals, like `blackbox aggregates`
+                      session totals, like `blackbox aggregates`,
+                      or one model's / one tool's slice, like the
+                      aggregates/model and aggregates/tool
+                      templates
     blackbox_errors   the session's error steps as JSON, grouped by
                       type, tool and model with counts and step
                       numbers, like the blackbox://session/errors
@@ -509,11 +512,22 @@ TOOLS = [
                         "slowest step, and how many records an "
                         "earlier compaction removed or sampling "
                         "dropped. With no arguments the whole "
-                        "session; with 'since' / 'until' / 'last' "
-                        "only the steps in that window."),
+                        "session; with 'model' or 'tool' just that "
+                        "model's or tool's slice, the same entry "
+                        "the aggregates/model and aggregates/tool "
+                        "templates serve; with 'since' / 'until' / "
+                        "'last' only the steps in that window."),
         "inputSchema": {
             "type": "object",
             "properties": {
+                "model": {"type": "string",
+                          "description": "One model's totals only, "
+                                         "e.g. \"gpt-5\" — cannot "
+                                         "be combined with tool"},
+                "tool": {"type": "string",
+                         "description": "One tool's totals only, "
+                                        "e.g. \"search\" — cannot "
+                                        "be combined with model"},
                 "since": {"type": "string",
                           "description": "Keep steps at or after this "
                                          "ISO 8601 timestamp with a "
@@ -2297,16 +2311,44 @@ class MCPServer:
         many records an earlier compaction removed or sampling
         dropped. With no arguments the whole session is returned,
         the same dict `blackbox aggregates --json` prints. With
-        'since' / 'until' / 'last' only the steps in that window
-        are aggregated, the same window as `blackbox aggregates`
+        'model' or 'tool' only that model's or tool's slice is
+        returned — the same entry the
+        blackbox://session/aggregates/model/{model} and
+        .../tool/{tool} templates serve and `blackbox costs
+        --model` / `--tool --json` prints, through the shared
+        `cost_slice` over `cost_totals`, so the tool, the
+        templates and the command always agree and an unpriced
+        call costs None, never a guessed number; at most one of
+        'model' / 'tool' may be given, since each names one
+        slice, the same rule as `blackbox costs --model` /
+        `--tool` and the summarize_costs prompt. With 'since' /
+        'until' / 'last' only the steps in that window are
+        aggregated, the same window as `blackbox aggregates`
         and the blackbox://session/aggregates resource; the
-        summary and checkpoint records are kept untouched, so the
+        window is applied before the slice is read, like the
+        aggregates templates, so a model or tool with no steps
+        in the window is not in the session, and the summary
+        and checkpoint records are kept untouched, so the
         bookkeeping still describes the whole log, not just the
-        window. A bad bound, a reversed window, --last combined
-        with --since / --until, or a wrongly typed argument is an
-        INVALID_PARAMS error, the tool-call analogue of the CLI's
-        exit code 2. Read-only: it removes or changes nothing.
+        window. A model or tool the session does not have, an
+        empty name, both 'model' and 'tool', a bad bound, a
+        reversed window, --last combined with --since / --until,
+        or a wrongly typed argument is an INVALID_PARAMS error,
+        the tool-call analogue of the CLI's exit code 2.
+        Read-only: it removes or changes nothing.
         """
+        filters = [(kind, arguments.get(kind))
+                   for kind in ("model", "tool")
+                   if arguments.get(kind) is not None]
+        for kind, name in filters:
+            if not isinstance(name, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_aggregates %r must be a string"
+                              % kind)
+        if len(filters) > 1:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_aggregates 'model' and 'tool' "
+                          "cannot be combined")
         since = arguments.get("since")
         until = arguments.get("until")
         last = arguments.get("last")
@@ -2322,9 +2364,21 @@ class MCPServer:
                 last=last, since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
-        agg = session_aggregates(records)
+        if filters:
+            kind, name = filters[0]
+            if not name:
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_aggregates %r must not be "
+                              "empty" % kind)
+            result = cost_slice(cost_totals(records), kind, name)
+            if result is None:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no %s %r in this session"
+                              % (kind, name))
+        else:
+            result = session_aggregates(records)
         return self._tool_result(msg_id, json.dumps(
-            agg, indent=2, sort_keys=True))
+            result, indent=2, sort_keys=True))
 
     def _tool_errors(self, msg_id, arguments):
         """The session's error steps, grouped, as JSON.

@@ -665,6 +665,95 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
 
+    def test_aggregates_tool_model_slice(self):
+        self._init()
+        self._seed_aggregates_log()
+        result = self._aggregates(2, {"model": "gpt-5"})
+        self.assertEqual(result["model"], "gpt-5")
+        self.assertEqual(result["calls"], 1)
+        self.assertEqual((result["input_tokens"],
+                          result["output_tokens"],
+                          result["tokens"]), (1200, 340, 0))
+        self.assertAlmostEqual(result["cost_usd"], 0.0049, places=6)
+        # An unpriced model costs None, never a guessed number.
+        result = self._aggregates(3, {"model": "other-model"})
+        self.assertEqual(result["calls"], 1)
+        self.assertIsNone(result["cost_usd"])
+
+    def test_aggregates_tool_tool_slice(self):
+        self._init()
+        self._seed_aggregates_log()
+        # search is charged with the gpt-5 call that invoked it;
+        # fetch with the unpriced other-model call.
+        result = self._aggregates(2, {"tool": "search"})
+        self.assertEqual(result["tool"], "search")
+        self.assertEqual(result["calls"], 1)
+        self.assertEqual((result["input_tokens"],
+                          result["output_tokens"]), (1200, 340))
+        self.assertAlmostEqual(result["cost_usd"], 0.0049, places=6)
+        self.assertEqual(result["unpriced_calls"], 0)
+        result = self._aggregates(3, {"tool": "fetch"})
+        self.assertEqual((result["input_tokens"],
+                          result["output_tokens"]), (100, 50))
+        self.assertIsNone(result["cost_usd"])
+        self.assertEqual(result["unpriced_calls"], 1)
+
+    def test_aggregates_tool_slices_agree_with_templates(self):
+        self._init()
+        self._seed_aggregates_log()
+        from blackbox.aggregates import cost_slice, cost_totals
+        totals = cost_totals(load_records(self.path))
+        for msg_id, kind, name in ((2, "model", "gpt-5"),
+                                   (3, "tool", "search")):
+            result = self._aggregates(msg_id, {kind: name})
+            self.assertEqual(result, cost_slice(totals, kind, name))
+            response = self.server.handle_message(_request(
+                msg_id + 10, "resources/read",
+                {"uri": "blackbox://session/aggregates/%s/%s"
+                        % (kind, name)}))
+            template = json.loads(
+                response["result"]["contents"][0]["text"])
+            self.assertEqual(result, template)
+
+    def test_aggregates_tool_slice_window_narrows_the_session(self):
+        self._init()
+        self._seed_aggregates_log()
+        result = self._aggregates(
+            2, {"model": "gpt-5",
+                "since": "2020-01-01T00:00:00Z"})
+        self.assertEqual(result["calls"], 1)
+        result = self._aggregates(3, {"tool": "search",
+                                      "last": "1h"})
+        self.assertEqual(result["calls"], 1)
+        # A window that drops every step leaves the model/tool
+        # not in the session, like the aggregates templates.
+        for arguments in (
+                {"model": "gpt-5",
+                 "until": "2020-01-01T00:00:00Z"},
+                {"tool": "search",
+                 "until": "2020-01-01T00:00:00Z"}):
+            response = _call(self.server, 4, "blackbox_aggregates",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_aggregates_tool_slice_rejects_bad_arguments(self):
+        self._init()
+        self._seed_aggregates_log()
+        for arguments in (
+                {"model": "gpt-5", "tool": "search"},  # one slice
+                {"model": ""},  # empty name
+                {"tool": ""},
+                {"model": 5},  # must be a string
+                {"tool": ["search"]},
+                {"model": "claude-sonnet-4"},  # no such model
+                {"tool": "browse"},  # no such tool
+        ):
+            response = _call(self.server, 2, "blackbox_aggregates",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
     def _trace(self, msg_id, arguments):
         response = _call(self.server, msg_id, "blackbox_trace",
                          arguments)

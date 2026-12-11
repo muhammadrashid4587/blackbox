@@ -232,12 +232,25 @@ compaction removed or sampling dropped, the same totals
 `session_aggregates` over `_window_records` from
 `aggregates.py`, so the tool, the command and the
 `blackbox://session/aggregates` resource always agree; with no
-arguments the whole session, with `since` / `until` / `last`
-only the steps in that window, the same window as
-`blackbox aggregates`; a bad bound, a reversed window, `--last`
-combined with `--since` / `--until`, or a wrongly typed
-argument is an INVALID_PARAMS error, the tool-call analogue of
-the CLI's exit code 2), `blackbox_errors` (the session's error
+arguments the whole session, with `model` or `tool` just that
+model's or tool's slice — the same entry the
+`blackbox://session/aggregates/model/{model}` /
+`.../tool/{tool}` template serves and `blackbox costs --model` /
+`--tool --json` prints, through the shared `cost_slice` over
+`cost_totals`, so the tool, the templates and the command
+always agree and an unpriced call costs `None`, never a guessed
+number; at most one of `model` / `tool` may be given, since
+each names one slice, the same rule as `blackbox costs --model`
+/ `--tool` and the `summarize_costs` prompt — and with `since` /
+`until` / `last` only the steps in that window, the same window
+as `blackbox aggregates`, applied before the slice is read like
+the aggregates templates, so a model or tool with no steps in
+the window is not in the session; a model or tool the session
+does not have, an empty name, both `model` and `tool`, a bad
+bound, a reversed window, `--last` combined with `--since` /
+`--until`, or a wrongly typed argument is an INVALID_PARAMS
+error, the tool-call analogue of the CLI's exit code 2),
+`blackbox_errors` (the session's error
 steps as JSON — the error count, the error steps grouped by type,
 tool and model with counts and step numbers, groups newest first,
 step numbers newest first, and the error step numbers in log
@@ -501,10 +514,11 @@ the session does not have, is an error. Five more resource
 templates name one slice each:
 `blackbox://session/aggregates/model/{model}` and
 `blackbox://session/aggregates/tool/{tool}` (one model's or one
-tool's totals — with `?since=` / `?until=` / `?last=` in the query
-string the session is narrowed first, the same window as
-`blackbox costs`, so a model or tool with no steps in the window
-is not in the session), `blackbox://session/record/{seq}` (one step's raw
+tool's totals — the same slice the `blackbox_aggregates` tool's
+`model` / `tool` argument returns; with `?since=` / `?until=` /
+`?last=` in the query string the session is narrowed first, the
+same window as `blackbox costs`, so a model or tool with no
+steps in the window is not in the session), `blackbox://session/record/{seq}` (one step's raw
 record — with `?before=` / `?after=` in the query string it returns
 a bounded window of consecutive records around the step instead, the
 same window dict `blackbox show` returns, and with `?since=` /
@@ -2754,8 +2768,29 @@ and `max_records` counts printed steps, not skipped ones.
   drops every error still leaves the tool or model with the
   empty groups, like the CLI, the templates, the resource
   and the tool. Works on `.jsonl` logs and `.db` stores,
-  done (v0.117.0). Next: `model` / `tool` slice arguments
-  on the `blackbox_aggregates` tool.
+  done (v0.117.0).
+
+- Aggregates tool model/tool slices: `model` / `tool` on the
+  `blackbox_aggregates` tool return just that model's or
+  tool's totals — the same entry the
+  `blackbox://session/aggregates/model/{model}` /
+  `.../tool/{tool}` template serves and `blackbox costs
+  --model` / `--tool --json` prints, through the shared
+  `cost_slice` over `cost_totals` from `aggregates.py`, so
+  the tool, the templates and the command always agree and
+  an unpriced call costs `None`, never a guessed number; at
+  most one of `model` / `tool` may be given, since each
+  names one slice, the same rule as `blackbox costs --model`
+  / `--tool` and the `summarize_costs` prompt. It takes the
+  same `since` / `until` / `last` window as the full tool,
+  applied before the slice is read like the aggregates
+  templates, so a model or tool with no steps in the window
+  is not in the session. A model or tool the session does
+  not have, an empty name, both `model` and `tool`, or a
+  wrongly typed argument is an INVALID_PARAMS error. Works
+  on `.jsonl` logs and `.db` stores, done (v0.118.0). Next:
+  `model` / `tool` arguments on the `summarize_aggregates`
+  prompt.
 
 ## Layout
 
@@ -2869,5 +2904,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            840 tests, all passing
+tests/            859 tests, all passing
 ```

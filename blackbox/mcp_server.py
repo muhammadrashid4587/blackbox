@@ -312,7 +312,11 @@ templates, and nine prompts:
                               per-model tokens and cost, error
                               steps, the slowest step, and how many
                               records an earlier compaction removed
-                              or sampling dropped
+                              or sampling dropped — or, with
+                              'model' or 'tool', only that model's
+                              or tool's totals, the same slice the
+                              blackbox_aggregates tool's 'model' /
+                              'tool' argument returns
     summarize_errors          a prompt template for summarising the
                               session's recent error steps: grouped
                               by type, tool and model, with counts,
@@ -1725,8 +1729,25 @@ PROMPTS = [
                         "per-tool counts, per-model tokens and cost, "
                         "error steps, the slowest step, and how many "
                         "records an earlier compaction removed or "
-                        "sampling dropped."),
+                        "sampling dropped — or, with model or tool, "
+                        "only that model's or tool's totals."),
         "arguments": [
+            {
+                "name": "model",
+                "description": ("Only this model's totals are "
+                                "summarised, e.g. gpt-5. Optional; "
+                                "defaults to the whole session. "
+                                "Cannot be combined with tool."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's totals are "
+                                "summarised, e.g. search. Optional; "
+                                "defaults to the whole session. "
+                                "Cannot be combined with model."),
+                "required": False,
+            },
             {
                 "name": "since",
                 "description": ("Only steps at or after this ISO 8601 "
@@ -3442,7 +3463,8 @@ class MCPServer:
                     + format_retention_projection(result))
         return format_retention(data)
 
-    def _aggregates_lines(self, last=None, since=None, until=None):
+    def _aggregates_lines(self, last=None, since=None, until=None,
+                          model=None, tool=None):
         """The session's totals at a glance, as readable lines.
 
         The same report `blackbox aggregates` prints
@@ -3457,12 +3479,34 @@ class MCPServer:
         CLI report always agree; the summary and checkpoint records
         are kept untouched, so the compacted-away and sampled-out
         counts still describe the whole log, not just the window.
+        With model or tool only that model's or tool's slice is
+        returned — the same entry the
+        `blackbox://session/aggregates/model/{model}` /
+        `.../tool/{tool}` template serves, the
+        `blackbox_aggregates` tool's `model` / `tool` argument
+        returns and `blackbox costs --model` / `--tool` prints,
+        through the shared `cost_slice` over `cost_totals` and the
+        same `format_cost_slice` line the full report prints for
+        that model or tool — so the prompt, the tool, the
+        templates and the command always agree; the window is
+        applied before the slice is read, like the aggregates
+        templates, so a model or tool with no steps in the window
+        is not in the session and raises ValueError, and an
+        unpriced call prints `unpriced`, never a guessed number.
         Read-only — asking for the summary removes nothing. A bad
         bound, a reversed window, or --last combined with --since /
         --until raises ValueError.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
+        if model is not None or tool is not None:
+            kind, name = ("model", model) if model is not None \
+                else ("tool", tool)
+            entry = cost_slice(cost_totals(records), kind, name)
+            if entry is None:
+                raise ValueError("no %s %r in this session"
+                                 % (kind, name))
+            return format_cost_slice(kind, name, entry)
         agg = session_aggregates(records)
         if not agg["steps"] and not agg["compacted_count"]:
             return "No steps recorded yet."
@@ -5101,6 +5145,8 @@ class MCPServer:
                               "content": {"type": "text", "text": text}}],
             })
         if name == "summarize_aggregates":
+            model = arguments.get("model")
+            tool = arguments.get("tool")
             since = arguments.get("since")
             until = arguments.get("until")
             last = arguments.get("last")
@@ -5110,7 +5156,45 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "summarize_aggregates %r must be a string" % flag)
+            if model is not None and (not isinstance(model, str)
+                                     or not model):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_aggregates 'model' must be a "
+                    "non-empty string")
+            if tool is not None and (not isinstance(tool, str)
+                                     or not tool):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_aggregates 'tool' must be a "
+                    "non-empty string")
+            if model is not None and tool is not None:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_aggregates 'model' and 'tool' cannot "
+                    "be combined, like the `blackbox_aggregates` "
+                    "tool's 'model' and 'tool' arguments")
             window = ""
+            if model is not None:
+                window += ("\n\nThis summary covers only model %s "
+                           "— the same model slice the "
+                           "`blackbox_aggregates` tool's 'model' "
+                           "argument returns — so totals for other "
+                           "models are not counted. The transcript "
+                           "below is that model's steps; the summary "
+                           "line at its end still totals the whole "
+                           "log." % model)
+            if tool is not None:
+                window += ("\n\nThis summary covers only tool %s "
+                           "— the same tool slice the "
+                           "`blackbox_aggregates` tool's 'tool' "
+                           "argument returns, charging the model "
+                           "call that invoked it in full — so "
+                           "totals attributed to other tools are "
+                           "not counted. The transcript below is "
+                           "that tool's steps; the summary line "
+                           "at its end still totals the whole "
+                           "log." % tool)
             if (since is not None or until is not None
                     or last is not None):
                 parts = []
@@ -5120,7 +5204,7 @@ class MCPServer:
                     parts.append("until %s" % until)
                 if last is not None:
                     parts.append("last %s" % last)
-                window = ("\n\nThis summary covers only the steps in "
+                window += ("\n\nThis summary covers only the steps in "
                           "the window (%s) — the same window "
                           "`blackbox aggregates` takes — so steps "
                           "outside the window are not in these totals. "
@@ -5132,9 +5216,11 @@ class MCPServer:
                           % ", ".join(parts))
             try:
                 aggregates = self._aggregates_lines(
-                    last=last, since=since, until=until)
+                    last=last, since=since, until=until,
+                    model=model, tool=tool)
                 transcript = self._transcript(last=last, since=since,
-                                              until=until)
+                                              until=until,
+                                              model=model, tool=tool)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:

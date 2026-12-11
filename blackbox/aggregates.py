@@ -313,8 +313,10 @@ def cost_slice(totals, kind, name):
     The same entry `cost_totals` computes for the `blackbox costs`
     report — the `blackbox://session/costs/model/{model}` and
     `blackbox://session/costs/tool/{tool}` templates, the
-    `blackbox_cost` tool and the `blackbox_aggregates` tool's
-    `model` / `tool` slice read it through this helper, and
+    `blackbox_cost` tool, the `blackbox_aggregates` tool's
+    `model` / `tool` slice and the `summarize_aggregates`
+    prompt's `model` / `tool` argument read it through this
+    helper, and
     `blackbox costs --tool` prints it, so the report, the
     templates, the tools and the command always agree; an unpriced
     call costs None, never a guessed number. kind is "model" or

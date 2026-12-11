@@ -4682,7 +4682,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[6]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
-            ["since", "until", "last"])
+            ["model", "tool", "since", "until", "last"])
         self.assertFalse(prompts[7]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[8]["arguments"]],
@@ -6166,6 +6166,101 @@ class MCPServerTest(unittest.TestCase):
                  "until": "2026-11-24T01:00:00Z"},  # reversed
                 {"last": "10m", "since": "2026-11-24T01:00:00Z"},
                 {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_aggregates",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_prompts_get_summarize_aggregates_model_slice(self):
+        self._init()
+        self._seed_aggregates_log()
+        # gpt-5 (priced, invoking search) and other-model
+        # (unpriced, invoking fetch). The model slice shows only
+        # gpt-5's totals, and the transcript is only its steps.
+        text = self._prompt_aggregates(2, {"model": "gpt-5"})
+        self.assertIn("covers only model gpt-5", text)
+        self.assertIn("gpt-5: 1 calls, 1200 in / 340 out / 0 "
+                      "tokens -> $0.004900", text)
+        self.assertNotIn("other-model", text)
+        self.assertNotIn("search", text)
+        self.assertNotIn("fetch", text)
+        # An unpriced model prints unpriced, never a guessed number.
+        text = self._prompt_aggregates(3, {"model": "other-model"})
+        self.assertIn("covers only model other-model", text)
+        self.assertIn("other-model: 1 calls, 100 in / 50 out / 0 "
+                      "tokens -> unpriced", text)
+        self.assertNotIn("gpt-5", text)
+        # A model and a window combine: a window keeping the call
+        # keeps the slice, and the prompt says both narrow it.
+        text = self._prompt_aggregates(
+            4, {"model": "gpt-5",
+                "since": "2020-01-01T00:00:00Z"})
+        self.assertIn("covers only model gpt-5", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("$0.004900", text)
+
+    def test_prompts_get_summarize_aggregates_rejects_bad_model(self):
+        self._init()
+        self._seed_aggregates_log()
+        for arguments in (
+                {"model": 5},  # must be a string
+                {"model": ""},  # empty is not a model
+                {"model": "no-such-model"},
+                # the window drops gpt-5's only call, so the model
+                # is not in the session, like the tool and templates
+                {"model": "gpt-5",
+                 "until": "2020-01-01T00:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_aggregates",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_prompts_get_summarize_aggregates_tool_slice(self):
+        self._init()
+        self._seed_aggregates_log()
+        # search is charged with the priced gpt-5 call that
+        # invoked it; fetch with the unpriced other-model call.
+        # The transcript is that tool's steps.
+        text = self._prompt_aggregates(2, {"tool": "search"})
+        self.assertIn("covers only tool search", text)
+        self.assertIn("search: 1 calls, 1200 in / 340 out / 0 "
+                      "tokens -> $0.004900", text)
+        self.assertNotIn("fetch", text)
+        self.assertNotIn("gpt-5", text)
+        self.assertNotIn("other-model", text)
+        # A tool whose attributed call is unpriced prints
+        # unpriced, never a guessed number.
+        text = self._prompt_aggregates(3, {"tool": "fetch"})
+        self.assertIn("covers only tool fetch", text)
+        self.assertIn("fetch: 1 calls, 100 in / 50 out / 0 "
+                      "tokens -> unpriced (1 unpriced)", text)
+        self.assertNotIn("search", text)
+        # A tool and a window combine the same way.
+        text = self._prompt_aggregates(4, {"tool": "search",
+                                           "last": "1h"})
+        self.assertIn("covers only tool search", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("$0.004900", text)
+
+    def test_prompts_get_summarize_aggregates_rejects_bad_tool(self):
+        self._init()
+        self._seed_aggregates_log()
+        for arguments in (
+                {"tool": 5},  # must be a string
+                {"tool": ""},  # empty is not a tool
+                {"tool": "no-such-tool"},
+                # model and tool cannot be combined, like the tool
+                {"model": "gpt-5", "tool": "search"},
+                # the window drops search's steps, so the tool is
+                # not in the session, like the tool and templates
+                {"tool": "search",
+                 "until": "2020-01-01T00:00:00Z"},
         ):
             response = self.server.handle_message(
                 _request(2, "prompts/get",

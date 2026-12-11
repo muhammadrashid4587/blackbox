@@ -78,6 +78,20 @@ templates, and nine prompts:
                               whole log; `?keep_days=` / `?keep_n=`
                               set the limits the projections dry-run
                               against
+    blackbox://session/retention/keep-days/{days}
+                              one retention projection as a resource
+                              template: what `blackbox compact
+                              --keep-days {days}` would remove next
+                              as a dry run — the same projection the
+                              blackbox://session/retention resource
+                              carries for that limit, so a client
+                              can read one rule's projection without
+                              the whole retention state; the same
+                              --since / --until / --last window as
+                              `blackbox replay` rides in the query
+                              string too, and is validated the same
+                              way, while the projection still
+                              describes the whole log
     blackbox://session/costs  the session's cost totals as JSON, the
                               same totals `blackbox costs` prints —
                               per-model and per-tool calls, input /
@@ -305,7 +319,8 @@ from .aggregates import (_window_records, cost_slice, cost_totals,
                         errors_slice, format_aggregates,
                         format_cost_slice, session_aggregates,
                         session_errors)
-from .compact import compact_log, format_retention, session_retention
+from .compact import (compact_log, format_retention, retention_slice,
+                      session_retention)
 from .costs import cost_for
 from .otel import session_span, span_window
 from .query import _parse_bound, _record_cost, query_records
@@ -1205,6 +1220,37 @@ RESOURCE_TEMPLATES = [
                         "number. Read it by expanding the template "
                         "with a tool name, e.g. blackbox://session/"
                         "costs/tool/search."),
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "blackbox://session/retention/keep-days/{days}",
+        "name": "session/retention/keep-days/{days}",
+        "description": ("One retention projection as JSON: what "
+                        "`blackbox compact --keep-days {days}` "
+                        "would remove next as a dry run — the "
+                        "rule, how many records it would remove, "
+                        "how many it would keep, and the head hash "
+                        "the new checkpoint would certify — the "
+                        "same projection the "
+                        "blackbox://session/retention resource "
+                        "carries for that limit, through the shared "
+                        "`retention_slice` over `session_retention` "
+                        "from compact.py, so the template and the "
+                        "resource always agree. The same --since / "
+                        "--until / --last window as `blackbox "
+                        "replay` rides in the query string after "
+                        "the number of days, e.g. blackbox://"
+                        "session/retention/keep-days/30"
+                        "?since=2026-11-24T01:00:00Z, and is "
+                        "validated the same way — a bad bound, a "
+                        "reversed window, or --last combined with "
+                        "--since / --until is an error — while the "
+                        "projection still describes the whole log, "
+                        "like the resource. A number of days that "
+                        "is not a non-negative integer is an error. "
+                        "Read it by expanding the template with a "
+                        "number of days, e.g. blackbox://session/"
+                        "retention/keep-days/30."),
         "mimeType": "application/json",
     },
     {
@@ -3335,6 +3381,62 @@ class MCPServer:
             {"uri": uri, "mimeType": "application/json",
              "text": text}]})
 
+    def _read_retention_slice(self, msg_id, uri, kind, value_text,
+                              since=None, until=None, last=None):
+        """One retention projection, as a resource read.
+
+        One implementation for the retention projection
+        templates: blackbox://session/retention/keep-days/{days}
+        (and, when it lands,
+        blackbox://session/retention/keep-n/{n}): the dry-run
+        result of `blackbox compact --keep-days {days}` — the
+        same projection `session_retention` computes for the
+        blackbox://session/retention resource, through the
+        shared `retention_slice` from compact.py, so the
+        template and the resource always agree. The number of
+        days is the whole remainder of the URI, split off from
+        the query string first. With `since` / `until` / `last`
+        in the query string the window is validated the same way
+        as the retention resource — the same window as `blackbox
+        replay` — while the projection still describes the whole
+        log, like the resource. A number of days that is not a
+        non-negative integer, a bad bound, a reversed window, or
+        --last combined with --since / --until is an error.
+        Read-only: it removes or changes nothing.
+        """
+        if not value_text:
+            return _error(
+                msg_id, INVALID_PARAMS,
+                "blackbox://session/retention/keep-days/{days} "
+                "needs a number of days, e.g. blackbox://session/"
+                "retention/keep-days/30")
+        try:
+            value = int(value_text)
+        except ValueError:
+            return _error(
+                msg_id, INVALID_PARAMS,
+                "blackbox://session/retention/keep-days/%s must "
+                "be a non-negative integer" % value_text)
+        if value < 0:
+            return _error(
+                msg_id, INVALID_PARAMS,
+                "blackbox://session/retention/keep-days/%s must "
+                "be a non-negative integer" % value_text)
+        try:
+            data = session_retention(
+                self.log_path, keep_days=value,
+                last=last, since=since, until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        result = retention_slice(data, "keep-days", value)
+        if result is None:
+            return _error(msg_id, INVALID_PARAMS,
+                          "no --keep-days %d projection" % value)
+        text = json.dumps(result, indent=2, sort_keys=True)
+        return _result(msg_id, {"contents": [
+            {"uri": uri, "mimeType": "application/json",
+             "text": text}]})
+
     def _read_record(self, msg_id, uri, seq_text, before=None,
                      after=None, since=None, until=None, last=None):
         """One step's raw record, as a resource read.
@@ -3700,6 +3802,27 @@ class MCPServer:
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})
+        if uri.startswith("blackbox://session/retention/keep-days/"):
+            # The resource template
+            # blackbox://session/retention/keep-days/{days}: one
+            # retention projection — what `blackbox compact
+            # --keep-days {days}` would remove next as a dry run —
+            # the same projection `session_retention` computes
+            # for the blackbox://session/retention resource. The
+            # number of days is the whole remainder of the URI, so
+            # the --since / --until / --last window riding in the
+            # query string after it, e.g. blackbox://session/
+            # retention/keep-days/30?since=2026-11-24T01:00:00Z,
+            # is split off before the number is read.
+            name_part, _, query_text = uri.partition("?")
+            days_text = name_part[
+                len("blackbox://session/retention/keep-days/"):]
+            query = parse_qs(query_text)
+            return self._read_retention_slice(
+                msg_id, uri, "keep-days", days_text,
+                since=query.get("since", [None])[0],
+                until=query.get("until", [None])[0],
+                last=query.get("last", [None])[0])
         if (uri == "blackbox://session/costs"
                 or uri.startswith("blackbox://session/costs?")):
             # The --since / --until / --last window rides in the

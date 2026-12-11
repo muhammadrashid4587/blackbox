@@ -134,6 +134,31 @@ def session_retention(path, keep_days=30, keep_n=1000, last=None,
     }
 
 
+def retention_slice(data, kind, value):
+    """One retention projection, as JSON-able data.
+
+    The same projection `session_retention` computes for the
+    `blackbox://session/retention` resource — the dry-run result
+    of `compact_log` with `--keep-days {value}` or `--keep-n
+    {value}` — the slice the
+    `blackbox://session/retention/keep-days/{days}` template
+    serves (and, when it lands, the
+    `blackbox://session/retention/keep-n/{n}` template), so the
+    template and the resource always agree. kind is "keep-days"
+    or "keep-n". Returns {"rule", "would_remove", "kept",
+    "head_hash"} for that rule, or None when the dict carries no
+    projection for it (which happens only when the dict was
+    computed with a different limit). Read-only — it removes or
+    changes nothing.
+    """
+    label = ("--keep-days %d" % value if kind == "keep-days"
+             else "--keep-n %d" % value)
+    for projection in data["projections"]:
+        if projection["rule"] == label:
+            return projection
+    return None
+
+
 def format_retention(data):
     """Format a `session_retention` dict as readable lines.
 

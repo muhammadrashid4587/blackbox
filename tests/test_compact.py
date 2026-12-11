@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from blackbox import Recorder, compact_log
 from blackbox.__main__ import main
 from blackbox.compact import (format_retention, retention_log,
-                              session_retention)
+                              retention_slice, session_retention)
 from blackbox.mcp_server import MCPServer
 from blackbox.recorder import GENESIS_PREV_HASH, _hash_record
 from blackbox.replay import load_records
@@ -231,6 +231,32 @@ class RetentionLogTest(unittest.TestCase):
         self.assertEqual(data, expected)
         self.assertEqual(data["steps"], 5)
         self.assertEqual(len(data["projections"]), 2)
+
+    def test_retention_slice_picks_one_projection(self):
+        # The slice is the one entry the full state carries for
+        # that rule — keep-days 0 would remove all 5 steps,
+        # keep-n 2 would remove 3 — and None for a limit the
+        # state was not computed with.
+        data = session_retention(self.path)
+        self.assertEqual(
+            retention_slice(data, "keep-days", 30),
+            data["projections"][0])
+        self.assertEqual(
+            retention_slice(data, "keep-n", 1000),
+            data["projections"][1])
+        data = session_retention(self.path, keep_days=0, keep_n=2)
+        self.assertEqual(
+            retention_slice(data, "keep-days", 0),
+            data["projections"][0])
+        self.assertEqual(data["projections"][0]["would_remove"], 5)
+        self.assertEqual(data["projections"][0]["kept"], 0)
+        self.assertEqual(
+            retention_slice(data, "keep-n", 2),
+            data["projections"][1])
+        self.assertEqual(data["projections"][1]["would_remove"], 3)
+        self.assertEqual(data["projections"][1]["kept"], 2)
+        self.assertIsNone(retention_slice(data, "keep-days", 30))
+        self.assertIsNone(retention_slice(data, "keep-n", 1000))
 
     def test_cli_retention_command(self):
         out = io.StringIO()

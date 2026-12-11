@@ -896,7 +896,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 807 tests, all passing (`make test`).
+- 812 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2330,6 +2330,27 @@ and `max_records` counts printed steps, not skipped ones.
   `blackbox errors`, which narrows the session before the errors
   are grouped. Works on `.jsonl` logs and `.db` stores, done
   (v0.103.0).
+- Retention template: a
+  `blackbox://session/retention/keep-days/{days}` resource
+  template serving one retention projection as JSON — the dry-run
+  result of `blackbox compact --keep-days {days}` (the rule, how
+  many records it would remove, how many it would keep, and the
+  head hash the new checkpoint would certify), for that limit only
+  — the way `blackbox://session/costs/model/{model}` serves one
+  model's cost totals, so a client can read one rule's projection
+  without the whole retention state. It reuses the shared
+  `retention_slice` over `session_retention` from `compact.py` —
+  the same projection the `blackbox://session/retention` resource
+  carries for that limit — so the template and the resource always
+  agree; a number of days that is not a non-negative integer is an
+  INVALID_PARAMS error. It takes the same `--since` / `--until` /
+  `--last` window as `blackbox replay`, as query parameters, which
+  is validated the same way, while the projection still describes
+  the whole log, like the resource. Works on `.jsonl` logs and
+  `.db` stores, done (v0.104.0).
+  Next: a `blackbox://session/retention/keep-n/{n}` template
+  serving the keep-n projection the same way, so a client can read
+  either rule's projection without the whole retention state.
 
 ## Layout
 
@@ -2345,7 +2366,8 @@ blackbox/
                   templates for the
                   diff, a trace subtree, aggregates slices, one
                   type's, one tool's or one model's error steps, one model's
-                  or one tool's cost totals, one step's raw record,
+                  or one tool's cost totals, one keep-days retention
+                  projection, one step's raw record,
                   one step's transcript line and one step's OTLP
                   span,
                   analyze_session,
@@ -2381,7 +2403,9 @@ blackbox/
                   hash, removed count, cutoff); `blackbox compact` CLI;
                   `session_retention` returns the retention state as
                   JSON-able data for the summarize_retention prompt
-                  and the blackbox_retention tool
+                  and the blackbox_retention tool, and
+                  `retention_slice` picks one dry-run projection
+                  from it for the retention resource templates
   aggregates.py   session aggregates: per-session totals (steps,
                   duration, per-model tokens/cost, per-tool calls,
                   errors, slowest step) and cost totals (per-model
@@ -2435,5 +2459,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            800 tests, all passing
+tests/            812 tests, all passing
 ```

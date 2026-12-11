@@ -10,8 +10,10 @@ from datetime import datetime, timedelta, timezone
 
 from blackbox import Recorder, compact_log
 from blackbox.__main__ import main
-from blackbox.compact import (format_retention, retention_log,
-                              retention_slice, session_retention)
+from blackbox.compact import (format_retention,
+                              format_retention_projection,
+                              retention_log, retention_slice,
+                              session_retention)
 from blackbox.mcp_server import MCPServer
 from blackbox.recorder import GENESIS_PREV_HASH, _hash_record
 from blackbox.replay import load_records
@@ -257,6 +259,86 @@ class RetentionLogTest(unittest.TestCase):
         self.assertEqual(data["projections"][1]["kept"], 2)
         self.assertIsNone(retention_slice(data, "keep-days", 30))
         self.assertIsNone(retention_slice(data, "keep-n", 1000))
+
+    def test_retention_projection_keep_n(self):
+        # One rule's dry run only: keep-n 2 would remove 3 of the
+        # 5 steps, the same slice the keep-n template serves, and
+        # the keep-days line is not printed.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = retention_log(self.path, keep_n=2,
+                                   projection="keep-n")
+        expected = retention_slice(
+            session_retention(self.path, keep_n=2), "keep-n", 2)
+        self.assertEqual(result, expected)
+        self.assertEqual(result["would_remove"], 3)
+        self.assertEqual(result["kept"], 2)
+        text = out.getvalue()
+        self.assertIn(format_retention_projection(expected), text)
+        self.assertNotIn("--keep-days", text)
+        self.assertNotIn("Never compacted", text)
+
+    def test_retention_projection_keep_days_json(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = retention_log(self.path, as_json=True,
+                                   keep_days=0,
+                                   projection="keep-days")
+        self.assertEqual(json.loads(out.getvalue()), result)
+        self.assertEqual(result["rule"], "--keep-days 0")
+        self.assertEqual(result["would_remove"], 5)
+        self.assertEqual(result["kept"], 0)
+
+    def test_retention_projection_line_agrees_with_full_report(self):
+        data = session_retention(self.path, keep_n=2)
+        full = format_retention(data)
+        for projection in data["projections"]:
+            self.assertIn(format_retention_projection(projection),
+                          full)
+
+    def test_retention_projection_bad_value(self):
+        with self.assertRaises(ValueError):
+            retention_log(self.path, projection="keep-weeks")
+        with self.assertRaises(ValueError):
+            retention_log(self.path, projection="")
+
+    def test_cli_retention_projection(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["retention", self.path, "--projection",
+                      "keep-n", "--keep-n", "2"]), 0)
+        self.assertIn("--keep-n 2: would remove 3 record(s)",
+                      out.getvalue())
+        self.assertNotIn("--keep-days", out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["retention", self.path, "--projection",
+                      "keep-days", "--json"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["rule"], "--keep-days 30")
+        self.assertEqual(data["would_remove"], 0)
+
+    def test_cli_retention_projection_window_and_sqlite(self):
+        # The window is validated the same way while the
+        # projection still describes the whole log; works on .db.
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["retention", self.path, "--projection",
+                      "keep-n", "--keep-n", "2", "--last", "1d"]), 0)
+            self.assertEqual(
+                main(["retention", self.path, "--projection",
+                      "keep-n", "--last", "10"]), 2)
+        db_path = os.path.join(self.tmp.name, "run.db")
+        _write_log(db_path, steps=5)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["retention", db_path, "--projection",
+                      "keep-n", "--keep-n", "2"]), 0)
+        self.assertIn("--keep-n 2: would remove 3 record(s)",
+                      out.getvalue())
 
     def test_cli_retention_command(self):
         out = io.StringIO()

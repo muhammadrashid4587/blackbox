@@ -661,6 +661,14 @@ def main(argv=None):
                              help="the --keep-n limit the retention "
                              "projections dry-run against "
                              "(default 1000)")
+    p_retention.add_argument("--projection",
+                             choices=["keep-days", "keep-n"],
+                             help="print only that rule's dry-run "
+                             "projection — the same projection the "
+                             "blackbox://session/retention/keep-days/"
+                             "{days} and .../keep-n/{n} templates "
+                             "serve (with --json, the same slice "
+                             "dict)")
     p_retention.add_argument("--last", help="keep steps from the last "
                              "this long, e.g. 10m, 2h, 1d, 1h30m "
                              "(the same relative window as query --last)")
@@ -1134,7 +1142,8 @@ def main(argv=None):
             retention_log(args.logfile, as_json=args.as_json,
                           keep_days=args.keep_days, keep_n=args.keep_n,
                           last=args.last, since=args.since,
-                          until=args.until)
+                          until=args.until,
+                          projection=args.projection)
         except ValueError as exc:
             # A negative --keep-days / --keep-n, a bad --last value,
             # a bad --since / --until value, --since after --until,

@@ -768,7 +768,17 @@ limits the projections dry-run against, and `--since` / `--until` /
 as `blackbox replay` — while the checkpoint line and the
 projections still describe the whole log. A negative limit, a bad
 bound, a reversed window, or `--last` combined with `--since` /
-`--until` exits with code 2. Read-only: asking for the state
+`--until` exits with code 2. `blackbox retention --projection
+keep-n` (or `keep-days`) prints only that rule's dry-run
+projection — the same projection the
+`blackbox://session/retention/keep-n/{n}` and
+`.../keep-days/{days}` templates serve, through the shared
+`retention_slice` over `session_retention` and the same
+`format_retention_projection` line the full report prints for
+that rule — so the command and the templates always agree;
+`--json` then prints the same slice dict the template serves,
+and `--keep-days` / `--keep-n` still set the limit it dry-runs
+against. Read-only: asking for the state
 removes nothing. It works on `.jsonl` logs and `.db` stores.
 
 **Session aggregates.** `python -m blackbox aggregates data/run.jsonl`
@@ -896,7 +906,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 816 tests, all passing (`make test`).
+- 822 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2367,6 +2377,28 @@ and `max_records` counts printed steps, not skipped ones.
   is validated the same way, while the projection still describes
   the whole log, like the resource. Works on `.jsonl` logs and
   `.db` stores, done (v0.105.0).
+- Retention CLI filter: `blackbox retention --projection
+  keep-days` / `--projection keep-n` prints one rule's dry-run
+  projection — the rule, how many records it would remove, how
+  many it would keep, and the head hash the new checkpoint
+  would certify, for that limit only — the way
+  `blackbox://session/retention/keep-days/{days}` and
+  `.../keep-n/{n}` serve one projection, so a client can read
+  one rule's projection from the shell without the whole
+  retention state. It reuses the shared `retention_slice` over
+  `session_retention` from `compact.py` — the same projection
+  the templates serve, through the same
+  `format_retention_projection` line the full report prints for
+  that rule — so the command, the templates and the resource
+  always agree; `--keep-days` / `--keep-n` still set the limit
+  it dry-runs against (defaults 30 / 1000), `--json` prints the
+  same slice dict the template serves, and any other
+  `--projection` value is a usage error, exit code 2. It takes
+  the same `--since` / `--until` / `--last` window as
+  `blackbox retention`, which is validated the same way, while
+  the projection still describes the whole log, like the
+  templates. Works on `.jsonl` logs and `.db` stores, done
+  (v0.106.0).
 
 ## Layout
 
@@ -2422,6 +2454,9 @@ blackbox/
                   and the blackbox_retention tool, and
                   `retention_slice` picks one dry-run projection
                   from it for the retention resource templates
+                  and `blackbox retention --projection`, printed
+                  through the shared
+                  `format_retention_projection` line
   aggregates.py   session aggregates: per-session totals (steps,
                   duration, per-model tokens/cost, per-tool calls,
                   errors, slowest step) and cost totals (per-model
@@ -2475,5 +2510,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            816 tests, all passing
+tests/            822 tests, all passing
 ```

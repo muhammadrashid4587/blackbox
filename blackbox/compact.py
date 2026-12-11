@@ -143,7 +143,8 @@ def retention_slice(data, kind, value):
     {value}` — the slice the
     `blackbox://session/retention/keep-days/{days}` and
     `blackbox://session/retention/keep-n/{n}` templates
-    serve, so the template and the resource always agree. kind is "keep-days"
+    serve and `blackbox retention --projection` prints, so the
+    templates, the resource and the command always agree. kind is "keep-days"
     or "keep-n". Returns {"rule", "would_remove", "kept",
     "head_hash"} for that rule, or None when the dict carries no
     projection for it (which happens only when the dict was
@@ -156,6 +157,23 @@ def retention_slice(data, kind, value):
         if projection["rule"] == label:
             return projection
     return None
+
+
+def format_retention_projection(projection):
+    """One retention projection as a one-line report.
+
+    The same line `format_retention` prints for that rule in the
+    full retention state — so the single-projection report
+    `blackbox retention --projection` prints and the full report
+    always agree. Returns the line as one string."""
+    if not projection["would_remove"]:
+        return ("  %s: would remove nothing (%d step(s) kept)"
+                % (projection["rule"], projection["kept"]))
+    return ("  %s: would remove %d record(s), keep %d; the new "
+            "checkpoint would certify head hash %s..."
+            % (projection["rule"], projection["would_remove"],
+               projection["kept"],
+               (projection["head_hash"] or "")[:16]))
 
 
 def format_retention(data):
@@ -213,17 +231,7 @@ def format_retention(data):
     lines.append("Retention projections (dry run — nothing is "
                  "removed):")
     for projection in data["projections"]:
-        if not projection["would_remove"]:
-            lines.append("  %s: would remove nothing (%d step(s) "
-                         "kept)" % (projection["rule"],
-                                    projection["kept"]))
-        else:
-            lines.append(
-                "  %s: would remove %d record(s), keep %d; the "
-                "new checkpoint would certify head hash %s..."
-                % (projection["rule"], projection["would_remove"],
-                   projection["kept"],
-                   (projection["head_hash"] or "")[:16]))
+        lines.append(format_retention_projection(projection))
     lines.append(
         "Removed records are gone: the checkpoint certifies "
         "only how many were removed and the head hash up to "
@@ -232,7 +240,7 @@ def format_retention(data):
 
 
 def retention_log(path, as_json=False, keep_days=30, keep_n=1000,
-                  last=None, since=None, until=None):
+                  last=None, since=None, until=None, projection=None):
     """Compute a log's retention state and print it.
 
     --json prints the `session_retention` dict as JSON — the same
@@ -244,17 +252,43 @@ def retention_log(path, as_json=False, keep_days=30, keep_n=1000,
     1000 records, the same defaults as the tool); last / since /
     until narrow only the step count to one window, the same
     window as `blackbox replay`, while the checkpoint line and the
-    projections still describe the whole log. A negative keep_days
+    projections still describe the whole log. projection narrows
+    the report to one rule's dry run — "keep-days" or "keep-n",
+    the same projection the
+    `blackbox://session/retention/keep-days/{days}` and
+    `blackbox://session/retention/keep-n/{n}` templates serve,
+    through the shared `retention_slice` over `session_retention`
+    and the same `format_retention_projection` line the full
+    report prints for that rule — so the command and the
+    templates always agree; any other value raises ValueError,
+    and --json then prints the same slice dict the template
+    serves. A negative keep_days
     or keep_n, a bad bound, a reversed window, or --last combined
     with --since / --until raises ValueError. Read-only: asking
-    for the state removes nothing. Returns the retention dict.
+    for the state removes nothing. Returns the retention dict,
+    or the one projection's slice dict when projection is given.
     """
     if keep_days < 0:
         raise ValueError("keep_days must be a non-negative integer")
     if keep_n < 0:
         raise ValueError("keep_n must be a non-negative integer")
+    if projection is not None and projection not in ("keep-days",
+                                                     "keep-n"):
+        raise ValueError(
+            "projection must be 'keep-days' or 'keep-n', got %r"
+            % (projection,))
     data = session_retention(path, keep_days=keep_days, keep_n=keep_n,
                              last=last, since=since, until=until)
+    if projection is not None:
+        value = keep_days if projection == "keep-days" else keep_n
+        result = retention_slice(data, projection, value)
+        if as_json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return result
+        print("retention projection (dry run — nothing is "
+              "removed):")
+        print(format_retention_projection(result))
+        return result
     if as_json:
         print(json.dumps(data, indent=2, sort_keys=True))
         return data

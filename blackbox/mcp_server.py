@@ -541,7 +541,11 @@ TOOLS = [
                         "in log order. With no arguments the whole "
                         "session; with 'type' only that step type's "
                         "error steps, the same slice `blackbox "
-                        "errors --type` prints; with 'since' / "
+                        "errors --type` prints; with 'tool' or "
+                        "'model' only that tool's or model's error "
+                        "steps, the same slice `blackbox errors "
+                        "--tool` / `--model` prints (at most one of "
+                        "'type' / 'tool' / 'model'); with 'since' / "
                         "'until' / 'last' only the steps in that "
                         "window."),
         "inputSchema": {
@@ -549,7 +553,19 @@ TOOLS = [
             "properties": {
                 "type": {"type": "string",
                          "description": "Only this step type's error "
-                                        "steps, e.g. tool_result"},
+                                        "steps, e.g. tool_result — "
+                                        "cannot be combined with "
+                                        "tool or model"},
+                "tool": {"type": "string",
+                         "description": "Only this tool's error "
+                                        "steps, e.g. fetch — cannot "
+                                        "be combined with type or "
+                                        "model"},
+                "model": {"type": "string",
+                          "description": "Only this model's error "
+                                         "steps, e.g. gpt-5 — cannot "
+                                         "be combined with type or "
+                                         "tool"},
                 "since": {"type": "string",
                           "description": "Keep steps at or after this "
                                          "ISO 8601 timestamp with a "
@@ -2309,15 +2325,23 @@ class MCPServer:
         steps are returned — the same slice `blackbox errors
         --type --json` prints and the
         blackbox://session/errors/type/{type} template serves,
-        through the shared `errors_slice`; a type the session
-        does not have (the summary record is not a step type),
-        or an empty name, is an INVALID_PARAMS error, and a
-        type with no error steps returns the empty groups.
+        through the shared `errors_slice`; with 'tool' or
+        'model' only that tool's or model's error steps — the
+        same slice `blackbox errors --tool` / `--model --json`
+        prints and the blackbox://session/errors/tool/{tool} /
+        .../model/{model} template serves, through the same
+        `errors_slice`. At most one of 'type' / 'tool' /
+        'model' may be given, since each names one slice. A
+        type, tool or model the session does not have (the
+        summary record is not a step, so its type and its
+        session model do not count), or an empty name, is an
+        INVALID_PARAMS error, and a known name with no error
+        steps returns the empty groups.
         With 'since' / 'until' / 'last' only
         the steps in that window are grouped, the same window
         as `blackbox errors` and the
         blackbox://session/errors resource, so a window that
-        drops every error still leaves a known type with the
+        drops every error still leaves a known name with the
         empty groups, not an error; the summary record
         is never an error step, like the CLI. A bad bound, a
         reversed window, --last combined with --since / --until,
@@ -2325,10 +2349,18 @@ class MCPServer:
         the tool-call analogue of the CLI's exit code 2.
         Read-only: it removes or changes nothing.
         """
-        step_type = arguments.get("type")
-        if step_type is not None and not isinstance(step_type, str):
+        filters = [(kind, arguments.get(kind))
+                   for kind in ("type", "tool", "model")
+                   if arguments.get(kind) is not None]
+        for kind, name in filters:
+            if not isinstance(name, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_errors %r must be a string"
+                              % kind)
+        if len(filters) > 1:
             return _error(msg_id, INVALID_PARAMS,
-                          "blackbox_errors 'type' must be a string")
+                          "blackbox_errors 'type', 'tool' and "
+                          "'model' cannot be combined")
         since = arguments.get("since")
         until = arguments.get("until")
         last = arguments.get("last")
@@ -2339,21 +2371,32 @@ class MCPServer:
                               "blackbox_errors %r must be a string"
                               % flag)
         records = load_records(self.log_path)
-        if step_type is not None and (
-                not step_type or not any(
+        kind = name = None
+        if filters:
+            kind, name = filters[0]
+            if kind == "type":
+                known = any(
                     record.get("type") != "summary"
-                    and record.get("type") == step_type
-                    for record in records)):
-            return _error(msg_id, INVALID_PARAMS,
-                          "no type %r in this session" % step_type)
+                    and record.get("type") == name
+                    for record in records)
+            else:
+                known = any(
+                    record.get("type") != "summary"
+                    and str((record.get("payload") or {}).get(
+                        kind, "") or "") == name
+                    for record in records)
+            if not name or not known:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no %s %r in this session"
+                              % (kind, name))
         try:
             records = _window_records(
                 records, last=last, since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         data = session_errors(records)
-        if step_type is not None:
-            data = errors_slice(data, "type", step_type)
+        if kind is not None:
+            data = errors_slice(data, kind, name)
         return self._tool_result(msg_id, json.dumps(
             data, indent=2, sort_keys=True))
 

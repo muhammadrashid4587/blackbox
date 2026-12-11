@@ -467,6 +467,84 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
 
+    def test_errors_tool_tool_and_model_filters(self):
+        # 'tool' / 'model' narrow to one tool's / model's error
+        # steps — the same slice `blackbox errors --tool` /
+        # `--model --json` prints and the errors/tool/{tool} /
+        # errors/model/{model} template serves.
+        self._init()
+        self._seed_error_log()
+        result = self._errors(2, {"tool": "fetch"})
+        self.assertEqual(result, {
+            "tool": "fetch", "errors": 2, "error_seqs": [4, 5],
+            "groups": [{"type": "tool_result", "tool": "fetch",
+                        "model": "", "count": 2, "seqs": [5, 4]}]})
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/errors/tool/fetch"}))
+        self.assertEqual(
+            json.loads(response["result"]["contents"][0]["text"]),
+            result)
+        response = self.server.handle_message(
+            _request(4, "resources/read",
+                     {"uri": "blackbox://session/errors?tool=fetch"}))
+        self.assertEqual(
+            json.loads(response["result"]["contents"][0]["text"]),
+            result)
+        result = self._errors(5, {"model": "other-model"})
+        self.assertEqual(result, {
+            "model": "other-model", "errors": 1, "error_seqs": [6],
+            "groups": [{"type": "model_call", "tool": "",
+                        "model": "other-model", "count": 1,
+                        "seqs": [6]}]})
+        response = self.server.handle_message(
+            _request(6, "resources/read",
+                     {"uri": "blackbox://session/errors/model/"
+                            "other-model"}))
+        self.assertEqual(
+            json.loads(response["result"]["contents"][0]["text"]),
+            result)
+        from blackbox.aggregates import errors_slice, session_errors
+        self.assertEqual(result, errors_slice(
+            session_errors(load_records(self.path)),
+            "model", "other-model"))
+
+    def test_errors_tool_tool_model_no_errors_and_window(self):
+        # A known tool/model with no error steps returns the
+        # empty groups, and a window dropping every error does
+        # too — the name is checked against the whole session
+        # first, like the CLI and the templates.
+        self._init()
+        self._seed_error_log()
+        self.assertEqual(self._errors(2, {"model": "gpt-5"}),
+                         {"model": "gpt-5", "errors": 0,
+                          "groups": [], "error_seqs": []})
+        self.assertEqual(
+            self._errors(3, {"tool": "fetch",
+                             "until": "2020-01-01T00:00:00Z"}),
+            {"tool": "fetch", "errors": 0,
+             "groups": [], "error_seqs": []})
+        self.assertEqual(
+            self._errors(4, {"tool": "search", "last": "1h"})
+            ["error_seqs"], [2])
+
+    def test_errors_tool_tool_model_rejects_bad_arguments(self):
+        self._init()
+        self._seed_error_log()
+        for arguments in (
+                {"tool": "bogus"}, {"model": "bogus"},
+                {"tool": ""}, {"model": ""},
+                {"tool": 5}, {"model": ["gpt-5"]},
+                {"type": "tool_result", "tool": "fetch"},
+                {"type": "tool_result", "model": "other-model"},
+                {"tool": "fetch", "model": "other-model"},
+                {"type": "tool_result", "tool": "fetch",
+                 "model": "other-model"}):
+            response = _call(self.server, 2, "blackbox_errors",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
     def test_errors_tool_rejects_bad_arguments(self):
         self._init()
         self._seed_error_log()

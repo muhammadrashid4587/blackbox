@@ -65,7 +65,10 @@ templates, and nine prompts:
                               window as `blackbox aggregates` rides
                               in the query string too, and narrows
                               the session before the totals are
-                              computed
+                              computed; `?model=` / `?tool=`
+                              returns only that model's or tool's
+                              totals, the same slice the matching
+                              aggregates template serves
     blackbox://session/retention
                               the session's retention state as JSON,
                               the same state `blackbox retention`
@@ -902,10 +905,28 @@ RESOURCES = [
                         "string too, e.g. blackbox://session"
                         "/aggregates?since=2026-11-24T01:00:00Z"
                         "&until=2026-11-24T02:00:00Z, and narrows "
-                        "the session before the totals are computed; "
-                        "a bad bound, a reversed window, or --last "
-                        "combined with --since / --until is an "
-                        "error."),
+                        "the session before the totals are computed. "
+                        "With `?model=` or `?tool=` only that "
+                        "model's or tool's totals are returned — "
+                        "the same slice the matching "
+                        "`blackbox://session/aggregates/model/"
+                        "{model}` or `.../tool/{tool}` template "
+                        "serves, the blackbox_aggregates tool's "
+                        "`model` / `tool` argument returns, the "
+                        "summarize_aggregates prompt's `model` / "
+                        "`tool` argument summarises and `blackbox "
+                        "costs --model` / `--tool --json` prints, "
+                        "through the shared `cost_slice` over "
+                        "`cost_totals`; at most one of the two "
+                        "filters may be given, and the window is "
+                        "applied before the slice is read, like "
+                        "the templates, so a model or tool with "
+                        "no steps in the window is not in the "
+                        "session. A model or tool the session "
+                        "does not have, an empty `?model=` / "
+                        "`?tool=`, both filters, a bad bound, a "
+                        "reversed window, or --last combined "
+                        "with --since / --until is an error."),
         "mimeType": "application/json",
     },
     {
@@ -4145,9 +4166,37 @@ class MCPServer:
             # a reversed window, or --last combined with --since /
             # --until is an INVALID_PARAMS error — the
             # resource-read analogue of the CLI aggregates' exit
-            # code 2.
+            # code 2. With ?model= or ?tool= only that model's or
+            # tool's totals are returned — the same slice the
+            # matching aggregates/model/{model} or
+            # aggregates/tool/{tool} template serves, the
+            # blackbox_aggregates tool's 'model' / 'tool'
+            # argument returns, the summarize_aggregates
+            # prompt's 'model' / 'tool' argument summarises and
+            # `blackbox costs --model` / `--tool --json` prints,
+            # through the shared cost_slice over cost_totals, so
+            # every surface always agrees and an unpriced call
+            # costs None, never a guessed number. At most one of
+            # the two filters may be given, since each names one
+            # slice (keep_blank_values, so an empty ?model= is
+            # seen and rejected, not ignored), and the window is
+            # applied before the slice is read, like the
+            # templates, the tool and the prompt, so a model or
+            # tool with no steps in the window is not in the
+            # session. A model or tool the session does not
+            # have, an empty filter, or both filters is an
+            # INVALID_PARAMS error too.
             records = load_records(self.log_path)
-            query = parse_qs(urlparse(uri).query)
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            filters = [(kind, query[kind][0])
+                       for kind in ("model", "tool")
+                       if kind in query]
+            if len(filters) > 1:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "?model= and ?tool= cannot be combined on "
+                    "blackbox://session/aggregates")
             try:
                 records = _window_records(
                     records,
@@ -4156,7 +4205,15 @@ class MCPServer:
                     until=query.get("until", [None])[0])
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
-            agg = session_aggregates(records)
+            if filters:
+                kind, name = filters[0]
+                agg = cost_slice(cost_totals(records), kind, name)
+                if agg is None:
+                    return _error(msg_id, INVALID_PARAMS,
+                                  "no %s %r in this session"
+                                  % (kind, name))
+            else:
+                agg = session_aggregates(records)
             text = json.dumps(agg, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",

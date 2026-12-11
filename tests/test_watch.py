@@ -21,6 +21,7 @@ code 0."""
 import io
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -1011,12 +1012,21 @@ class WatchTest(unittest.TestCase):
 
     def test_watch_ctrl_c_exits_zero(self):
         # A real Ctrl-C (SIGINT) against the real CLI in a subprocess.
+        # --from-start replays the existing steps first, so the first
+        # printed line is the readiness signal: SIGINT is only sent
+        # once the watcher is actually running. A fixed sleep races
+        # interpreter startup under load and can deliver SIGINT
+        # before the handler is installed, killing the process
+        # (rc -2) instead of exercising the clean Ctrl-C path.
         proc = subprocess.Popen(
-            [sys.executable, "-m", "blackbox", "watch", self.path],
+            [sys.executable, "-m", "blackbox", "watch", self.path,
+             "--from-start"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=REPO_ROOT)
         try:
-            time.sleep(0.6)
+            ready, _, _ = select.select([proc.stdout], [], [], 30)
+            self.assertTrue(ready, "watch printed nothing in 30s")
+            self.assertIn(b"model_call", proc.stdout.readline())
             self.assertIsNone(proc.poll())
             proc.send_signal(signal.SIGINT)
             rc = proc.wait(timeout=10)

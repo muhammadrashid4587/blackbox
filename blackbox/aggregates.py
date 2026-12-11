@@ -386,9 +386,11 @@ def errors_slice(data, kind, name):
 
     The same groups `session_errors` computes, filtered to that
     type, tool or model — the slice the
-    `blackbox://session/errors/type/{type}` template serves and
-    `blackbox errors --type` prints, so the template, the
-    `blackbox_errors` tool and the command always agree. kind is
+    `blackbox://session/errors/type/{type}` template serves,
+    `blackbox errors --type` prints and the
+    `blackbox://session/errors?type=` resource returns, so the
+    template, the resource, the `blackbox_errors` tool, the
+    summarize_errors prompt and the command always agree. kind is
     "type", "tool" or "model". Returns {kind: name, "errors": ...,
     "groups": [...], "error_seqs": [...]} with the error step
     numbers in log order, or the empty groups when that type,

@@ -144,7 +144,10 @@ templates, and nine prompts:
                               --last window as `blackbox query`
                               rides in the query string too, and
                               narrows the session before the errors
-                              are grouped
+                              are grouped; `?type=` returns only
+                              that step type's grouped errors, the
+                              same slice `blackbox errors --type`
+                              prints
     blackbox://session/trace  the session's reconstructed causal
                               trace as JSON, the same trace
                               `blackbox trace` prints
@@ -952,8 +955,23 @@ RESOURCES = [
                         "blackbox://session/errors"
                         "?since=2026-11-24T01:00:00Z"
                         "&until=2026-11-24T02:00:00Z, and narrows "
-                        "the session before the errors are grouped; "
-                        "a bad bound, a reversed window, or --last "
+                        "the session before the errors are grouped. "
+                        "With `?type=` only that step type's error "
+                        "steps are returned — the same slice "
+                        "`blackbox errors --type --json` prints, "
+                        "the blackbox_errors tool's `type` "
+                        "argument returns, the summarize_errors "
+                        "prompt's `type` argument summarises and "
+                        "the blackbox://session/errors/type/{type} "
+                        "template serves, through the shared "
+                        "`errors_slice`; the type is checked "
+                        "against the whole session before the "
+                        "window, so a window that drops every "
+                        "error still leaves a known type with the "
+                        "empty groups. A type the session does "
+                        "not have (the summary record is not a "
+                        "step type), an empty `?type=`, a bad "
+                        "bound, a reversed window, or --last "
                         "combined with --since / --until is an "
                         "error."),
         "mimeType": "application/json",
@@ -4162,12 +4180,39 @@ class MCPServer:
             # (through the shared _error_lines) and `blackbox
             # query --errors-only`, so the resource, the prompt
             # and the CLI always agree; the summary record is never
-            # an error step, like the CLI. A bad bound, a reversed
+            # an error step, like the CLI. With ?type= only that
+            # step type's error steps are returned — the same
+            # slice `blackbox errors --type --json` prints, the
+            # blackbox_errors tool's 'type' argument returns, the
+            # summarize_errors prompt's 'type' argument
+            # summarises and the
+            # blackbox://session/errors/type/{type} template
+            # serves, through the shared errors_slice over
+            # session_errors, so every surface always agrees. The
+            # type is validated against the whole session before
+            # the window (keep_blank_values, so an empty ?type=
+            # is seen and rejected, not ignored), so a window
+            # that drops every error still leaves a known type
+            # with the empty groups, like the CLI, the template,
+            # the tool and the prompt; a type with no error steps
+            # returns the empty groups too. A type the session
+            # does not have (the summary record is not a step
+            # type), an empty ?type=, a bad bound, a reversed
             # window, or --last combined with --since / --until
             # is an INVALID_PARAMS error — the resource-read
             # analogue of the CLI query's exit code 2.
             records = load_records(self.log_path)
-            query = parse_qs(urlparse(uri).query)
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            step_type = query.get("type", [None])[0]
+            if step_type is not None and (
+                    not step_type or not any(
+                        record.get("type") != "summary"
+                        and record.get("type") == step_type
+                        for record in records)):
+                return _error(msg_id, INVALID_PARAMS,
+                              "no type %r in this session"
+                              % step_type)
             try:
                 records = _window_records(
                     records,
@@ -4177,6 +4222,8 @@ class MCPServer:
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             data = session_errors(records)
+            if step_type is not None:
+                data = errors_slice(data, "type", step_type)
             text = json.dumps(data, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",

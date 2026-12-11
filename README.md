@@ -426,8 +426,19 @@ the same errors `blackbox query --errors-only` finds and the
 too, e.g.
 `blackbox://session/errors?since=2026-11-24T01:00:00Z
 &until=2026-11-24T02:00:00Z`, and narrows the session before
-the errors are grouped; a bad bound, a reversed window, or
-`--last` combined with `--since` / `--until` is an error), and
+the errors are grouped. With `?type=tool_result` only that step
+type's error steps are returned — the same slice
+`blackbox errors --type --json` prints, the `blackbox_errors`
+tool's `type` argument returns, the `summarize_errors` prompt's
+`type` argument summarises and the
+`blackbox://session/errors/type/{type}` template serves, through
+the shared `errors_slice`; the type is checked against the whole
+session before the window, so a window that drops every error
+still leaves a known type with the empty groups, and a type with
+no error steps returns the empty groups. A type the session does
+not have (the summary record is not a step type), an empty
+`?type=`, a bad bound, a reversed window, or `--last` combined
+with `--since` / `--until` is an error), and
 `blackbox://session/trace` (the reconstructed causal trace as
 JSON — step count, span-type breakdown, the slowest steps, error
 steps, parent gaps, and the parent-child tree, the same trace
@@ -882,12 +893,14 @@ groups to one window, the same window as `blackbox query`. A
 session with no errors says so instead of printing an empty list.
 `blackbox errors --type tool_result` prints only that step type's
 error steps the same way — the same groups the
-`blackbox://session/errors/type/{type}` template serves and the
-`blackbox_errors` tool's `type` argument returns, through
+`blackbox://session/errors/type/{type}` template serves, the
+`blackbox_errors` tool's `type` argument returns, the
+`summarize_errors` prompt's `type` argument summarises and
+`blackbox://session/errors?type=tool_result` returns, through
 the shared `errors_slice` over `session_errors` — so the command,
-the template, the resource and the `blackbox_errors` tool always
-agree; a type the session does not have is an error, exit code 2,
-and a type with no errors prints the empty groups.
+the template, the resource, the prompt and the `blackbox_errors`
+tool always agree; a type the session does not have is an error,
+exit code 2, and a type with no errors prints the empty groups.
 `session_errors` is the same computation as a pure function over a
 list of records, read-only.
 
@@ -2587,7 +2600,27 @@ and `max_records` counts printed steps, not skipped ones.
   window that drops every error still leaves the type with the
   empty groups, like the CLI, the template and the tool.
   Works on `.jsonl` logs and `.db` stores, done (v0.112.0).
-  Next: `?type=` on the `blackbox://session/errors` resource.
+
+- Errors resource type filter: `?type=` on the
+  `blackbox://session/errors` resource returns only that step
+  type's grouped error steps — the same slice `blackbox errors
+  --type --json` prints, the `blackbox_errors` tool's `type`
+  argument returns, the `summarize_errors` prompt's `type`
+  argument summarises and the
+  `blackbox://session/errors/type/{type}` template serves,
+  through the shared `errors_slice` over `session_errors` from
+  `aggregates.py`, so the resource, the command, the tool, the
+  prompt and the template always agree; a type the session does
+  not have (the summary record is not a step type) or an empty
+  `?type=` is an INVALID_PARAMS error, and a type with no error
+  steps returns the empty groups. It takes the same
+  `?since=` / `?until=` / `?last=` window as the full resource,
+  checked after the type is validated against the whole
+  session, so a window that drops every error still leaves the
+  type with the empty groups, like the CLI, the template, the
+  tool and the prompt. Works on `.jsonl` logs and `.db` stores,
+  done (v0.113.0). Next: `?tool=` / `?model=` on the
+  `blackbox://session/errors` resource.
 
 ## Layout
 

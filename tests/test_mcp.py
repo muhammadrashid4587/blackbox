@@ -2247,6 +2247,92 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              suffix)
 
+    def test_resources_read_session_errors_type_query_filter(self):
+        # ?type= narrows to one step type's error steps — the
+        # same slice `blackbox errors --type --json` prints, the
+        # blackbox_errors tool's 'type' argument returns and the
+        # errors/type/{type} template serves.
+        self._init()
+        self._seed_error_log()
+        uri = "blackbox://session/errors?type=tool_result"
+        response = self.server.handle_message(
+            _request(2, "resources/read", {"uri": uri}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        data = json.loads(content["text"])
+        self.assertEqual(data, {
+            "type": "tool_result", "errors": 3,
+            "error_seqs": [2, 4, 5],
+            "groups": [
+                {"type": "tool_result", "tool": "fetch",
+                 "model": "", "count": 2, "seqs": [5, 4]},
+                {"type": "tool_result", "tool": "search",
+                 "model": "", "count": 1, "seqs": [2]},
+            ]})
+        self.assertEqual(data, self._errors(3, {"type": "tool_result"}))
+        response = self.server.handle_message(
+            _request(4, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                            "tool_result"}))
+        self.assertEqual(
+            json.loads(response["result"]["contents"][0]["text"]),
+            data)
+        from blackbox.aggregates import errors_slice, session_errors
+        self.assertEqual(data, errors_slice(
+            session_errors(load_records(self.path)),
+            "type", "tool_result"))
+
+    def test_resources_read_session_errors_type_query_no_errors(self):
+        # A known type with no error steps returns the empty
+        # groups, and a window dropping every error does too —
+        # the type is checked against the whole session first,
+        # like the CLI, the template, the tool and the prompt.
+        self._init()
+        self._seed_error_log()
+        for uri, expected in (
+                ("blackbox://session/errors?type=tool_call",
+                 {"type": "tool_call", "errors": 0,
+                  "groups": [], "error_seqs": []}),
+                ("blackbox://session/errors?type=tool_result"
+                 "&until=2020-01-01T00:00:00Z",
+                 {"type": "tool_result", "errors": 0,
+                  "groups": [], "error_seqs": []}),
+                ("blackbox://session/errors?type=model_call&last=1h",
+                 {"type": "model_call", "errors": 1,
+                  "error_seqs": [6],
+                  "groups": [{"type": "model_call", "tool": "",
+                              "model": "other-model", "count": 1,
+                              "seqs": [6]}]})):
+            response = self.server.handle_message(
+                _request(2, "resources/read", {"uri": uri}))
+            self.assertEqual(
+                json.loads(
+                    response["result"]["contents"][0]["text"]),
+                expected, uri)
+
+    def test_resources_read_session_errors_type_query_rejects(self):
+        # A type the session does not have, the summary record's
+        # type, and an empty ?type= are INVALID_PARAMS errors
+        # naming the type, like the other surfaces; a bad window
+        # alongside a known type is an error too.
+        self._init()
+        self._seed_error_log()
+        base = "blackbox://session/errors"
+        for suffix in ("?type=bogus", "?type=summary", "?type=",
+                       "?type=tool_result&since=not-a-time",
+                       "?type=tool_result&last=1h"
+                       "&since=2026-11-24T01:00:00Z"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?type=bogus"}))
+        self.assertIn("bogus", response["error"]["message"])
+
     def test_resources_read_session_errors_tool_template(self):
         # One tool's grouped errors: fetch has 2 errors (seqs 5,
         # 4) in one group — the same group the

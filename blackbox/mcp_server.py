@@ -174,6 +174,14 @@ templates, and nine prompts:
                               carries for that model, so a client
                               can read one model's failures without
                               the whole error report
+    blackbox://session/errors/type/{type}
+                              one step type's error steps as a resource
+                              template: the grouped errors for that
+                              type — the same groups the
+                              blackbox://session/errors resource
+                              carries for that type, so a client
+                              can read one type's failures without
+                              the whole error report
     blackbox://session/record/{seq}
                               one step's raw record as a resource
                               template: the record for step seq as
@@ -1114,6 +1122,35 @@ RESOURCE_TEMPLATES = [
                         "errors returns the empty groups. Read it by "
                         "expanding the template with a model name, "
                         "e.g. blackbox://session/errors/model/gpt-5."),
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "blackbox://session/errors/type/{type}",
+        "name": "session/errors/type/{type}",
+        "description": ("One step type's error steps as JSON: the "
+                        "error count, the error steps grouped by "
+                        "type, tool and model with counts and step "
+                        "numbers (groups newest first, step numbers "
+                        "newest first), and the error step numbers "
+                        "in log order — for that type only, the same "
+                        "groups the blackbox://session/errors "
+                        "resource carries for that type, through the "
+                        "shared `session_errors` from aggregates.py, "
+                        "so the template and the resource always "
+                        "agree. The same --since / --until / --last "
+                        "window as `blackbox query` rides in the "
+                        "query string after the type name, e.g. "
+                        "blackbox://session/errors/type/tool_result"
+                        "?since=2026-11-24T01:00:00Z, and narrows "
+                        "the session before the errors are grouped; "
+                        "a bad bound, a reversed window, or --last "
+                        "combined with --since / --until is an error. "
+                        "A type the session does not have, or an "
+                        "empty name, is an error; a type with no "
+                        "errors returns the empty groups. Read it by "
+                        "expanding the template with a type name, "
+                        "e.g. blackbox://session/errors/type/"
+                        "tool_result."),
         "mimeType": "application/json",
     },
     {
@@ -3228,29 +3265,31 @@ class MCPServer:
 
     def _read_errors_slice(self, msg_id, uri, kind, name_text,
                            since=None, until=None, last=None):
-        """One tool's or one model's error steps, as a resource
-        read.
+        """One type's, one tool's or one model's error steps, as
+        a resource read.
 
-        One implementation for both errors templates:
+        One implementation for all three errors templates:
+        blackbox://session/errors/type/{type},
         blackbox://session/errors/tool/{tool} and
         blackbox://session/errors/model/{model}: the grouped
-        errors for one tool or one model — the same groups
+        errors for one type, tool or model — the same groups
         `session_errors` from aggregates.py computes for the
-        blackbox://session/errors resource, filtered to that tool
-        or model, so the template and the resource always agree.
-        The name is the whole remainder of the URI,
-        percent-decoded, so a tool or model name with a slash in
-        it still names one tool or model. With `since` / `until`
-        / `last` in the query string the session is narrowed
-        first through the shared `_window_records`, so a failure
-        outside the window cannot change them — the same window
-        as `blackbox query`, so a window that drops every step
-        leaves the tool or model with no errors in the window,
-        the empty groups, not an error. A tool or model the
-        session does not have, an empty name, a bad bound, a
-        reversed window, or --last combined with --since / --until
-        is an error; a tool or model the session has but with no
-        error steps returns the empty groups.
+        blackbox://session/errors resource, filtered to that
+        type, tool or model, so the template and the resource
+        always agree. The name is the whole remainder of the
+        URI, percent-decoded, so a tool or model name with a
+        slash in it still names one tool or model. With `since` /
+        `until` / `last` in the query string the session is
+        narrowed first through the shared `_window_records`, so
+        a failure outside the window cannot change them — the
+        same window as `blackbox query`, so a window that drops
+        every step leaves the type, tool or model with no errors
+        in the window, the empty groups, not an error. A type,
+        tool or model the session does not have, an empty name,
+        a bad bound, a reversed window, or --last combined with
+        --since / --until is an error; a type, tool or model
+        the session has but with no error steps returns the
+        empty groups.
         """
         name = unquote(name_text)
         if not name:
@@ -3259,17 +3298,27 @@ class MCPServer:
                 "blackbox://session/errors/%s/{%s} needs a %s "
                 "name, e.g. blackbox://session/errors/%s/%s"
                 % (kind, kind, kind, kind,
-                   "fetch" if kind == "tool" else "gpt-5"))
+                   {"tool": "fetch", "model": "gpt-5",
+                    "type": "tool_result"}[kind]))
         records = load_records(self.log_path)
         # The summary is bookkeeping, not a step, and its payload
         # names the session's model — so a model counts as known
         # only when a step (not the summary) names it, the same
         # way a tool counts as known only when a step names it.
-        known = any(
-            record.get("type") != "summary"
-            and str((record.get("payload") or {}).get(kind, "") or "")
-            == name
-            for record in records)
+        # A type lives on the record itself, not in its payload,
+        # and the summary's type is "summary", so it is never a
+        # type the session has.
+        if kind == "type":
+            known = any(
+                record.get("type") != "summary"
+                and record.get("type") == name
+                for record in records)
+        else:
+            known = any(
+                record.get("type") != "summary"
+                and str((record.get("payload") or {}).get(kind, "")
+                        or "") == name
+                for record in records)
         if not known:
             return _error(msg_id, INVALID_PARAMS,
                           "no %s %r in this session" % (kind, name))
@@ -3810,6 +3859,29 @@ class MCPServer:
             query = parse_qs(query_text)
             return self._read_errors_slice(
                 msg_id, uri, "model", model_text,
+                since=query.get("since", [None])[0],
+                until=query.get("until", [None])[0],
+                last=query.get("last", [None])[0])
+        if uri.startswith("blackbox://session/errors/type/"):
+            # The resource template
+            # blackbox://session/errors/type/{type}: the grouped
+            # error steps for one step type — the same groups
+            # `session_errors` computes for the
+            # blackbox://session/errors resource, filtered to
+            # that type, so the template and the resource always
+            # agree. The name is the whole remainder of the URI,
+            # percent-decoded. The --since / --until / --last
+            # window rides in the query string after the name,
+            # e.g. blackbox://session/errors/type/tool_result
+            # ?since=2026-11-24T01:00:00Z, and narrows the session
+            # before the errors are grouped — so it is split off
+            # before the name is read.
+            name_part, _, query_text = uri.partition("?")
+            type_text = name_part[
+                len("blackbox://session/errors/type/"):]
+            query = parse_qs(query_text)
+            return self._read_errors_slice(
+                msg_id, uri, "type", type_text,
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],
                 last=query.get("last", [None])[0])

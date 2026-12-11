@@ -1136,7 +1136,7 @@ class MCPServerTest(unittest.TestCase):
         response = self.server.handle_message(
             _request(2, "resources/templates/list"))
         templates = response["result"]["resourceTemplates"]
-        self.assertEqual(len(templates), 11)
+        self.assertEqual(len(templates), 12)
         self.assertEqual(
             [t["uriTemplate"] for t in templates],
             ["blackbox://session/diff/{other_path}",
@@ -1145,6 +1145,7 @@ class MCPServerTest(unittest.TestCase):
              "blackbox://session/aggregates/tool/{tool}",
              "blackbox://session/errors/tool/{tool}",
              "blackbox://session/errors/model/{model}",
+             "blackbox://session/errors/type/{type}",
              "blackbox://session/costs/model/{model}",
              "blackbox://session/costs/tool/{tool}",
              "blackbox://session/record/{seq}",
@@ -1157,25 +1158,27 @@ class MCPServerTest(unittest.TestCase):
              "session/aggregates/tool/{tool}",
              "session/errors/tool/{tool}",
              "session/errors/model/{model}",
+             "session/errors/type/{type}",
              "session/costs/model/{model}",
              "session/costs/tool/{tool}",
              "session/record/{seq}", "session/transcript/{seq}",
              "session/span/{seq}"])
         self.assertEqual(
             [t["mimeType"] for t in templates],
-            ["application/json"] * 9 + ["text/plain",
-                                        "application/json"])
+            ["application/json"] * 10 + ["text/plain",
+                                         "application/json"])
         self.assertIn("other run", templates[0]["description"])
         self.assertIn("step", templates[1]["description"])
         self.assertIn("model", templates[2]["description"])
         self.assertIn("tool", templates[3]["description"])
         self.assertIn("tool", templates[4]["description"])
         self.assertIn("model", templates[5]["description"])
-        self.assertIn("model", templates[6]["description"])
-        self.assertIn("tool", templates[7]["description"])
-        self.assertIn("record", templates[8]["description"])
-        self.assertIn("transcript", templates[9]["description"])
-        self.assertIn("span", templates[10]["description"])
+        self.assertIn("type", templates[6]["description"])
+        self.assertIn("model", templates[7]["description"])
+        self.assertIn("tool", templates[8]["description"])
+        self.assertIn("record", templates[9]["description"])
+        self.assertIn("transcript", templates[10]["description"])
+        self.assertIn("span", templates[11]["description"])
 
     def test_resources_read_session_transcript(self):
         self._init()
@@ -2166,6 +2169,148 @@ class MCPServerTest(unittest.TestCase):
         self._init()
         self._seed_error_log()
         base = "blackbox://session/errors/model/other-model"
+        for suffix in ("?since=not-a-time",
+                       "?since=2026-11-24T02:00:00Z"
+                       "&until=2026-11-24T01:00:00Z",
+                       "?last=1h&since=2026-11-24T01:00:00Z",
+                       "?last=soon"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
+    def test_resources_read_session_errors_type_template(self):
+        # One step type's grouped errors: tool_result has 3
+        # errors (seqs 2, 4, 5) in two groups — the same groups
+        # the blackbox://session/errors resource carries for
+        # tool_result, newest group first.
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                            "tool_result"}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"],
+                         "blackbox://session/errors/type/tool_result")
+        self.assertEqual(content["mimeType"], "application/json")
+        data = json.loads(content["text"])
+        self.assertEqual(data["type"], "tool_result")
+        self.assertEqual(data["errors"], 3)
+        self.assertEqual(data["error_seqs"], [2, 4, 5])
+        self.assertEqual(data["groups"], [
+            {"type": "tool_result", "tool": "fetch", "model": "",
+             "count": 2, "seqs": [5, 4]},
+            {"type": "tool_result", "tool": "search", "model": "",
+             "count": 1, "seqs": [2]},
+        ])
+
+    def test_resources_read_session_errors_type_template_agrees(self):
+        # The template is the errors resource filtered to one
+        # type: the same groups `session_errors` computes.
+        self._init()
+        self._seed_error_log()
+        from blackbox.aggregates import session_errors
+        full = session_errors(load_records(self.path))
+        for step_type, expected in (("tool_result", 3),
+                                    ("model_call", 1)):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": "blackbox://session/errors/type/"
+                                + step_type}))
+            data = json.loads(
+                response["result"]["contents"][0]["text"])
+            self.assertEqual(
+                data["groups"],
+                [g for g in full["groups"] if g["type"] == step_type])
+            self.assertEqual(data["errors"], expected)
+            self.assertEqual(
+                data["error_seqs"],
+                sorted(s for g in data["groups"]
+                       for s in g["seqs"]))
+
+    def test_resources_read_session_errors_type_template_unknown(self):
+        # A type the session does not have is an INVALID_PARAMS
+        # error naming the type — the template cannot serve a
+        # type that never ran.
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                            "bogus"}))
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("bogus", response["error"]["message"])
+
+    def test_resources_read_session_errors_type_template_needs_name(self):
+        self._init()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"}))
+        self.assertEqual(response["error"]["code"], -32602)
+
+    def test_resources_read_session_errors_type_template_no_errors(self):
+        # A type the session has but with no error steps returns
+        # the empty groups, not an error.
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                            "tool_call"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, {"type": "tool_call", "errors": 0,
+                                "groups": [], "error_seqs": []})
+
+    def test_resources_read_session_errors_type_summary_only(self):
+        # "summary" is the summary record's type, not a step's —
+        # the summary is bookkeeping, so it is not a type the
+        # session has.
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                            "summary"}))
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("summary", response["error"]["message"])
+
+    def test_resources_read_session_errors_type_template_window(self):
+        # The same --last / --since window as `blackbox query`:
+        # last=1h keeps every step, so tool_result still has 3
+        # errors; a --since after every step leaves the type with
+        # no errors in the window, so the groups are empty — the
+        # failures outside the window cannot change them.
+        self._init()
+        self._seed_error_log()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                            "tool_result?last=1h"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["errors"], 3)
+        self.assertEqual(data["error_seqs"], [2, 4, 5])
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                            "tool_result"
+                            "?since=2999-01-01T00:00:00Z"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, {"type": "tool_result", "errors": 0,
+                                "groups": [], "error_seqs": []})
+
+    def test_resources_read_session_errors_type_template_bad_window(self):
+        # A bad bound, a reversed window, --last combined with
+        # --since, and a bad --last are INVALID_PARAMS errors —
+        # the resource-read analogue of the CLI query's exit
+        # code 2.
+        self._init()
+        self._seed_error_log()
+        base = "blackbox://session/errors/type/tool_result"
         for suffix in ("?since=not-a-time",
                        "?since=2026-11-24T02:00:00Z"
                        "&until=2026-11-24T01:00:00Z",

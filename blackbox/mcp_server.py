@@ -302,8 +302,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .aggregates import (_window_records, cost_slice, cost_totals,
-                        format_aggregates, format_cost_slice,
-                        session_aggregates, session_errors)
+                        errors_slice, format_aggregates,
+                        format_cost_slice, session_aggregates,
+                        session_errors)
 from .compact import compact_log, format_retention, session_retention
 from .costs import cost_for
 from .otel import session_span, span_window
@@ -3272,11 +3273,11 @@ class MCPServer:
         blackbox://session/errors/type/{type},
         blackbox://session/errors/tool/{tool} and
         blackbox://session/errors/model/{model}: the grouped
-        errors for one type, tool or model — the same groups
-        `session_errors` from aggregates.py computes for the
-        blackbox://session/errors resource, filtered to that
-        type, tool or model, so the template and the resource
-        always agree. The name is the whole remainder of the
+        errors for one type, tool or model — the same slice
+        `errors_slice` over `session_errors` from aggregates.py
+        computes for the blackbox://session/errors resource, and
+        the same slice `blackbox errors --type` prints, so the
+        template, the tool and the command always agree. The name is the whole remainder of the
         URI, percent-decoded, so a tool or model name with a
         slash in it still names one tool or model. With `since` /
         `until` / `last` in the query string the session is
@@ -3328,14 +3329,7 @@ class MCPServer:
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         data = session_errors(records)
-        groups = [group for group in data["groups"]
-                  if group[kind] == name]
-        error_seqs = sorted(
-            seq for group in groups for seq in group["seqs"])
-        result = {kind: name,
-                  "errors": sum(group["count"] for group in groups),
-                  "groups": groups,
-                  "error_seqs": error_seqs}
+        result = errors_slice(data, kind, name)
         text = json.dumps(result, indent=2, sort_keys=True)
         return _result(msg_id, {"contents": [
             {"uri": uri, "mimeType": "application/json",

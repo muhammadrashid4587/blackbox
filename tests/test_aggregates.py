@@ -13,9 +13,9 @@ from blackbox import Recorder
 from blackbox.__main__ import main
 from blackbox.aggregates import (aggregates_log, cost_slice,
                                   cost_totals, cost_totals_log,
-                                  errors_log, format_cost_slice,
-                                  format_errors, session_aggregates,
-                                  session_errors)
+                                  errors_log, errors_slice,
+                                  format_cost_slice, format_errors,
+                                  session_aggregates, session_errors)
 
 
 def _record(seq, event_type, payload, tokens=None, ts="2026-11-22T10:00:00Z"):
@@ -1109,6 +1109,114 @@ class ErrorsLogTest(unittest.TestCase):
             self.assertEqual(
                 main(["errors", self.path, "--last", "1d",
                       "--since", "2026-11-01T00:00:00Z"]), 2)
+
+    def test_errors_slice_matches_the_full_errors(self):
+        # The slice is the full grouping filtered to one type: the
+        # same groups `session_errors` computes, so the CLI slice,
+        # the template slice and the full report always agree.
+        from blackbox.replay import load_records
+        full = session_errors(load_records(self.path))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = errors_log(self.path, type="tool_result")
+        self.assertEqual(result,
+                         errors_slice(full, "type", "tool_result"))
+        self.assertEqual(result["errors"], 3)
+        self.assertEqual(result["error_seqs"], [2, 3, 4])
+        self.assertEqual(result["groups"],
+                         [g for g in full["groups"]
+                          if g["type"] == "tool_result"])
+
+    def test_errors_type_report_prints_only_that_type(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = errors_log(self.path, type="tool_result")
+        text = out.getvalue()
+        self.assertEqual(result,
+                         {"type": "tool_result", "errors": 3,
+                          "groups": [
+                              {"type": "tool_result", "tool": "fetch",
+                               "model": "", "count": 2,
+                               "seqs": [4, 3]},
+                              {"type": "tool_result", "tool": "search",
+                               "model": "", "count": 1, "seqs": [2]}],
+                          "error_seqs": [2, 3, 4]})
+        self.assertIn("error steps for type tool_result:", text)
+        self.assertIn("3 error steps in 2 groups:", text)
+        self.assertIn("  tool_result fetch: 2 errors (seqs 4, 3)",
+                      text)
+        self.assertNotIn("model_call", text)
+
+    def test_errors_type_json_round_trips(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            errors_log(self.path, type="model_call", as_json=True)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data, {"type": "model_call", "errors": 1,
+                                "groups": [
+                                    {"type": "model_call",
+                                     "tool": "",
+                                     "model": "other-model",
+                                     "count": 1, "seqs": [5]}],
+                                "error_seqs": [5]})
+
+    def test_errors_type_unknown_or_empty_is_an_error(self):
+        for bad in ("nope", "", "summary"):
+            with self.assertRaises(ValueError):
+                errors_log(self.path, type=bad)
+
+    def test_errors_type_with_no_errors_prints_empty_groups(self):
+        # tool_call ran but never errored: the empty groups, not
+        # an error — the same rule as the errors/type template.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = errors_log(self.path, type="tool_call")
+        self.assertEqual(result, {"type": "tool_call", "errors": 0,
+                                  "groups": [], "error_seqs": []})
+        self.assertIn("error steps for type tool_call:",
+                      out.getvalue())
+        self.assertIn("No error steps recorded yet.",
+                      out.getvalue())
+
+    def test_errors_type_window_that_drops_the_errors(self):
+        # A window after the run drops every error, so the type
+        # has no errors in the window — the empty groups, not an
+        # error, the same rule as the errors/type template.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = errors_log(self.path, type="tool_result",
+                                since="2027-01-01T00:00:00Z")
+        self.assertEqual(result, {"type": "tool_result",
+                                  "errors": 0, "groups": [],
+                                  "error_seqs": []})
+        with redirect_stdout(io.StringIO()):
+            result = errors_log(self.path, type="tool_result",
+                                last="2m", now=NOW)
+        # From 10:04 on: the two fetch errors only.
+        self.assertEqual(result["errors"], 2)
+        self.assertEqual(result["error_seqs"], [3, 4])
+
+    def test_cli_errors_type(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["errors", self.path, "--type", "tool_result"]),
+                0)
+        self.assertIn("error steps for type tool_result:",
+                      out.getvalue())
+        self.assertIn("tool_result fetch: 2 errors (seqs 4, 3)",
+                      out.getvalue())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["errors", self.path, "--type", "tool_result",
+                      "--json"]), 0)
+            self.assertEqual(
+                main(["errors", self.path, "--type", "nope"]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--type", ""]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--type", "tool_call"]),
+                0)
 
     def test_works_on_sqlite_store(self):
         db_path = os.path.join(self.tmp.name, "run.db")

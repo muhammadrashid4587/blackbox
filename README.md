@@ -819,6 +819,13 @@ command, the `blackbox://session/errors` resource, the
 grouping as JSON, and `--since` / `--until` / `--last` narrow the
 groups to one window, the same window as `blackbox query`. A
 session with no errors says so instead of printing an empty list.
+`blackbox errors --type tool_result` prints only that step type's
+error steps the same way — the same groups the
+`blackbox://session/errors/type/{type}` template serves, through
+the shared `errors_slice` over `session_errors` — so the command,
+the template, the resource and the `blackbox_errors` tool always
+agree; a type the session does not have is an error, exit code 2,
+and a type with no errors prints the empty groups.
 `session_errors` is the same computation as a pure function over a
 list of records, read-only.
 
@@ -889,7 +896,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 800 tests, all passing (`make test`).
+- 807 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2305,6 +2312,24 @@ and `max_records` counts printed steps, not skipped ones.
   `--last` window as `blackbox query`, as query parameters,
   which narrows the session before the errors are grouped.
   Works on `.jsonl` logs and `.db` stores, done (v0.102.0).
+- Errors CLI filter: `blackbox errors --type TYPE` prints one step
+  type's error steps — the error count, the error steps grouped by
+  type, tool and model with counts and step numbers (groups newest
+  first, step numbers newest first), and the error step numbers in
+  log order, for that type only — the way
+  `blackbox://session/errors/type/{type}` serves one type's error
+  steps, so a client can read one type's failures from the shell
+  without the whole error report. It reuses the shared
+  `errors_slice` over `session_errors` from `aggregates.py` — the
+  same slice the template serves, through the same `format_errors`
+  report the full command prints — so the command, the template,
+  the resource and the `blackbox_errors` tool always agree; a type
+  the session does not have, or an empty name, is a usage error,
+  exit code 2, and a type with no errors prints the empty groups.
+  It takes the same `--since` / `--until` / `--last` window as
+  `blackbox errors`, which narrows the session before the errors
+  are grouped. Works on `.jsonl` logs and `.db` stores, done
+  (v0.103.0).
 
 ## Layout
 

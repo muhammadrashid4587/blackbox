@@ -613,6 +613,12 @@ def main(argv=None):
     p_errors.add_argument("--json", action="store_true", dest="as_json",
                           help="print the grouped errors as JSON "
                           "instead of a report")
+    p_errors.add_argument("--type", help="print only one step type's "
+                         "error steps — the same groups the "
+                         "blackbox://session/errors/type/{type} "
+                         "template serves, so the command and the "
+                         "template always agree; a type the session "
+                         "does not have is an error")
     p_errors.add_argument("--last", help="keep steps from the last "
                           "this long, e.g. 10m, 2h, 1d, 1h30m "
                           "(the same relative window as query --last)")
@@ -1092,11 +1098,11 @@ def main(argv=None):
         try:
             errors_log(args.logfile, as_json=args.as_json,
                        last=args.last, since=args.since,
-                       until=args.until)
+                       until=args.until, type=args.type)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
-            # --since after --until, or --last combined with --since /
-            # --until.
+            # --since after --until, --last combined with --since /
+            # --until, or a type the session does not have.
             print("errors: %s" % exc, file=sys.stderr)
             return 2
         return 0

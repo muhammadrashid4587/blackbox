@@ -5330,6 +5330,41 @@ class MCPServerTest(unittest.TestCase):
         self.assertEqual(data["projections"][1]["kept"], 2)
         self.assertIsNotNone(data["projections"][1]["head_hash"])
 
+    def test_retention_tool_projection_argument(self):
+        self._init()
+        self._record_session()
+        # Only that rule's slice, agreeing with the full state.
+        full = self._retention(6, {"keepN": 2})
+        data = self._retention(7, {"projection": "keep-n", "keepN": 2})
+        self.assertEqual(data, full["projections"][1])
+        self.assertEqual(data["rule"], "--keep-n 2")
+        self.assertEqual(data["would_remove"], 2)
+        self.assertEqual(data["kept"], 2)
+        self.assertIsNotNone(data["head_hash"])
+        # keep-days uses keepDays / its default, removes nothing here.
+        data = self._retention(8, {"projection": "keep-days"})
+        self.assertEqual(data, {"rule": "--keep-days 30",
+                                "would_remove": 0, "kept": 4,
+                                "head_hash": None})
+        # Window is still validated even though the projection
+        # describes the whole log.
+        response = _call(self.server, 9, "blackbox_retention",
+                         {"projection": "keep-n",
+                          "since": "2026-11-24T02:00:00Z",
+                          "until": "2026-11-24T01:00:00Z"})
+        self.assertEqual(response["error"]["code"], -32602)
+        for arguments in ({"projection": "keep"},
+                          {"projection": ""},
+                          {"projection": 5},
+                          {"projection": True},
+                          {"projection": None, "keepN": -1}):
+            # None alone means absent; pair it with a bad limit so
+            # every case here must be rejected.
+            response = _call(self.server, 10, "blackbox_retention",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
     def test_retention_tool_compacted(self):
         self._init()
         self._record_session()

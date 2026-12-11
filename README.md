@@ -328,9 +328,17 @@ prints, so the tool, the prompt and the CLI always agree; with optional `keepDay
 projections use those limits, and with `since` / `until` /
 `last` only the steps in that window are counted, the same
 window as `blackbox replay`, while the checkpoint line and the
-projections still describe the whole log; a bad bound, a
+projections still describe the whole log; with optional
+`projection` (`keep-days` or `keep-n`) only that rule's dry-run
+projection is returned — the same slice dict `blackbox
+retention --projection --json` prints and the
+`blackbox://session/retention/keep-days/{days}` /
+`.../keep-n/{n}` templates serve, through the shared
+`retention_slice`, with `keepDays` / `keepN` still setting the
+limit it dry-runs against; a bad bound, a
 reversed window, `--last` combined with `--since` / `--until`,
-or a wrongly typed argument is an INVALID_PARAMS error, the
+an unknown `projection`, or a wrongly typed argument is an
+INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
 removes or changes nothing).
 The session is also readable as eight resources:
@@ -906,7 +914,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 822 tests, all passing (`make test`).
+- 823 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2400,6 +2408,28 @@ and `max_records` counts printed steps, not skipped ones.
   templates. Works on `.jsonl` logs and `.db` stores, done
   (v0.106.0).
 
+- Retention tool filter: the `blackbox_retention` MCP tool
+  takes an optional `projection` argument (`keep-days` or
+  `keep-n`) returning only that rule's dry-run projection —
+  the rule, how many records it would remove, how many it
+  would keep, and the head hash the new checkpoint would
+  certify, for that limit only — the way `blackbox retention
+  --projection` prints one projection and
+  `blackbox://session/retention/keep-days/{days}` /
+  `.../keep-n/{n}` serve one, so a client can read one rule's
+  projection without the whole retention state. It reuses the
+  shared `retention_slice` over `session_retention` from
+  `compact.py` — the same slice dict the templates serve and
+  `--projection --json` prints — so the tool, the templates,
+  the resource and the command always agree; `keepDays` /
+  `keepN` still set the limit it dry-runs against (defaults
+  30 / 1000), and any other `projection` value is an
+  INVALID_PARAMS error. It takes the same `since` / `until` /
+  `last` window as the full tool, which is validated the same
+  way, while the projection still describes the whole log,
+  like the templates. Works on `.jsonl` logs and `.db`
+  stores, done (v0.107.0).
+
 ## Layout
 
 ```
@@ -2510,5 +2540,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            822 tests, all passing
+tests/            823 tests, all passing
 ```

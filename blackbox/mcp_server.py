@@ -715,7 +715,11 @@ TOOLS = [
                         "'until' / 'last' only the steps in that "
                         "window are counted, while the checkpoint "
                         "line and the projections still describe the "
-                        "whole log."),
+                        "whole log. With 'projection' "
+                        "('keep-days' or 'keep-n') only that rule's "
+                        "dry-run projection is returned — the same "
+                        "slice `blackbox retention --projection` "
+                        "prints and the retention templates serve."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -726,6 +730,13 @@ TOOLS = [
                 "keepN": {"type": "integer",
                           "description": "Project --keep-n with this "
                                          "many records (default 1000)"},
+                "projection": {"type": "string",
+                               "enum": ["keep-days", "keep-n"],
+                               "description": "Return only this "
+                                              "rule's dry-run "
+                                              "projection, like "
+                                              "`blackbox retention "
+                                              "--projection`"},
                 "since": {"type": "string",
                           "description": "Keep steps at or after this "
                                          "ISO 8601 timestamp with a "
@@ -2265,11 +2276,26 @@ class MCPServer:
         'last' only the steps in that window are counted, the same
         window as `blackbox replay`; the checkpoint line and the
         projections still describe the whole log, not just the
-        window. A bad bound, a reversed window, --last combined
+        window. With 'projection' ('keep-days' or 'keep-n') only
+        that rule's projection is returned, through the shared
+        `retention_slice` — the same slice dict `blackbox
+        retention --projection --json` prints and the
+        `blackbox://session/retention/keep-days/{days}` /
+        `.../keep-n/{n}` templates serve, with 'keepDays' /
+        'keepN' still setting the limit it dry-runs against; any
+        other value is an INVALID_PARAMS error. A bad bound, a
+        reversed window, --last combined
         with --since / --until, or a wrongly typed argument is an
         INVALID_PARAMS error, the tool-call analogue of the CLI's
         exit code 2. Read-only: it removes or changes nothing.
         """
+        projection = arguments.get("projection")
+        if projection is not None and projection not in (
+                "keep-days", "keep-n"):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_retention 'projection' must be "
+                          "'keep-days' or 'keep-n', got %r"
+                          % (projection,))
         keep_days = arguments.get("keepDays", 30)
         keep_n = arguments.get("keepN", 1000)
         for label, value in (("keepDays", keep_days),
@@ -2294,6 +2320,9 @@ class MCPServer:
                 last=last, since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
+        if projection is not None:
+            value = keep_days if projection == "keep-days" else keep_n
+            data = retention_slice(data, projection, value)
         return self._tool_result(msg_id, json.dumps(
             data, indent=2, sort_keys=True))
 

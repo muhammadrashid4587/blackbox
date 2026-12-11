@@ -143,8 +143,10 @@ def retention_slice(data, kind, value):
     {value}` — the slice the
     `blackbox://session/retention/keep-days/{days}` and
     `blackbox://session/retention/keep-n/{n}` templates
-    serve and `blackbox retention --projection` prints, so the
-    templates, the resource and the command always agree. kind is "keep-days"
+    serve, `blackbox retention --projection` prints and the
+    `blackbox_retention` tool's 'projection' argument returns,
+    so the templates, the resource, the command and the tool
+    always agree. kind is "keep-days"
     or "keep-n". Returns {"rule", "would_remove", "kept",
     "head_hash"} for that rule, or None when the dict carries no
     projection for it (which happens only when the dict was

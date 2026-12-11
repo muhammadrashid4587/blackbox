@@ -1705,6 +1705,13 @@ PROMPTS = [
                 "required": False,
             },
             {
+                "name": "type",
+                "description": ("Only this step type's error steps "
+                                "are summarised, e.g. tool_result. "
+                                "Optional; defaults to all types."),
+                "required": False,
+            },
+            {
                 "name": "since",
                 "description": ("Only steps at or after this ISO 8601 "
                                 "timestamp (with a timezone) are "
@@ -2703,7 +2710,7 @@ class MCPServer:
         return self._tool_result(msg_id, result.text)
 
     def _transcript(self, last=None, since=None, until=None, model=None,
-                    tool=None):
+                    tool=None, step_type=None):
         """The session as a readable transcript, one step per line.
 
         last / since / until are the same --last / --since /
@@ -2722,14 +2729,20 @@ class MCPServer:
         so a per-model prompt shows the model in context; with
         tool only that tool's tool_call / tool_result steps are
         kept — the same match as `blackbox query --tool` — so a
-        per-tool prompt shows the tool in context; the
+        per-tool prompt shows the tool in context; with
+        step_type only that type's steps are kept — the same
+        match as `blackbox query --type` — so a per-type prompt
+        shows the type in context; the
         summary and checkpoint records are still kept untouched,
         so the transcript still ends with the whole log's totals.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
-        if model is not None or tool is not None:
-            matched = query_records(records, model=model, tool=tool)
+        if (model is not None or tool is not None
+                or step_type is not None):
+            matched = query_records(
+                records, model=model, tool=tool,
+                types=[step_type] if step_type is not None else None)
             kept = set(map(id, matched))
             records = [r for r in records
                        if r["type"] in ("summary", "checkpoint")
@@ -3312,7 +3325,8 @@ class MCPServer:
             return "No steps recorded yet."
         return format_aggregates(agg)
 
-    def _error_lines(self, limit=10, last=None, since=None, until=None):
+    def _error_lines(self, limit=10, last=None, since=None, until=None,
+                     step_type=None):
         """The session's recent error steps, as readable lines.
 
         The same error rule as `blackbox query --errors-only`,
@@ -3328,7 +3342,15 @@ class MCPServer:
         are grouped, through the shared `_window_records` — the
         same window as `blackbox query` — so a failure outside
         the window is not in these groups, and the transcript
-        the prompt prints is the window's steps too. Read-only —
+        the prompt prints is the window's steps too. With
+        step_type only that step type's error steps are grouped
+        — the same slice `blackbox errors --type` prints, the
+        `blackbox_errors` tool's `type` argument returns and the
+        `blackbox://session/errors/type/{type}` template serves,
+        through the shared `errors_slice` over `session_errors`
+        — so the prompt, the command, the tool and the template
+        always agree, and a type with no error steps returns the
+        empty groups. Read-only —
         asking for the summary removes nothing. A bad bound, a
         reversed window, or --last combined with --since / --until
         raises ValueError.
@@ -3336,6 +3358,8 @@ class MCPServer:
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
         data = session_errors(records)
+        if step_type is not None:
+            data = errors_slice(data, "type", step_type)
         if not data["errors"]:
             return "No error steps recorded yet."
         lines = ["%d error steps in %d groups:"
@@ -4919,6 +4943,7 @@ class MCPServer:
                 return _error(
                     msg_id, INVALID_PARAMS,
                     "limit must be a positive integer")
+            step_type = arguments.get("type")
             since = arguments.get("since")
             until = arguments.get("until")
             last = arguments.get("last")
@@ -4928,7 +4953,21 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "summarize_errors %r must be a string" % flag)
+            if step_type is not None and (
+                    not isinstance(step_type, str) or not step_type):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_errors 'type' must be a non-empty "
+                    "string")
             window = ""
+            if step_type is not None:
+                window += ("\n\nThis summary covers only %s steps "
+                           "— the same type slice `blackbox errors "
+                           "--type` prints — so error steps of "
+                           "other types are not in these groups. "
+                           "The transcript below is that type's "
+                           "steps; the summary line at its end "
+                           "still totals the whole log." % step_type)
             if (since is not None or until is not None
                     or last is not None):
                 parts = []
@@ -4938,19 +4977,27 @@ class MCPServer:
                     parts.append("until %s" % until)
                 if last is not None:
                     parts.append("last %s" % last)
-                window = ("\n\nThis summary covers only the steps in "
-                          "the window (%s) — the same window "
-                          "`blackbox query --errors-only` takes — so "
-                          "steps outside the window are not in these "
-                          "groups. The transcript below is the "
-                          "window's steps; the summary line at its "
-                          "end still totals the whole log."
-                          % ", ".join(parts))
+                window += ("\n\nThis summary covers only the steps in "
+                           "the window (%s) — the same window "
+                           "`blackbox query --errors-only` takes — so "
+                           "steps outside the window are not in these "
+                           "groups. The transcript below is the "
+                           "window's steps; the summary line at its "
+                           "end still totals the whole log."
+                           % ", ".join(parts))
             try:
+                if step_type is not None and not any(
+                        record.get("type") != "summary"
+                        and record.get("type") == step_type
+                        for record in load_records(self.log_path)):
+                    raise ValueError(
+                        "no type %r in this session" % step_type)
                 errors = self._error_lines(limit=limit, last=last,
-                                           since=since, until=until)
+                                           since=since, until=until,
+                                           step_type=step_type)
                 transcript = self._transcript(last=last, since=since,
-                                              until=until)
+                                              until=until,
+                                              step_type=step_type)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:

@@ -4331,7 +4331,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[7]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[8]["arguments"]],
-            ["limit", "since", "until", "last"])
+            ["limit", "type", "since", "until", "last"])
         self.assertFalse(prompts[8]["arguments"][0]["required"])
         self.assertFalse(prompts[6]["arguments"][1]["required"])
 
@@ -5962,6 +5962,66 @@ class MCPServerTest(unittest.TestCase):
                      {"name": "summarize_errors"}))
         text = response["result"]["messages"][0]["content"]["text"]
         self.assertIn("No error steps recorded yet.", text)
+
+    def test_prompts_get_summarize_errors_type_filter(self):
+        # 'type' narrows to one step type's error steps — the
+        # same slice `blackbox errors --type` prints, the
+        # blackbox_errors tool's 'type' argument returns and
+        # the errors/type/{type} template serves.
+        self._init()
+        self._seed_error_log()
+        text = self._prompt_errors(2, {"type": "tool_result"})
+        self.assertIn("3 error steps in 2 groups:", text)
+        self.assertIn("  tool_result fetch: 2 errors (seqs 5, 4)",
+                      text)
+        self.assertIn("  tool_result search: 1 error (seqs 2)", text)
+        self.assertNotIn("model_call other-model", text)
+        self.assertIn("covers only tool_result steps", text)
+        # The transcript is that type's steps too.
+        self.assertNotIn("gpt-5", text)
+        self.assertNotIn("other-model", text)
+        # Agrees with the tool's slice for the same type.
+        result = self._errors(3, {"type": "tool_result"})
+        self.assertEqual(result["errors"], 3)
+        self.assertEqual(result["error_seqs"], [2, 4, 5])
+        text = self._prompt_errors(4, {"type": "model_call"})
+        self.assertIn("1 error steps in 1 groups:", text)
+        self.assertIn("  model_call other-model: 1 error (seqs 6)",
+                      text)
+        self.assertNotIn("tool_result fetch", text)
+
+    def test_prompts_get_summarize_errors_type_no_errors_and_window(self):
+        # A known type with no error steps returns the empty
+        # groups, and a window dropping every error does too —
+        # the type is checked against the whole session first,
+        # like the CLI, the template and the tool.
+        self._init()
+        self._seed_error_log()
+        text = self._prompt_errors(2, {"type": "tool_call"})
+        self.assertIn("No error steps recorded yet.", text)
+        self.assertIn("covers only tool_call steps", text)
+        text = self._prompt_errors(
+            3, {"type": "tool_result",
+                "until": "2020-01-01T00:00:00Z"})
+        self.assertIn("No error steps recorded yet.", text)
+        self.assertIn("covers only tool_result steps", text)
+        self.assertIn("covers only the steps in the window", text)
+        text = self._prompt_errors(
+            4, {"type": "model_call", "last": "1h"})
+        self.assertIn("1 error steps in 1 groups:", text)
+
+    def test_prompts_get_summarize_errors_type_rejects_bad_arguments(self):
+        self._init()
+        self._seed_error_log()
+        for arguments in ({"type": "bogus"}, {"type": ""},
+                          {"type": "summary"}, {"type": 5},
+                          {"type": ["tool_result"]}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_errors",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_prompts_get_summarize_errors_bad_limit(self):
         self._init()

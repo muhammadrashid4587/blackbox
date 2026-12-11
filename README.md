@@ -624,11 +624,24 @@ steps from `blackbox query --errors-only`, grouped by type,
 tool and model with counts, newest first, bounded to a
 `limit` argument (default 10 groups), with the transcript
 included so the client can see the failures in context. It takes
+an optional `type` argument summarising only that step type's
+error steps — the same slice `blackbox errors --type` prints,
+the `blackbox_errors` tool's `type` argument returns and the
+`blackbox://session/errors/type/{type}` template serves, through
+the shared `errors_slice` over `session_errors`, so the prompt,
+the command, the tool and the template always agree; the
+transcript is that type's steps, a type the session does not
+have (the summary record is not a step type), an empty name, or
+a wrongly typed argument is an INVALID_PARAMS error, and a type
+with no error steps returns the empty groups. It also takes
 optional `since` / `until` / `last` arguments that narrow the
 summary to one window — the same window as `blackbox query
 --errors-only` — so a client can summarise one window's recent
 errors; the prompt says it covers only the window, and the
-transcript in it is the window's steps. The
+transcript in it is the window's steps. The `type` is checked
+against the whole session before the window, so a window that
+drops every error still leaves a known type with the empty
+groups, like the CLI, the template and the tool. The
 prompt says the groups are leads, not verdicts — a repeated
 failure may be a legitimate retry — and that a bounded summary
 only covers the newest groups, so it never claims a session
@@ -2554,9 +2567,27 @@ and `max_records` counts printed steps, not skipped ones.
   the whole session, so a window that drops every error still
   leaves the type with the empty groups, like the CLI and the
   template. Works on `.jsonl` logs and `.db` stores, done
-  (v0.111.0). Next: the same `type` filter on the
-  `summarize_errors` prompt, then `?type=` on the
-  `blackbox://session/errors` resource.
+  (v0.111.0).
+
+- Errors prompt type filter: `summarize_errors` takes an
+  optional `type` argument summarising only that step type's
+  grouped error steps — the same slice `blackbox errors
+  --type` prints, the `blackbox_errors` tool's `type` argument
+  returns and the `blackbox://session/errors/type/{type}`
+  template serves, through the shared `errors_slice` over
+  `session_errors` from `aggregates.py`, so the prompt, the
+  command, the tool and the template always agree; the
+  transcript is that type's steps (the `blackbox query --type`
+  match), a type the session does not have (the summary record
+  is not a step type), an empty name, or a wrongly typed
+  argument is an INVALID_PARAMS error, and a type with no
+  error steps returns the empty groups. It takes the same
+  `since` / `until` / `last` window as the full prompt, checked
+  after the type is validated against the whole session, so a
+  window that drops every error still leaves the type with the
+  empty groups, like the CLI, the template and the tool.
+  Works on `.jsonl` logs and `.db` stores, done (v0.112.0).
+  Next: `?type=` on the `blackbox://session/errors` resource.
 
 ## Layout
 

@@ -4466,6 +4466,60 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
 
+    def test_prompts_get_summarize_costs_tool_narrows_to_one_tool(self):
+        self._init()
+        rec = self.server.recorder
+        # A priced gpt-5 call invoking search, then an unpriced
+        # other-model call invoking fetch: the tool slice charges
+        # search's invoking call in full, like `blackbox costs
+        # --tool search`, and the transcript is search's steps.
+        rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                   tokens={"input": 1200, "output": 340})
+        rec.record("tool_call", {"tool": "search", "args": {}})
+        rec.record("tool_result", {"tool": "search", "result": "ok"})
+        rec.record("model_call", {"model": "other-model"},
+                   tokens=50)
+        rec.record("tool_call", {"tool": "fetch", "args": {}})
+        text = self._prompt_costs(2, {"tool": "search"})
+        self.assertIn("covers only tool search", text)
+        self.assertIn("search: 1 calls, 1200 in / 340 out", text)
+        self.assertIn("$0.004900", text)
+        self.assertNotIn("fetch", text)
+        self.assertNotIn("other-model", text)
+        # A tool whose attributed call is unpriced prints
+        # unpriced, never a guessed number.
+        text = self._prompt_costs(3, {"tool": "fetch"})
+        self.assertIn("covers only tool fetch", text)
+        self.assertIn("fetch: 1 calls", text)
+        self.assertIn("50 tokens", text)
+        self.assertIn("unpriced", text)
+        self.assertNotIn("search", text)
+        # A window that drops the tool's steps drops the tool:
+        # it is not in the session, like the CLI.
+        response = self.server.handle_message(
+            _request(4, "prompts/get",
+                     {"name": "summarize_costs",
+                      "arguments": {"tool": "search",
+                                    "since": "2999-01-01T00:00:00Z"}}))
+        self.assertEqual(response["error"]["code"], -32602)
+
+    def test_prompts_get_summarize_costs_rejects_bad_tool(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"tool": 5},  # must be a string
+                {"tool": ""},  # empty is not a tool
+                {"tool": "no-such-tool"},
+                # model and tool cannot be combined, like the CLI
+                {"model": "gpt-5", "tool": "search"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_costs",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
     def _prompt_anomalies(self, msg_id, arguments):
         response = self.server.handle_message(
             _request(msg_id, "prompts/get",

@@ -1436,7 +1436,16 @@ PROMPTS = [
                 "name": "model",
                 "description": ("Only this model's calls are "
                                 "summarised, e.g. gpt-5. Optional; "
-                                "defaults to all models."),
+                                "defaults to all models. Cannot be "
+                                "combined with tool."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's attributed cost is "
+                                "summarised, e.g. search. Optional; "
+                                "defaults to all tools. Cannot be "
+                                "combined with model."),
                 "required": False,
             },
             {
@@ -2664,7 +2673,8 @@ class MCPServer:
         })
         return self._tool_result(msg_id, result.text)
 
-    def _transcript(self, last=None, since=None, until=None, model=None):
+    def _transcript(self, last=None, since=None, until=None, model=None,
+                    tool=None):
         """The session as a readable transcript, one step per line.
 
         last / since / until are the same --last / --since /
@@ -2680,14 +2690,17 @@ class MCPServer:
         arguments this is the unwindowed transcript the tools and
         prompts use. With model only that model's model_call steps
         are kept — the same match as `blackbox query --model` —
-        so a per-model prompt shows the model in context; the
+        so a per-model prompt shows the model in context; with
+        tool only that tool's tool_call / tool_result steps are
+        kept — the same match as `blackbox query --tool` — so a
+        per-tool prompt shows the tool in context; the
         summary and checkpoint records are still kept untouched,
         so the transcript still ends with the whole log's totals.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
-        if model is not None:
-            matched = query_records(records, model=model)
+        if model is not None or tool is not None:
+            matched = query_records(records, model=model, tool=tool)
             kept = set(map(id, matched))
             records = [r for r in records
                        if r["type"] in ("summary", "checkpoint")
@@ -2704,7 +2717,8 @@ class MCPServer:
         """
         return model_usage(records, default_model)
 
-    def _cost_lines(self, last=None, since=None, until=None, model=None):
+    def _cost_lines(self, last=None, since=None, until=None, model=None,
+                    tool=None):
         """Per-model token usage and USD cost, as readable lines.
 
         Computed from the recorded model_call records, with the same
@@ -2726,16 +2740,26 @@ class MCPServer:
         model — so the prompt, the template and the command always
         agree; a model the session does not have raises ValueError,
         and an unpriced model prints `unpriced`, never a guessed
-        number.
+        number. With tool only that tool's slice is returned the
+        same way — the same entry the
+        `blackbox://session/costs/tool/{tool}` template serves
+        and `blackbox costs --tool` prints, through the shared
+        `cost_slice` and `format_cost_slice`, so the prompt, the
+        template and the command always agree; a tool the session
+        does not have raises ValueError, and a tool whose
+        attributed calls are all unpriced prints `unpriced`.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
-        if model is not None:
+        if model is not None or tool is not None:
+            kind, name = ("model", model) if model is not None \
+                else ("tool", tool)
             totals = cost_totals(records)
-            entry = cost_slice(totals, "model", model)
+            entry = cost_slice(totals, kind, name)
             if entry is None:
-                raise ValueError("no model %r in this session" % model)
-            return format_cost_slice("model", model, entry)
+                raise ValueError("no %s %r in this session"
+                                 % (kind, name))
+            return format_cost_slice(kind, name, entry)
         usage = self._model_usage(records,
                                   default_model=self.recorder.model)
         if not usage:
@@ -4415,6 +4439,7 @@ class MCPServer:
                           "unknown prompt: %r" % (name,))
         if name == "summarize_costs":
             model = arguments.get("model")
+            tool = arguments.get("tool")
             since = arguments.get("since")
             until = arguments.get("until")
             last = arguments.get("last")
@@ -4430,6 +4455,18 @@ class MCPServer:
                     msg_id, INVALID_PARAMS,
                     "summarize_costs 'model' must be a non-empty "
                     "string")
+            if tool is not None and (not isinstance(tool, str)
+                                     or not tool):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_costs 'tool' must be a non-empty "
+                    "string")
+            if model is not None and tool is not None:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_costs 'model' and 'tool' cannot be "
+                    "combined, like `blackbox costs --model` and "
+                    "`--tool`")
             window = ""
             if model is not None:
                 window += ("\n\nThis summary covers only model %s — "
@@ -4439,6 +4476,16 @@ class MCPServer:
                            "below is that model's steps; the summary "
                            "line at its end still totals the whole "
                            "log." % model)
+            if tool is not None:
+                window += ("\n\nThis summary covers only tool %s — "
+                           "the same tool slice `blackbox costs "
+                           "--tool` prints, charging the model "
+                           "call that invoked it in full — so "
+                           "spend attributed to other tools is "
+                           "not counted. The transcript below is "
+                           "that tool's steps; the summary line "
+                           "at its end still totals the whole "
+                           "log." % tool)
             if (since is not None or until is not None
                     or last is not None):
                 parts = []
@@ -4457,9 +4504,11 @@ class MCPServer:
                            "log." % ", ".join(parts))
             try:
                 costs = self._cost_lines(last=last, since=since,
-                                         until=until, model=model)
+                                         until=until, model=model,
+                                         tool=tool)
                 transcript = self._transcript(last=last, since=since,
-                                              until=until, model=model)
+                                              until=until, model=model,
+                                              tool=tool)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             text = SUMMARIZE_COSTS_PROMPT.format(

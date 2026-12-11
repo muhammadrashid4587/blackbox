@@ -520,7 +520,16 @@ narrows the summary to one model's calls — the same slice
 the prompt says it covers only that model, the transcript in
 it is that model's steps, and a model the session does not
 have, an empty name, or a wrongly typed argument is an
-INVALID_PARAMS error. A third prompt,
+INVALID_PARAMS error. It also takes an optional `tool`
+argument that narrows the summary to one tool's attributed
+cost — the same slice `blackbox costs --tool` prints,
+through the shared `cost_slice`, charging the model call
+that invoked the tool in full — so a client can summarise
+one tool's spend; the prompt says it covers only that tool,
+the transcript in it is that tool's steps, and a tool the
+session does not have, an empty name, a wrongly typed
+argument, or `model` and `tool` combined (like the CLI) is
+an INVALID_PARAMS error. A third prompt,
 `summarize_anomalies`, hands the client a prompt for the session's
 suspicious steps: error results, repeated identical tool calls,
 tool calls with no result, and steps where a secret was redacted
@@ -929,7 +938,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 826 tests, all passing (`make test`).
+- 828 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2500,6 +2509,29 @@ and `max_records` counts printed steps, not skipped ones.
   templates. Works on `.jsonl` logs and `.db` stores, done
   (v0.109.0).
 
+- Per-tool summarize prompt: `summarize_costs` takes an
+  optional `tool` argument summarising only that tool's
+  attributed cost — the model call that invoked it charged
+  in full — the way its `model` argument summarises one
+  model's spend, so a client can summarise one tool's spend
+  without the whole breakdown. It reuses the shared
+  `cost_slice` over `cost_totals` from `aggregates.py` and
+  the same `format_cost_slice` line the full report prints
+  for that tool — the same slice `blackbox costs --tool`
+  prints, the `blackbox_cost` tool's `tool` argument returns
+  and the `blackbox://session/costs/tool/{tool}` template
+  serves — so the prompt, the command, the tool and the
+  template always agree; the transcript is that tool's
+  steps (the `blackbox query --tool` match), a tool whose
+  attributed calls are all unpriced prints `unpriced`, and
+  a tool the session does not have, an empty name, a
+  wrongly typed argument, or `model` and `tool` combined
+  (like the CLI) is an INVALID_PARAMS error. It takes the
+  same `since` / `until` / `last` window as the full prompt,
+  which narrows the session first, so a tool with no steps
+  in the window is not in the session. Works on `.jsonl`
+  logs and `.db` stores, done (v0.110.0).
+
 ## Layout
 
 ```
@@ -2612,5 +2644,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            826 tests, all passing
+tests/            828 tests, all passing
 ```

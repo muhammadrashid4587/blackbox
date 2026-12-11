@@ -979,12 +979,13 @@ RESOURCES = [
                         "same slice the matching "
                         "`blackbox://session/errors/type/{type}`, "
                         "`.../tool/{tool}` or `.../model/{model}` "
-                        "template serves (and, for `?type=`, "
-                        "`blackbox errors --type --json` prints, "
-                        "the blackbox_errors tool's `type` "
-                        "argument returns and the "
-                        "summarize_errors prompt's `type` "
-                        "argument summarises), through the "
+                        "template serves, `blackbox errors "
+                        "--type` / `--tool` / `--model --json` "
+                        "prints, the blackbox_errors tool's "
+                        "`type` / `tool` / `model` argument "
+                        "returns and the summarize_errors "
+                        "prompt's `type` / `tool` / `model` "
+                        "argument summarises, through the "
                         "shared `errors_slice`; the name is "
                         "checked against the whole session "
                         "before the window, so a window that "
@@ -1751,7 +1752,25 @@ PROMPTS = [
                 "name": "type",
                 "description": ("Only this step type's error steps "
                                 "are summarised, e.g. tool_result. "
-                                "Optional; defaults to all types."),
+                                "Optional; defaults to all types; "
+                                "cannot be combined with tool or "
+                                "model."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's error steps are "
+                                "summarised, e.g. fetch. Optional; "
+                                "defaults to all tools; cannot be "
+                                "combined with type or model."),
+                "required": False,
+            },
+            {
+                "name": "model",
+                "description": ("Only this model's error steps are "
+                                "summarised, e.g. gpt-5. Optional; "
+                                "defaults to all models; cannot be "
+                                "combined with type or tool."),
                 "required": False,
             },
             {
@@ -3396,7 +3415,7 @@ class MCPServer:
         return format_aggregates(agg)
 
     def _error_lines(self, limit=10, last=None, since=None, until=None,
-                     step_type=None):
+                     step_type=None, tool=None, model=None):
         """The session's recent error steps, as readable lines.
 
         The same error rule as `blackbox query --errors-only`,
@@ -3420,16 +3439,33 @@ class MCPServer:
         through the shared `errors_slice` over `session_errors`
         — so the prompt, the command, the tool and the template
         always agree, and a type with no error steps returns the
-        empty groups. Read-only —
+        empty groups. With tool or model only that tool's or
+        model's error steps are grouped the same way — the same
+        slice `blackbox errors --tool` / `--model` prints, the
+        `blackbox_errors` tool's `tool` / `model` argument
+        returns and the
+        `blackbox://session/errors/tool/{tool}` /
+        `.../model/{model}` template serves, through the same
+        `errors_slice`; at most one of step_type / tool / model
+        may be given, since each names one slice, and a known
+        tool or model with no error steps returns the empty
+        groups. Read-only —
         asking for the summary removes nothing. A bad bound, a
         reversed window, or --last combined with --since / --until
         raises ValueError.
         """
+        filters = [(kind, name) for kind, name in
+                   (("type", step_type), ("tool", tool),
+                    ("model", model)) if name is not None]
+        if len(filters) > 1:
+            raise ValueError(
+                "'type', 'tool' and 'model' cannot be combined")
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
         data = session_errors(records)
-        if step_type is not None:
-            data = errors_slice(data, "type", step_type)
+        if filters:
+            kind, name = filters[0]
+            data = errors_slice(data, kind, name)
         if not data["errors"]:
             return "No error steps recorded yet."
         lines = ["%d error steps in %d groups:"
@@ -4236,11 +4272,13 @@ class MCPServer:
             # ?model= only that step type's, tool's or model's
             # error steps are returned — the same slice the
             # matching errors/type/{type}, errors/tool/{tool} or
-            # errors/model/{model} template serves (and, for
-            # ?type=, `blackbox errors --type --json` prints, the
-            # blackbox_errors tool's 'type' argument returns and
-            # the summarize_errors prompt's 'type' argument
-            # summarises), through the shared errors_slice over
+            # errors/model/{model} template serves, `blackbox
+            # errors --type` / `--tool` / `--model --json`
+            # prints, the blackbox_errors tool's 'type' / 'tool'
+            # / 'model' argument returns and the
+            # summarize_errors prompt's 'type' / 'tool' /
+            # 'model' argument summarises, through the shared
+            # errors_slice over
             # session_errors, so every surface always agrees. At
             # most one of the three filters may be given, since
             # each names one slice. The name is validated against
@@ -5064,6 +5102,8 @@ class MCPServer:
                     msg_id, INVALID_PARAMS,
                     "limit must be a positive integer")
             step_type = arguments.get("type")
+            tool = arguments.get("tool")
+            model = arguments.get("model")
             since = arguments.get("since")
             until = arguments.get("until")
             last = arguments.get("last")
@@ -5073,12 +5113,20 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "summarize_errors %r must be a string" % flag)
-            if step_type is not None and (
-                    not isinstance(step_type, str) or not step_type):
+            filters = [(kind, name) for kind, name in
+                       (("type", step_type), ("tool", tool),
+                        ("model", model)) if name is not None]
+            for kind, name in filters:
+                if not isinstance(name, str) or not name:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_errors %r must be a non-empty "
+                        "string" % kind)
+            if len(filters) > 1:
                 return _error(
                     msg_id, INVALID_PARAMS,
-                    "summarize_errors 'type' must be a non-empty "
-                    "string")
+                    "summarize_errors 'type', 'tool' and 'model' "
+                    "cannot be combined")
             window = ""
             if step_type is not None:
                 window += ("\n\nThis summary covers only %s steps "
@@ -5088,6 +5136,23 @@ class MCPServer:
                            "The transcript below is that type's "
                            "steps; the summary line at its end "
                            "still totals the whole log." % step_type)
+            if tool is not None:
+                window += ("\n\nThis summary covers only tool %s "
+                           "— the same tool slice `blackbox errors "
+                           "--tool` prints — so error steps for "
+                           "other tools are not in these groups. "
+                           "The transcript below is that tool's "
+                           "steps; the summary line at its end "
+                           "still totals the whole log." % tool)
+            if model is not None:
+                window += ("\n\nThis summary covers only model %s "
+                           "— the same model slice `blackbox "
+                           "errors --model` prints — so error "
+                           "steps for other models are not in "
+                           "these groups. The transcript below is "
+                           "that model's steps; the summary line "
+                           "at its end still totals the whole log."
+                           % model)
             if (since is not None or until is not None
                     or last is not None):
                 parts = []
@@ -5106,18 +5171,31 @@ class MCPServer:
                            "end still totals the whole log."
                            % ", ".join(parts))
             try:
-                if step_type is not None and not any(
-                        record.get("type") != "summary"
-                        and record.get("type") == step_type
-                        for record in load_records(self.log_path)):
-                    raise ValueError(
-                        "no type %r in this session" % step_type)
+                if filters:
+                    kind, name = filters[0]
+                    records = load_records(self.log_path)
+                    if kind == "type":
+                        known = any(
+                            record.get("type") != "summary"
+                            and record.get("type") == name
+                            for record in records)
+                    else:
+                        known = any(
+                            record.get("type") != "summary"
+                            and str((record.get("payload") or {})
+                                    .get(kind, "") or "") == name
+                            for record in records)
+                    if not known:
+                        raise ValueError(
+                            "no %s %r in this session" % (kind, name))
                 errors = self._error_lines(limit=limit, last=last,
                                            since=since, until=until,
-                                           step_type=step_type)
+                                           step_type=step_type,
+                                           tool=tool, model=model)
                 transcript = self._transcript(last=last, since=since,
                                               until=until,
-                                              step_type=step_type)
+                                              step_type=step_type,
+                                              tool=tool, model=model)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:

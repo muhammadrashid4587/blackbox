@@ -439,10 +439,10 @@ the errors are grouped. With `?type=tool_result`,
 model's error steps are returned — the same slice the matching
 `blackbox://session/errors/type/{type}`, `.../tool/{tool}` or
 `.../model/{model}` template serves and
-`blackbox errors --type` / `--tool` / `--model --json` prints
-(and, for `?type=`, the `blackbox_errors` tool's `type`
-argument returns and the `summarize_errors` prompt's `type`
-argument summarises), through the shared
+`blackbox errors --type` / `--tool` / `--model --json` prints,
+the `blackbox_errors` tool's `type` / `tool` / `model`
+argument returns and the `summarize_errors` prompt's `type` /
+`tool` / `model` argument summarises, through the shared
 `errors_slice`; the name is checked against the whole session
 before the window, so a window that drops every error still
 leaves a known type, tool or model with the empty groups, and a
@@ -657,15 +657,30 @@ the command, the tool and the template always agree; the
 transcript is that type's steps, a type the session does not
 have (the summary record is not a step type), an empty name, or
 a wrongly typed argument is an INVALID_PARAMS error, and a type
-with no error steps returns the empty groups. It also takes
+with no error steps returns the empty groups. It takes an
+optional `tool` or `model` argument summarising only that
+tool's or model's error steps the same way — the same slice
+`blackbox errors --tool` / `--model` prints, the
+`blackbox_errors` tool's `tool` / `model` argument returns and
+the `blackbox://session/errors/tool/{tool}` /
+`.../model/{model}` template serves, through the same
+`errors_slice`; the transcript is that tool's or model's steps,
+at most one of `type` / `tool` / `model` may be given, since
+each names one slice, a tool or model the session does not
+have (the summary record is not a step, so its session model
+does not count), an empty name, more than one filter, or a
+wrongly typed argument is an INVALID_PARAMS error, and a known
+tool or model with no error steps returns the empty groups. It
+also takes
 optional `since` / `until` / `last` arguments that narrow the
 summary to one window — the same window as `blackbox query
 --errors-only` — so a client can summarise one window's recent
 errors; the prompt says it covers only the window, and the
-transcript in it is the window's steps. The `type` is checked
-against the whole session before the window, so a window that
-drops every error still leaves a known type with the empty
-groups, like the CLI, the template and the tool. The
+transcript in it is the window's steps. The `type` / `tool` /
+`model` name is checked against the whole session before the
+window, so a window that drops every error still leaves a
+known name with the empty groups, like the CLI, the templates
+and the tool. The
 prompt says the groups are leads, not verdicts — a repeated
 failure may be a legitimate retry — and that a bounded summary
 only covers the newest groups, so it never claims a session
@@ -919,8 +934,10 @@ model's error steps the same way — the same groups the
 `blackbox://session/errors/tool/{tool}` /
 `.../model/{model}` template serves,
 `blackbox://session/errors?tool=fetch` / `?model=gpt-5`
-returns and the `blackbox_errors` tool's `tool` / `model`
-argument returns, through the shared `errors_slice`. At most one of
+returns, the `blackbox_errors` tool's `tool` / `model`
+argument returns and the `summarize_errors` prompt's `tool` /
+`model` argument summarises, through the shared
+`errors_slice`. At most one of
 `--type` / `--tool` / `--model` may be given, since each names
 one slice; the name is checked against the whole session
 before the window (the summary record is not a step, so its
@@ -2711,8 +2728,34 @@ and `max_records` counts printed steps, not skipped ones.
   drops every error still leaves the tool or model with the
   empty groups, like the CLI, the templates and the
   resource. Works on `.jsonl` logs and `.db` stores, done
-  (v0.116.0). Next: `tool` / `model` arguments on the
-  `summarize_errors` prompt.
+  (v0.116.0).
+
+- Errors prompt tool/model arguments: `tool` / `model` on the
+  `summarize_errors` prompt summarise only that tool's or
+  model's grouped error steps — the same slice
+  `blackbox errors --tool` / `--model` prints, the
+  `blackbox_errors` tool's `tool` / `model` argument returns,
+  the `blackbox://session/errors/tool/{tool}` /
+  `.../model/{model}` template serves and
+  `blackbox://session/errors?tool=` / `?model=` returns,
+  through the shared `errors_slice` over `session_errors`
+  from `aggregates.py`, so the prompt, the command, the tool,
+  the templates and the resource always agree; the transcript
+  is that tool's or model's steps, and at most one of
+  `type` / `tool` / `model` may be given, since each names
+  one slice. A tool or model the session does not have (the
+  summary record is not a step, so its session model does
+  not count), an empty name, more than one filter, or a
+  wrongly typed argument is an INVALID_PARAMS error, and a
+  known tool or model with no error steps returns the empty
+  groups. It takes the same `since` / `until` / `last`
+  window as the full prompt, checked after the name is
+  validated against the whole session, so a window that
+  drops every error still leaves the tool or model with the
+  empty groups, like the CLI, the templates, the resource
+  and the tool. Works on `.jsonl` logs and `.db` stores,
+  done (v0.117.0). Next: `model` / `tool` slice arguments
+  on the `blackbox_aggregates` tool.
 
 ## Layout
 

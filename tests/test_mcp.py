@@ -4597,7 +4597,8 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[7]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[8]["arguments"]],
-            ["limit", "type", "since", "until", "last"])
+            ["limit", "type", "tool", "model", "since", "until",
+             "last"])
         self.assertFalse(prompts[8]["arguments"][0]["required"])
         self.assertFalse(prompts[6]["arguments"][1]["required"])
 
@@ -6282,6 +6283,81 @@ class MCPServerTest(unittest.TestCase):
         for arguments in ({"type": "bogus"}, {"type": ""},
                           {"type": "summary"}, {"type": 5},
                           {"type": ["tool_result"]}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_errors",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_prompts_get_summarize_errors_tool_and_model_filters(self):
+        # 'tool' / 'model' narrow to one tool's / model's error
+        # steps — the same slice `blackbox errors --tool` /
+        # `--model` prints, the blackbox_errors tool's 'tool' /
+        # 'model' argument returns and the errors/tool/{tool} /
+        # errors/model/{model} template serves.
+        self._init()
+        self._seed_error_log()
+        text = self._prompt_errors(2, {"tool": "fetch"})
+        self.assertIn("2 error steps in 1 groups:", text)
+        self.assertIn("  tool_result fetch: 2 errors (seqs 5, 4)",
+                      text)
+        self.assertNotIn("tool_result search", text)
+        self.assertNotIn("model_call other-model", text)
+        self.assertIn("covers only tool fetch", text)
+        # The transcript is that tool's steps too.
+        self.assertNotIn("search", text)
+        self.assertNotIn("gpt-5", text)
+        self.assertNotIn("other-model", text)
+        # Agrees with the tool's slice for the same tool.
+        result = self._errors(3, {"tool": "fetch"})
+        self.assertEqual(result["errors"], 2)
+        self.assertEqual(result["error_seqs"], [4, 5])
+        text = self._prompt_errors(4, {"model": "other-model"})
+        self.assertIn("1 error steps in 1 groups:", text)
+        self.assertIn("  model_call other-model: 1 error (seqs 6)",
+                      text)
+        self.assertNotIn("tool_result fetch", text)
+        self.assertIn("covers only model other-model", text)
+        self.assertNotIn("fetch", text)
+        self.assertNotIn("gpt-5", text)
+        result = self._errors(5, {"model": "other-model"})
+        self.assertEqual(result["errors"], 1)
+        self.assertEqual(result["error_seqs"], [6])
+
+    def test_prompts_get_summarize_errors_tool_model_no_errors_window(self):
+        # A known tool/model with no error steps returns the
+        # empty groups, and a window dropping every error does
+        # too — the name is checked against the whole session
+        # first, like the CLI, the templates and the tool.
+        self._init()
+        self._seed_error_log()
+        text = self._prompt_errors(2, {"model": "gpt-5"})
+        self.assertIn("No error steps recorded yet.", text)
+        self.assertIn("covers only model gpt-5", text)
+        text = self._prompt_errors(
+            3, {"tool": "fetch",
+                "until": "2020-01-01T00:00:00Z"})
+        self.assertIn("No error steps recorded yet.", text)
+        self.assertIn("covers only tool fetch", text)
+        self.assertIn("covers only the steps in the window", text)
+        text = self._prompt_errors(
+            4, {"tool": "search", "last": "1h"})
+        self.assertIn("1 error steps in 1 groups:", text)
+        self.assertIn("  tool_result search: 1 error (seqs 2)", text)
+
+    def test_prompts_get_summarize_errors_tool_model_rejects(self):
+        self._init()
+        self._seed_error_log()
+        for arguments in (
+                {"tool": "bogus"}, {"model": "bogus"},
+                {"tool": ""}, {"model": ""},
+                {"tool": 5}, {"model": ["gpt-5"]},
+                {"type": "tool_result", "tool": "fetch"},
+                {"type": "tool_result", "model": "other-model"},
+                {"tool": "fetch", "model": "other-model"},
+                {"type": "tool_result", "tool": "fetch",
+                 "model": "other-model"}):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_errors",

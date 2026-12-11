@@ -409,6 +409,64 @@ class MCPServerTest(unittest.TestCase):
         result = self._errors(4, {"since": "2020-01-01T00:00:00Z"})
         self.assertEqual(result["errors"], 4)
 
+    def test_errors_tool_type_filter(self):
+        # 'type' narrows to one step type's error steps — the
+        # same slice `blackbox errors --type --json` prints and
+        # the errors/type/{type} template serves.
+        self._init()
+        self._seed_error_log()
+        result = self._errors(2, {"type": "tool_result"})
+        self.assertEqual(result, {
+            "type": "tool_result", "errors": 3,
+            "error_seqs": [2, 4, 5],
+            "groups": [
+                {"type": "tool_result", "tool": "fetch",
+                 "model": "", "count": 2, "seqs": [5, 4]},
+                {"type": "tool_result", "tool": "search",
+                 "model": "", "count": 1, "seqs": [2]},
+            ]})
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                            "tool_result"}))
+        self.assertEqual(
+            json.loads(response["result"]["contents"][0]["text"]),
+            result)
+        from blackbox.aggregates import errors_slice, session_errors
+        self.assertEqual(result, errors_slice(
+            session_errors(load_records(self.path)),
+            "type", "tool_result"))
+
+    def test_errors_tool_type_no_errors_and_window(self):
+        # A known type with no error steps returns the empty
+        # groups, and a window dropping every error does too —
+        # the type is checked against the whole session first,
+        # like the CLI and the template.
+        self._init()
+        self._seed_error_log()
+        self.assertEqual(self._errors(2, {"type": "tool_call"}),
+                         {"type": "tool_call", "errors": 0,
+                          "groups": [], "error_seqs": []})
+        self.assertEqual(
+            self._errors(3, {"type": "tool_result",
+                             "until": "2020-01-01T00:00:00Z"}),
+            {"type": "tool_result", "errors": 0,
+             "groups": [], "error_seqs": []})
+        self.assertEqual(
+            self._errors(4, {"type": "model_call",
+                             "last": "1h"})["error_seqs"], [6])
+
+    def test_errors_tool_type_rejects_bad_arguments(self):
+        self._init()
+        self._seed_error_log()
+        for arguments in ({"type": "bogus"}, {"type": ""},
+                          {"type": "summary"}, {"type": 5},
+                          {"type": ["tool_result"]}):
+            response = _call(self.server, 2, "blackbox_errors",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
     def test_errors_tool_rejects_bad_arguments(self):
         self._init()
         self._seed_error_log()
@@ -4241,7 +4299,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[0]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[1]["arguments"]],
-            ["model", "since", "until", "last"])
+            ["model", "tool", "since", "until", "last"])
         self.assertFalse(prompts[1]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[2]["arguments"]],

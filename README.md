@@ -245,7 +245,13 @@ order, the same errors `blackbox query --errors-only` finds,
 through the shared `session_errors` from `aggregates.py`, so the
 tool, the `blackbox://session/errors` resource, the
 `summarize_errors` prompt and `blackbox errors` always agree; with
-no arguments the whole session, with `since` / `until` / `last`
+no arguments the whole session, with `type` only that step type's
+error steps — the same slice `blackbox errors --type --json`
+prints and the `blackbox://session/errors/type/{type}` template
+serves, through the shared `errors_slice`, so a type the session
+does not have, or an empty name, is an INVALID_PARAMS error and a
+type with no errors returns the empty groups — with `since` /
+`until` / `last`
 only the steps in that window, the same window as `blackbox
 errors`; a session with no errors returns the empty groups, not an
 error; a bad bound, a reversed window, `--last` combined with
@@ -863,7 +869,8 @@ groups to one window, the same window as `blackbox query`. A
 session with no errors says so instead of printing an empty list.
 `blackbox errors --type tool_result` prints only that step type's
 error steps the same way — the same groups the
-`blackbox://session/errors/type/{type}` template serves, through
+`blackbox://session/errors/type/{type}` template serves and the
+`blackbox_errors` tool's `type` argument returns, through
 the shared `errors_slice` over `session_errors` — so the command,
 the template, the resource and the `blackbox_errors` tool always
 agree; a type the session does not have is an error, exit code 2,
@@ -2532,6 +2539,25 @@ and `max_records` counts printed steps, not skipped ones.
   in the window is not in the session. Works on `.jsonl`
   logs and `.db` stores, done (v0.110.0).
 
+- Errors tool type filter: `blackbox_errors` takes an optional
+  `type` argument returning only that step type's grouped error
+  steps — the same slice `blackbox errors --type --json` prints
+  and the `blackbox://session/errors/type/{type}` template
+  serves, through the shared `errors_slice` over
+  `session_errors` from `aggregates.py`, so the tool, the
+  command and the template always agree; a type the session
+  does not have (the summary record is not a step type), an
+  empty name, or a wrongly typed argument is an INVALID_PARAMS
+  error, and a type with no error steps returns the empty
+  groups. It takes the same `since` / `until` / `last` window
+  as the full tool, checked after the type is validated against
+  the whole session, so a window that drops every error still
+  leaves the type with the empty groups, like the CLI and the
+  template. Works on `.jsonl` logs and `.db` stores, done
+  (v0.111.0). Next: the same `type` filter on the
+  `summarize_errors` prompt, then `?type=` on the
+  `blackbox://session/errors` resource.
+
 ## Layout
 
 ```
@@ -2644,5 +2670,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            828 tests, all passing
+tests/            831 tests, all passing
 ```

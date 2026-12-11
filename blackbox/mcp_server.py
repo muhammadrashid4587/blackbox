@@ -535,11 +535,17 @@ TOOLS = [
                         "numbers (groups newest first, step numbers "
                         "newest first), and the error step numbers "
                         "in log order. With no arguments the whole "
-                        "session; with 'since' / 'until' / 'last' "
-                        "only the steps in that window."),
+                        "session; with 'type' only that step type's "
+                        "error steps, the same slice `blackbox "
+                        "errors --type` prints; with 'since' / "
+                        "'until' / 'last' only the steps in that "
+                        "window."),
         "inputSchema": {
             "type": "object",
             "properties": {
+                "type": {"type": "string",
+                         "description": "Only this step type's error "
+                                        "steps, e.g. tool_result"},
                 "since": {"type": "string",
                           "description": "Keep steps at or after this "
                                          "ISO 8601 timestamp with a "
@@ -2265,16 +2271,30 @@ class MCPServer:
         finds, so a session with no errors returns the empty
         groups, not an error. With no arguments the whole
         session is returned, the same dict `blackbox errors
-        --json` prints. With 'since' / 'until' / 'last' only
+        --json` prints. With 'type' only that step type's error
+        steps are returned — the same slice `blackbox errors
+        --type --json` prints and the
+        blackbox://session/errors/type/{type} template serves,
+        through the shared `errors_slice`; a type the session
+        does not have (the summary record is not a step type),
+        or an empty name, is an INVALID_PARAMS error, and a
+        type with no error steps returns the empty groups.
+        With 'since' / 'until' / 'last' only
         the steps in that window are grouped, the same window
         as `blackbox errors` and the
-        blackbox://session/errors resource; the summary record
+        blackbox://session/errors resource, so a window that
+        drops every error still leaves a known type with the
+        empty groups, not an error; the summary record
         is never an error step, like the CLI. A bad bound, a
         reversed window, --last combined with --since / --until,
         or a wrongly typed argument is an INVALID_PARAMS error,
         the tool-call analogue of the CLI's exit code 2.
         Read-only: it removes or changes nothing.
         """
+        step_type = arguments.get("type")
+        if step_type is not None and not isinstance(step_type, str):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_errors 'type' must be a string")
         since = arguments.get("since")
         until = arguments.get("until")
         last = arguments.get("last")
@@ -2284,13 +2304,22 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS,
                               "blackbox_errors %r must be a string"
                               % flag)
+        records = load_records(self.log_path)
+        if step_type is not None and (
+                not step_type or not any(
+                    record.get("type") != "summary"
+                    and record.get("type") == step_type
+                    for record in records)):
+            return _error(msg_id, INVALID_PARAMS,
+                          "no type %r in this session" % step_type)
         try:
             records = _window_records(
-                load_records(self.log_path),
-                last=last, since=since, until=until)
+                records, last=last, since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         data = session_errors(records)
+        if step_type is not None:
+            data = errors_slice(data, "type", step_type)
         return self._tool_result(msg_id, json.dumps(
             data, indent=2, sort_keys=True))
 

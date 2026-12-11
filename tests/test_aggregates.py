@@ -1218,6 +1218,137 @@ class ErrorsLogTest(unittest.TestCase):
                 main(["errors", self.path, "--type", "tool_call"]),
                 0)
 
+    def test_errors_tool_report_prints_only_that_tool(self):
+        # The same slice the errors/tool template and the
+        # ?tool= resource serve, through the shared errors_slice.
+        from blackbox.replay import load_records
+        full = session_errors(load_records(self.path))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = errors_log(self.path, tool="fetch")
+        self.assertEqual(result, errors_slice(full, "tool", "fetch"))
+        self.assertEqual(result,
+                         {"tool": "fetch", "errors": 2,
+                          "groups": [
+                              {"type": "tool_result", "tool": "fetch",
+                               "model": "", "count": 2,
+                               "seqs": [4, 3]}],
+                          "error_seqs": [3, 4]})
+        text = out.getvalue()
+        self.assertIn("error steps for tool fetch:", text)
+        self.assertIn("2 error steps in 1 groups:", text)
+        self.assertNotIn("search", text)
+        self.assertNotIn("other-model", text)
+
+    def test_errors_model_report_and_json(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = errors_log(self.path, model="other-model")
+        self.assertEqual(result,
+                         {"model": "other-model", "errors": 1,
+                          "groups": [
+                              {"type": "model_call", "tool": "",
+                               "model": "other-model", "count": 1,
+                               "seqs": [5]}],
+                          "error_seqs": [5]})
+        self.assertIn("error steps for model other-model:",
+                      out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            errors_log(self.path, tool="search", as_json=True)
+        self.assertEqual(json.loads(out.getvalue()),
+                         {"tool": "search", "errors": 1,
+                          "groups": [
+                              {"type": "tool_result", "tool": "search",
+                               "model": "", "count": 1, "seqs": [2]}],
+                          "error_seqs": [2]})
+
+    def test_errors_tool_model_unknown_or_empty_is_an_error(self):
+        for kwargs in ({"tool": "nope"}, {"tool": ""},
+                       {"model": "nope"}, {"model": ""}):
+            with self.assertRaises(ValueError):
+                errors_log(self.path, **kwargs)
+
+    def test_errors_summary_model_does_not_count(self):
+        # The summary is bookkeeping, not a step: a model only it
+        # names is not a model the session has.
+        path = os.path.join(self.tmp.name, "summary-model.jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            for record in [
+                    _record(0, "tool_call",
+                            {"tool": "search", "args": {}},
+                            None, "2026-11-22T10:00:00Z"),
+                    _record(1, "summary",
+                            {"events": 1, "model": "gpt-5"},
+                            None, "2026-11-22T10:01:00Z")]:
+                f.write(json.dumps(record) + "\n")
+        with self.assertRaises(ValueError):
+            errors_log(path, model="gpt-5")
+
+    def test_errors_model_with_no_errors_prints_empty_groups(self):
+        # gpt-5 ran but never errored: the empty groups, not an
+        # error — the same rule as the errors/model template.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = errors_log(self.path, model="gpt-5")
+        self.assertEqual(result, {"model": "gpt-5", "errors": 0,
+                                  "groups": [], "error_seqs": []})
+        self.assertIn("error steps for model gpt-5:",
+                      out.getvalue())
+        self.assertIn("No error steps recorded yet.",
+                      out.getvalue())
+
+    def test_errors_tool_model_window_that_drops_the_errors(self):
+        # Validated against the whole session before the window,
+        # so a window after the run leaves the empty groups.
+        with redirect_stdout(io.StringIO()):
+            result = errors_log(self.path, tool="fetch",
+                                since="2027-01-01T00:00:00Z")
+        self.assertEqual(result, {"tool": "fetch", "errors": 0,
+                                  "groups": [], "error_seqs": []})
+        with redirect_stdout(io.StringIO()):
+            result = errors_log(self.path, model="other-model",
+                                last="2m", now=NOW)
+        self.assertEqual(result["error_seqs"], [5])
+
+    def test_errors_filters_cannot_be_combined(self):
+        for kwargs in ({"type": "tool_result", "tool": "fetch"},
+                       {"type": "model_call", "model": "gpt-5"},
+                       {"tool": "fetch", "model": "other-model"},
+                       {"type": "tool_result", "tool": "fetch",
+                        "model": "other-model"}):
+            with self.assertRaises(ValueError):
+                errors_log(self.path, **kwargs)
+
+    def test_cli_errors_tool_and_model(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["errors", self.path, "--tool", "fetch"]), 0)
+        self.assertIn("error steps for tool fetch:", out.getvalue())
+        self.assertIn("tool_result fetch: 2 errors (seqs 4, 3)",
+                      out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["errors", self.path, "--model", "other-model",
+                      "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["error_seqs"],
+                         [5])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["errors", self.path, "--tool", "nope"]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--model", ""]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--tool", "fetch",
+                      "--model", "other-model"]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--type", "tool_result",
+                      "--tool", "fetch"]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--model", "gpt-5"]), 0)
+
     def test_works_on_sqlite_store(self):
         db_path = os.path.join(self.tmp.name, "run.db")
         with Recorder(db_path, task="test") as rec:

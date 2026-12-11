@@ -430,10 +430,11 @@ the errors are grouped. With `?type=tool_result`,
 `?tool=fetch` or `?model=gpt-5` only that step type's, tool's or
 model's error steps are returned — the same slice the matching
 `blackbox://session/errors/type/{type}`, `.../tool/{tool}` or
-`.../model/{model}` template serves (and, for `?type=`,
-`blackbox errors --type --json` prints, the `blackbox_errors`
-tool's `type` argument returns and the `summarize_errors`
-prompt's `type` argument summarises), through the shared
+`.../model/{model}` template serves and
+`blackbox errors --type` / `--tool` / `--model --json` prints
+(and, for `?type=`, the `blackbox_errors` tool's `type`
+argument returns and the `summarize_errors` prompt's `type`
+argument summarises), through the shared
 `errors_slice`; the name is checked against the whole session
 before the window, so a window that drops every error still
 leaves a known type, tool or model with the empty groups, and a
@@ -905,6 +906,20 @@ the shared `errors_slice` over `session_errors` — so the command,
 the template, the resource, the prompt and the `blackbox_errors`
 tool always agree; a type the session does not have is an error,
 exit code 2, and a type with no errors prints the empty groups.
+`--tool fetch` and `--model gpt-5` print only that tool's or
+model's error steps the same way — the same groups the
+`blackbox://session/errors/tool/{tool}` /
+`.../model/{model}` template serves and
+`blackbox://session/errors?tool=fetch` / `?model=gpt-5`
+returns, through the shared `errors_slice`. At most one of
+`--type` / `--tool` / `--model` may be given, since each names
+one slice; the name is checked against the whole session
+before the window (the summary record is not a step, so its
+type and its session model do not count), so a window that
+drops every error still leaves a known name with the empty
+groups, and a known tool or model with no error steps prints
+the empty groups. A name the session does not have, an empty
+name, or more than one filter is an error, exit code 2.
 `session_errors` is the same computation as a pure function over a
 list of records, read-only.
 
@@ -2642,8 +2657,30 @@ and `max_records` counts printed steps, not skipped ones.
   against the whole session, so a window that drops every
   error still leaves the tool or model with the empty groups,
   like the templates. Works on `.jsonl` logs and `.db` stores,
-  done (v0.114.0). Next: `--tool` / `--model` on the
-  `blackbox errors` CLI command.
+  done (v0.114.0).
+
+- Errors CLI tool/model filters: `--tool` / `--model` on
+  `blackbox errors` print only that tool's or model's grouped
+  error steps — the same slice the
+  `blackbox://session/errors/tool/{tool}` /
+  `.../model/{model}` template serves and
+  `blackbox://session/errors?tool=` / `?model=` returns,
+  through the shared `errors_slice` over `session_errors`
+  from `aggregates.py`, so the command, the templates and the
+  resource always agree; at most one of `--type` / `--tool` /
+  `--model` may be given, since each names one slice. A tool
+  or model the session does not have (the summary record is
+  not a step, so its session model does not count), an empty
+  name, or more than one filter is an error, exit code 2, and
+  a known tool or model with no error steps prints the empty
+  groups. It takes the same `--since` / `--until` / `--last`
+  window as the full command, checked after the name is
+  validated against the whole session, so a window that drops
+  every error still leaves the tool or model with the empty
+  groups, like the templates and the resource. Works on
+  `.jsonl` logs and `.db` stores, done (v0.115.0). Next:
+  `tool` / `model` arguments on the `blackbox_errors` MCP
+  tool.
 
 ## Layout
 

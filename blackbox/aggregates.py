@@ -519,7 +519,8 @@ def format_errors(data):
 
 
 def errors_log(path, as_json=False, last=None, since=None,
-               until=None, type=None, now=None):
+               until=None, type=None, tool=None, model=None,
+               now=None):
     """Compute a log's error steps and print them.
 
     --json prints the errors dict as JSON; otherwise a short
@@ -533,34 +534,57 @@ def errors_log(path, as_json=False, last=None, since=None,
     as `blackbox query --since` / `--until`; a value that does not
     parse or carries no timezone raises ValueError, as does --since
     after --until, and --last cannot be combined with --since or
-    --until. type narrows the report to one step type — the same
-    slice the `blackbox://session/errors/type/{type}` template
-    serves, through the shared `errors_slice` over
-    `session_errors`, so the command and the template always
-    agree; a type the session does not have, or an empty name,
-    raises ValueError, and a type with no error steps prints the
+    --until. type, tool or model narrows the report to one step
+    type, tool or model — the same slice the matching
+    `blackbox://session/errors/type/{type}`,
+    `.../tool/{tool}` or `.../model/{model}` template serves
+    and `blackbox://session/errors?type=` / `?tool=` /
+    `?model=` returns, through the shared `errors_slice` over
+    `session_errors`, so the command, the templates and the
+    resource always agree; at most one of the three may be
+    given, since each names one slice. A name the session does
+    not have (the summary record is not a step, so its type and
+    its session model do not count), or an empty name, raises
+    ValueError, and a known name with no error steps prints the
     empty groups — a window that drops every error still leaves
-    the type with the empty groups, not an error, the same rule
-    as the template. The summary and checkpoint records are kept,
-    so `sampled_out` and `compacted_count` still describe the
-    whole log. Returns the errors dict, or the one type's slice
-    dict when type is given."""
+    the name with the empty groups, not an error, the same rule
+    as the templates. The summary and checkpoint records are
+    kept, so `sampled_out` and `compacted_count` still describe
+    the whole log. Returns the errors dict, or the one slice
+    dict when type, tool or model is given."""
+    filters = [(kind, name) for kind, name in
+               (("type", type), ("tool", tool), ("model", model))
+               if name is not None]
+    if len(filters) > 1:
+        raise ValueError(
+            "--type, --tool and --model cannot be combined")
     records = load_records(path)
-    if type is not None:
-        if not type or not any(
+    kind = name = None
+    if filters:
+        kind, name = filters[0]
+        if kind == "type":
+            known = any(
                 record.get("type") != "summary"
-                and record.get("type") == type
-                for record in records):
-            raise ValueError("no type %r in this session" % type)
+                and record.get("type") == name
+                for record in records)
+        else:
+            known = any(
+                record.get("type") != "summary"
+                and str((record.get("payload") or {}).get(kind, "")
+                        or "") == name
+                for record in records)
+        if not name or not known:
+            raise ValueError("no %s %r in this session"
+                             % (kind, name))
     records = _window_records(records, last=last, since=since,
                               until=until, now=now)
     data = session_errors(records)
-    if type is not None:
-        result = errors_slice(data, "type", type)
+    if kind is not None:
+        result = errors_slice(data, kind, name)
         if as_json:
             print(json.dumps(result, indent=2, sort_keys=True))
             return result
-        print("error steps for type %s:" % type)
+        print("error steps for %s %s:" % (kind, name))
         print(format_errors(result))
         return result
     if as_json:

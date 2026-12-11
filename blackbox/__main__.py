@@ -619,6 +619,24 @@ def main(argv=None):
                          "template serves, so the command and the "
                          "template always agree; a type the session "
                          "does not have is an error")
+    p_errors.add_argument("--tool", help="print only one tool's "
+                         "error steps — the same groups the "
+                         "blackbox://session/errors/tool/{tool} "
+                         "template serves and "
+                         "blackbox://session/errors?tool= returns, "
+                         "so the command, the template and the "
+                         "resource always agree; a tool the session "
+                         "does not have is an error; cannot be "
+                         "combined with --type or --model")
+    p_errors.add_argument("--model", help="print only one model's "
+                         "error steps — the same groups the "
+                         "blackbox://session/errors/model/{model} "
+                         "template serves and "
+                         "blackbox://session/errors?model= returns, "
+                         "so the command, the template and the "
+                         "resource always agree; a model the "
+                         "session does not have is an error; "
+                         "cannot be combined with --type or --tool")
     p_errors.add_argument("--last", help="keep steps from the last "
                           "this long, e.g. 10m, 2h, 1d, 1h30m "
                           "(the same relative window as query --last)")
@@ -1106,11 +1124,13 @@ def main(argv=None):
         try:
             errors_log(args.logfile, as_json=args.as_json,
                        last=args.last, since=args.since,
-                       until=args.until, type=args.type)
+                       until=args.until, type=args.type,
+                       tool=args.tool, model=args.model)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
             # --since after --until, --last combined with --since /
-            # --until, or a type the session does not have.
+            # --until, a type, tool or model the session does not
+            # have, or more than one of --type / --tool / --model.
             print("errors: %s" % exc, file=sys.stderr)
             return 2
         return 0

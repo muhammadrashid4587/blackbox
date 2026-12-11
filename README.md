@@ -385,9 +385,17 @@ query string too, e.g.
 to that window, while the checkpoint line and the projections
 still describe the whole log; `?keep_days=` / `?keep_n=` set
 the limits the projections dry-run against, defaults 30 /
-1000. A bad bound, a reversed window, `--last` combined with
-`--since` / `--until`, or a limit that is not a non-negative
-integer is an error), `blackbox://session/costs` (the session's
+1000, and `?projection=keep-days` / `?projection=keep-n`
+returns only that rule's dry-run projection — the same slice
+dict `blackbox retention --projection --json` prints, the
+`blackbox_retention` tool's `projection` argument returns
+and the retention templates serve, through the shared
+`retention_slice`, with `?keep_days=` / `?keep_n=` still
+setting the limit it dry-runs against. A bad bound, a
+reversed window, `--last` combined with `--since` /
+`--until`, an unknown `?projection=`, or a limit that is
+not a non-negative integer is an error),
+`blackbox://session/costs` (the session's
 cost totals as JSON — per-model and per-tool calls, input /
 output tokens and USD cost, the same totals `blackbox costs`
 prints and the `blackbox_cost` tool returns, through the shared
@@ -921,7 +929,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 824 tests, all passing (`make test`).
+- 826 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2464,6 +2472,34 @@ and `max_records` counts printed steps, not skipped ones.
   whole log, like the templates. Works on `.jsonl` logs and
   `.db` stores, done (v0.108.0).
 
+- Retention resource filter: the
+  `blackbox://session/retention` MCP resource takes an
+  optional `?projection=keep-days` / `?projection=keep-n`
+  query returning only that rule's dry-run projection — the
+  rule, how many records it would remove, how many it would
+  keep, and the head hash the new checkpoint would certify,
+  for that limit only — the way `blackbox retention
+  --projection` prints one projection, the
+  `blackbox_retention` tool's `projection` argument returns
+  one, the `summarize_retention` prompt's `projection`
+  argument summarises one and
+  `blackbox://session/retention/keep-days/{days}` /
+  `.../keep-n/{n}` serve one, so a client can read one
+  rule's projection from the resource without the whole
+  retention state. It reuses the shared `retention_slice`
+  over `session_retention` from `compact.py` — the same
+  slice dict the templates serve and `--projection --json`
+  prints — so the resource, the templates, the tool, the
+  prompt and the command always agree; `?keep_days=` /
+  `?keep_n=` still set the limit it dry-runs against
+  (defaults 30 / 1000), and any other `?projection=` value
+  (including an empty one) is an INVALID_PARAMS error. It
+  takes the same `?since=` / `?until=` / `?last=` window as
+  the full resource, which is validated the same way, while
+  the projection still describes the whole log, like the
+  templates. Works on `.jsonl` logs and `.db` stores, done
+  (v0.109.0).
+
 ## Layout
 
 ```
@@ -2519,8 +2555,9 @@ blackbox/
                   `retention_slice` picks one dry-run projection
                   from it for the retention resource templates,
                   `blackbox retention --projection`, the
-                  blackbox_retention tool and the
-                  summarize_retention prompt, printed through
+                  blackbox_retention tool, the
+                  summarize_retention prompt and the retention
+                  resource's `?projection=` query, printed through
                   the shared `format_retention_projection` line
   aggregates.py   session aggregates: per-session totals (steps,
                   duration, per-model tokens/cost, per-tool calls,
@@ -2575,5 +2612,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            824 tests, all passing
+tests/            826 tests, all passing
 ```

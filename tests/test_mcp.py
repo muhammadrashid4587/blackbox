@@ -1671,6 +1671,57 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              suffix)
 
+    def test_resources_read_session_retention_projection_query(self):
+        # ?projection=keep-n returns only that rule's dry-run
+        # projection — the same slice dict the blackbox_retention
+        # tool's projection argument returns and the keep-n
+        # template serves — with ?keep_n= still setting the
+        # limit it dry-runs against.
+        self._init()
+        self._record_session()
+        full = self._retention(6, {"keepN": 2})
+        response = self.server.handle_message(
+            _request(7, "resources/read",
+                     {"uri": "blackbox://session/retention"
+                            "?projection=keep-n&keep_n=2"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, full["projections"][1])
+        self.assertEqual(data["rule"], "--keep-n 2")
+        self.assertEqual(data["would_remove"], 2)
+        self.assertEqual(data["kept"], 2)
+        # keep-days with its default limit would remove nothing.
+        response = self.server.handle_message(
+            _request(8, "resources/read",
+                     {"uri": "blackbox://session/retention"
+                            "?projection=keep-days"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, {"rule": "--keep-days 30",
+                                "would_remove": 0, "kept": 4,
+                                "head_hash": None})
+        # The window is still validated even though the
+        # projection describes the whole log.
+        response = self.server.handle_message(
+            _request(9, "resources/read",
+                     {"uri": "blackbox://session/retention"
+                            "?projection=keep-n&since=not-a-time"}))
+        self.assertEqual(response["error"]["code"], -32602)
+
+    def test_resources_read_session_retention_bad_projection_is_error(self):
+        # An unknown or empty ?projection= is an INVALID_PARAMS
+        # error, like the tool's projection argument.
+        self._init()
+        self._record_session()
+        base = "blackbox://session/retention"
+        for suffix in ("?projection=keep", "?projection=",
+                       "?projection=KEEP-N"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
     def test_resources_read_session_retention_keep_days_template(self):
         # One retention projection: --keep-days 0 would remove
         # all 4 steps, --keep-days 30 would remove nothing.

@@ -77,7 +77,11 @@ templates, and nine prompts:
                               the projections still describe the
                               whole log; `?keep_days=` / `?keep_n=`
                               set the limits the projections dry-run
-                              against
+                              against, and `?projection=keep-days`
+                              / `?projection=keep-n` returns only
+                              that rule's dry-run projection, the
+                              same slice the retention templates
+                              serve
     blackbox://session/retention/keep-days/{days}
                               one retention projection as a resource
                               template: what `blackbox compact
@@ -883,10 +887,21 @@ RESOURCES = [
                         "still describe the whole log. "
                         "`?keep_days=` / `?keep_n=` set the limits "
                         "the projections dry-run against (defaults "
-                        "30 / 1000); a bad bound, a reversed "
+                        "30 / 1000), and `?projection=keep-days` / "
+                        "`?projection=keep-n` returns only that "
+                        "rule's dry-run projection — the same "
+                        "slice dict `blackbox retention "
+                        "--projection --json` prints, the "
+                        "`blackbox_retention` tool's `projection` "
+                        "argument returns and the retention "
+                        "templates serve, through the shared "
+                        "`retention_slice`, with `?keep_days=` / "
+                        "`?keep_n=` still setting the limit it "
+                        "dry-runs against; a bad bound, a reversed "
                         "window, --last combined with --since / "
-                        "--until, or a limit that is not a "
-                        "non-negative integer is an error."),
+                        "--until, an unknown `?projection=`, or a "
+                        "limit that is not a non-negative integer "
+                        "is an error."),
         "mimeType": "application/json",
     },
     {
@@ -3875,13 +3890,30 @@ class MCPServer:
             # describe the whole log, like the CLI retention
             # report and the blackbox_retention tool. ?keep_days=
             # / ?keep_n= set the limits the projections dry-run
-            # against (defaults 30 / 1000). A bad bound, a
+            # against (defaults 30 / 1000), and
+            # ?projection=keep-days / ?projection=keep-n returns
+            # only that rule's dry-run projection through the
+            # shared retention_slice — the same slice dict
+            # `blackbox retention --projection --json` prints,
+            # the blackbox_retention tool's 'projection'
+            # argument returns and the retention templates
+            # serve, with ?keep_days= / ?keep_n= still setting
+            # the limit it dry-runs against. A bad bound, a
             # reversed window, --last combined with --since /
-            # --until, or a limit that is not a non-negative
-            # integer is an INVALID_PARAMS error — the
-            # resource-read analogue of the CLI retention's exit
-            # code 2.
-            query = parse_qs(urlparse(uri).query)
+            # --until, an unknown ?projection=, or a limit that
+            # is not a non-negative integer is an
+            # INVALID_PARAMS error — the resource-read analogue
+            # of the CLI retention's exit code 2.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            projection = query.get("projection", [None])[0]
+            if projection is not None and projection not in (
+                    "keep-days", "keep-n"):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/retention ?projection= "
+                    "must be 'keep-days' or 'keep-n', got %r"
+                    % (projection,))
             limits = {}
             for label, default in (("keep_days", 30),
                                    ("keep_n", 1000)):
@@ -3912,6 +3944,11 @@ class MCPServer:
                     until=query.get("until", [None])[0])
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
+            if projection is not None:
+                value = (limits["keep_days"]
+                         if projection == "keep-days"
+                         else limits["keep_n"])
+                data = retention_slice(data, projection, value)
             text = json.dumps(data, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",

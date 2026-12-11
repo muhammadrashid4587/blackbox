@@ -1136,7 +1136,7 @@ class MCPServerTest(unittest.TestCase):
         response = self.server.handle_message(
             _request(2, "resources/templates/list"))
         templates = response["result"]["resourceTemplates"]
-        self.assertEqual(len(templates), 13)
+        self.assertEqual(len(templates), 14)
         self.assertEqual(
             [t["uriTemplate"] for t in templates],
             ["blackbox://session/diff/{other_path}",
@@ -1149,6 +1149,7 @@ class MCPServerTest(unittest.TestCase):
              "blackbox://session/costs/model/{model}",
              "blackbox://session/costs/tool/{tool}",
              "blackbox://session/retention/keep-days/{days}",
+             "blackbox://session/retention/keep-n/{n}",
              "blackbox://session/record/{seq}",
              "blackbox://session/transcript/{seq}",
              "blackbox://session/span/{seq}"])
@@ -1163,11 +1164,12 @@ class MCPServerTest(unittest.TestCase):
              "session/costs/model/{model}",
              "session/costs/tool/{tool}",
              "session/retention/keep-days/{days}",
+             "session/retention/keep-n/{n}",
              "session/record/{seq}", "session/transcript/{seq}",
              "session/span/{seq}"])
         self.assertEqual(
             [t["mimeType"] for t in templates],
-            ["application/json"] * 11 + ["text/plain",
+            ["application/json"] * 12 + ["text/plain",
                                          "application/json"])
         self.assertIn("other run", templates[0]["description"])
         self.assertIn("step", templates[1]["description"])
@@ -1179,9 +1181,10 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("model", templates[7]["description"])
         self.assertIn("tool", templates[8]["description"])
         self.assertIn("days", templates[9]["description"])
-        self.assertIn("record", templates[10]["description"])
-        self.assertIn("transcript", templates[11]["description"])
-        self.assertIn("span", templates[12]["description"])
+        self.assertIn("records", templates[10]["description"])
+        self.assertIn("record", templates[11]["description"])
+        self.assertIn("transcript", templates[12]["description"])
+        self.assertIn("span", templates[13]["description"])
 
     def test_resources_read_session_transcript(self):
         self._init()
@@ -1746,6 +1749,121 @@ class MCPServerTest(unittest.TestCase):
         self._init()
         self._record_session()
         base = ("blackbox://session/retention/keep-days/0")
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": base + "?last=1h"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["would_remove"], 4)
+        self.assertEqual(data["kept"], 0)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base
+                            + "?since=2999-01-01T00:00:00Z"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["would_remove"], 4)
+        self.assertEqual(data["kept"], 0)
+        for suffix in ("?since=not-a-time",
+                       "?since=2026-11-24T02:00:00Z"
+                       "&until=2026-11-24T01:00:00Z",
+                       "?last=1h&since=2026-11-24T01:00:00Z",
+                       "?last=soon"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
+    def test_resources_read_session_retention_keep_n_template(self):
+        # One retention projection: --keep-n 0 would remove
+        # all 4 steps, --keep-n 2 would remove 2 and keep 2,
+        # --keep-n 4 would remove nothing.
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/retention/"
+                            "keep-n/0"}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(
+            content["uri"],
+            "blackbox://session/retention/keep-n/0")
+        self.assertEqual(content["mimeType"], "application/json")
+        data = json.loads(content["text"])
+        self.assertEqual(data["rule"], "--keep-n 0")
+        self.assertEqual(data["would_remove"], 4)
+        self.assertEqual(data["kept"], 0)
+        self.assertIsNotNone(data["head_hash"])
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": "blackbox://session/retention/"
+                            "keep-n/2"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data["rule"], "--keep-n 2")
+        self.assertEqual(data["would_remove"], 2)
+        self.assertEqual(data["kept"], 2)
+        self.assertIsNotNone(data["head_hash"])
+        response = self.server.handle_message(
+            _request(4, "resources/read",
+                     {"uri": "blackbox://session/retention/"
+                            "keep-n/4"}))
+        data = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(data, {"rule": "--keep-n 4",
+                                "would_remove": 0, "kept": 4,
+                                "head_hash": None})
+
+    def test_resources_read_session_retention_keep_n_agrees(self):
+        # The template is the retention resource filtered to one
+        # projection: the same dict the resource carries for that
+        # limit.
+        self._init()
+        self._record_session()
+        for n in (0, 2, 4):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": "blackbox://session/retention/"
+                                "keep-n/%d" % n}))
+            data = json.loads(
+                response["result"]["contents"][0]["text"])
+            full = self.server.handle_message(
+                _request(3, "resources/read",
+                         {"uri": "blackbox://session/retention"
+                                "?keep_n=%d" % n}))
+            full_data = json.loads(
+                full["result"]["contents"][0]["text"])
+            self.assertEqual(data, full_data["projections"][1])
+
+    def test_resources_read_session_retention_keep_n_bad_n(self):
+        # An empty, non-integer or negative number of records is
+        # an INVALID_PARAMS error naming the value — the template
+        # cannot dry-run a rule with no limit.
+        self._init()
+        self._record_session()
+        base = "blackbox://session/retention/keep-n/"
+        for suffix in ("", "soon", "-1", "2.5"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+            if suffix:
+                self.assertIn(suffix,
+                              response["error"]["message"])
+
+    def test_resources_read_session_retention_keep_n_window(self):
+        # The same --last / --since window as `blackbox replay`:
+        # last=1h keeps every step and the projection is the
+        # whole-log one; a --since after every step still returns
+        # the whole-log projection — the steps outside the window
+        # cannot change what the rule would remove — while a bad
+        # bound, a reversed window, --last combined with --since,
+        # and a bad --last are INVALID_PARAMS errors.
+        self._init()
+        self._record_session()
+        base = ("blackbox://session/retention/keep-n/0")
         response = self.server.handle_message(
             _request(2, "resources/read",
                      {"uri": base + "?last=1h"}))

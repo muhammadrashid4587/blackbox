@@ -141,10 +141,9 @@ def retention_slice(data, kind, value):
     `blackbox://session/retention` resource — the dry-run result
     of `compact_log` with `--keep-days {value}` or `--keep-n
     {value}` — the slice the
-    `blackbox://session/retention/keep-days/{days}` template
-    serves (and, when it lands, the
-    `blackbox://session/retention/keep-n/{n}` template), so the
-    template and the resource always agree. kind is "keep-days"
+    `blackbox://session/retention/keep-days/{days}` and
+    `blackbox://session/retention/keep-n/{n}` templates
+    serve, so the template and the resource always agree. kind is "keep-days"
     or "keep-n". Returns {"rule", "would_remove", "kept",
     "head_hash"} for that rule, or None when the dict carries no
     projection for it (which happens only when the dict was

@@ -290,7 +290,11 @@ templates, and nine prompts:
                               compactions removed, how much history
                               is still in the log, and what the
                               default retention rules would remove
-                              next
+                              next — or, with 'projection'
+                              ('keep-days' or 'keep-n'), only that
+                              rule's dry-run projection, the same
+                              slice the blackbox_retention tool's
+                              'projection' argument returns
     summarize_aggregates      a prompt template for summarising the
                               session at a glance: step count and
                               duration, per-type and per-tool counts,
@@ -333,7 +337,8 @@ from .aggregates import (_window_records, cost_slice, cost_totals,
                         errors_slice, format_aggregates,
                         format_cost_slice, session_aggregates,
                         session_errors)
-from .compact import (compact_log, format_retention, retention_slice,
+from .compact import (compact_log, format_retention,
+                      format_retention_projection, retention_slice,
                       session_retention)
 from .costs import cost_for
 from .otel import session_span, span_window
@@ -1577,7 +1582,9 @@ PROMPTS = [
                         "state: what earlier compactions removed, "
                         "how much history is still in the log, and "
                         "what the default retention rules would "
-                        "remove next."),
+                        "remove next — or, with projection "
+                        "('keep-days' or 'keep-n'), only that "
+                        "rule's dry-run projection."),
         "arguments": [
             {
                 "name": "keep_days",
@@ -1589,6 +1596,15 @@ PROMPTS = [
                 "name": "keep_n",
                 "description": ("Newest records to keep in the "
                                 "--keep-n projection (default 1000)."),
+                "required": False,
+            },
+            {
+                "name": "projection",
+                "description": ("Summarise only this rule's dry-run "
+                                "projection: 'keep-days' or "
+                                "'keep-n', like the "
+                                "blackbox_retention tool's "
+                                "projection argument."),
                 "required": False,
             },
             {
@@ -1789,14 +1805,8 @@ SUMMARIZE_DIFF_PROMPT = (
 )
 
 SUMMARIZE_RETENTION_PROMPT = (
-    "Summarise the retention state of this blackbox session: how "
-    "much history is still in the log, what earlier compactions "
-    "already removed (and what the checkpoint certifies about "
-    "them), and what the default retention rules would remove "
-    "next. The projections below are dry runs of `blackbox "
-    "compact --keep-days {keep_days}` and `blackbox compact "
-    "--keep-n {keep_n}` — nothing has been removed by asking "
-    "for this prompt. A checkpoint certifies only how many "
+    "Summarise the retention state of this blackbox session: "
+    "{scope} {projection_note} A checkpoint certifies only how many "
     "records were removed and the head hash up to which they "
     "existed; the removed records themselves are gone and "
     "cannot be re-verified, so say what would be lost before "
@@ -3156,7 +3166,7 @@ class MCPServer:
         return "\n".join(lines)
 
     def _retention_lines(self, keep_days=30, keep_n=1000, last=None,
-                         since=None, until=None):
+                         since=None, until=None, projection=None):
         """The session's retention / compaction state, as readable
         lines.
 
@@ -3178,13 +3188,35 @@ class MCPServer:
         `session_retention` dict from `compact.py` formatted by
         `format_retention`, the same formatter `blackbox retention`
         prints, so the prompt, the `blackbox_retention` tool and
-        the CLI always agree. Read-only — asking for the
-        summary removes nothing. A bad bound, a reversed window,
-        or --last combined with --since / --until raises ValueError.
+        the CLI always agree. With projection ('keep-days' or
+        'keep-n') only that rule's dry-run projection is
+        returned, through the shared `retention_slice` and the
+        same `format_retention_projection` line the full report
+        prints for that rule — the same slice the
+        `blackbox_retention` tool's 'projection' argument
+        returns as JSON and `blackbox retention --projection`
+        prints, with keep_days / keep_n still setting the limit
+        it dry-runs against; any other value raises ValueError.
+        Read-only — asking for the summary removes nothing. A
+        bad bound, a reversed window, or --last combined with
+        --since / --until raises ValueError.
         """
-        return format_retention(session_retention(
+        if projection is not None and projection not in (
+                "keep-days", "keep-n"):
+            raise ValueError(
+                "projection must be 'keep-days' or 'keep-n', got %r"
+                % (projection,))
+        data = session_retention(
             self.log_path, keep_days=keep_days, keep_n=keep_n,
-            last=last, since=since, until=until))
+            last=last, since=since, until=until)
+        if projection is not None:
+            value = (keep_days if projection == "keep-days"
+                     else keep_n)
+            result = retention_slice(data, projection, value)
+            return ("retention projection (dry run — nothing is "
+                    "removed):\n"
+                    + format_retention_projection(result))
+        return format_retention(data)
 
     def _aggregates_lines(self, last=None, since=None, until=None):
         """The session's totals at a glance, as readable lines.
@@ -4604,6 +4636,13 @@ class MCPServer:
                               "content": {"type": "text", "text": text}}],
             })
         if name == "summarize_retention":
+            projection = arguments.get("projection")
+            if projection is not None and projection not in (
+                    "keep-days", "keep-n"):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_retention 'projection' "
+                              "must be 'keep-days' or 'keep-n', "
+                              "got %r" % (projection,))
             keep_days = arguments.get("keep_days", 30)
             keep_n = arguments.get("keep_n", 1000)
             for label, value in (("keep_days", keep_days),
@@ -4633,23 +4672,38 @@ class MCPServer:
                     parts.append("until %s" % until)
                 if last is not None:
                     parts.append("last %s" % last)
-                window = ("\n\nThis summary covers only the steps in "
-                          "the window (%s) — the same window "
-                          "`blackbox replay` takes — so steps outside "
-                          "the window are not in the \"Log in window\" "
-                          "line. The checkpoint line and the "
-                          "retention projections still describe the "
-                          "whole log, not just the window: the "
-                          "projections are dry runs of `blackbox "
-                          "compact` on the log itself. The transcript "
-                          "below is the window's steps; the summary "
-                          "line at its end still totals the whole "
-                          "log."
-                          % ", ".join(parts))
+                if projection is not None:
+                    window = ("\n\nThis summary covers only the "
+                              "steps in the window (%s) — the same "
+                              "window `blackbox replay` takes. The "
+                              "retention projection still "
+                              "describes the whole log, not just "
+                              "the window: it is a dry run of "
+                              "`blackbox compact` on the log "
+                              "itself. The transcript below is the "
+                              "window's steps; the summary line at "
+                              "its end still totals the whole log."
+                              % ", ".join(parts))
+                else:
+                    window = ("\n\nThis summary covers only the "
+                              "steps in the window (%s) — the same "
+                              "window `blackbox replay` takes — so "
+                              "steps outside the window are not in "
+                              "the \"Log in window\" line. The "
+                              "checkpoint line and the retention "
+                              "projections still describe the "
+                              "whole log, not just the window: the "
+                              "projections are dry runs of "
+                              "`blackbox compact` on the log "
+                              "itself. The transcript below is the "
+                              "window's steps; the summary line at "
+                              "its end still totals the whole log."
+                              % ", ".join(parts))
             try:
                 retention = self._retention_lines(
                     keep_days=keep_days, keep_n=keep_n,
-                    last=last, since=since, until=until)
+                    last=last, since=since, until=until,
+                    projection=projection)
                 transcript = self._transcript(last=last, since=since,
                                               until=until)
             except ValueError as exc:
@@ -4657,9 +4711,39 @@ class MCPServer:
             except OSError as exc:
                 return _error(msg_id, INVALID_PARAMS,
                               "cannot read session: %s" % exc)
+            if projection is None:
+                scope = ("how much history is still in the log, "
+                         "what earlier compactions already "
+                         "removed (and what the checkpoint "
+                         "certifies about them), and")
+                projection_note = (
+                    "what the default retention rules would "
+                    "remove next. The projections below are dry "
+                    "runs of `blackbox compact --keep-days %d` "
+                    "and `blackbox compact --keep-n %d` — "
+                    "nothing has been removed by asking for "
+                    "this prompt." % (keep_days, keep_n))
+            else:
+                limit = (keep_days if projection == "keep-days"
+                         else keep_n)
+                scope = ("only one retention rule's dry-run "
+                         "projection —")
+                projection_note = (
+                    "what the `--%s %d` retention rule would "
+                    "remove next. The projection below is a dry "
+                    "run of `blackbox compact --%s %d` only, "
+                    "the same slice the `blackbox_retention` "
+                    "tool's 'projection' argument returns and "
+                    "`blackbox retention --projection %s` "
+                    "prints — the other rule's projection is "
+                    "not included, and nothing has been "
+                    "removed by asking for this prompt."
+                    % (projection, limit, projection, limit,
+                       projection))
             text = SUMMARIZE_RETENTION_PROMPT.format(
-                keep_days=keep_days, keep_n=keep_n, window=window,
-                retention=retention, transcript=transcript)
+                scope=scope, projection_note=projection_note,
+                window=window, retention=retention,
+                transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

@@ -143,10 +143,11 @@ def retention_slice(data, kind, value):
     {value}` — the slice the
     `blackbox://session/retention/keep-days/{days}` and
     `blackbox://session/retention/keep-n/{n}` templates
-    serve, `blackbox retention --projection` prints and the
-    `blackbox_retention` tool's 'projection' argument returns,
-    so the templates, the resource, the command and the tool
-    always agree. kind is "keep-days"
+    serve, `blackbox retention --projection` prints, the
+    `blackbox_retention` tool's 'projection' argument returns
+    and the `summarize_retention` prompt's 'projection'
+    argument summarises, so the templates, the resource, the
+    command, the tool and the prompt always agree. kind is "keep-days"
     or "keep-n". Returns {"rule", "would_remove", "kept",
     "head_hash"} for that rule, or None when the dict carries no
     projection for it (which happens only when the dict was
@@ -166,8 +167,9 @@ def format_retention_projection(projection):
 
     The same line `format_retention` prints for that rule in the
     full retention state — so the single-projection report
-    `blackbox retention --projection` prints and the full report
-    always agree. Returns the line as one string."""
+    `blackbox retention --projection` prints, the
+    `summarize_retention` prompt's 'projection' summary and the
+    full report always agree. Returns the line as one string."""
     if not projection["would_remove"]:
         return ("  %s: would remove nothing (%d step(s) kept)"
                 % (projection["rule"], projection["kept"]))

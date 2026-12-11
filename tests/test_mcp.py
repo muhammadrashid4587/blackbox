@@ -4213,7 +4213,8 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[5]["arguments"][1]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[6]["arguments"]],
-            ["keep_days", "keep_n", "since", "until", "last"])
+            ["keep_days", "keep_n", "projection", "since",
+             "until", "last"])
         self.assertFalse(prompts[6]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
@@ -5165,6 +5166,64 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("--keep-n 2: would remove 2 record(s), keep 2",
                       text)
         self.assertIn("new checkpoint would certify head hash", text)
+
+    def test_prompts_get_summarize_retention_projection_argument(self):
+        self._init()
+        self._record_session()
+        # Only that rule's slice, agreeing with the tool's slice.
+        data = self._retention(6, {"projection": "keep-n",
+                                   "keepN": 2})
+        response = self.server.handle_message(
+            _request(7, "prompts/get",
+                     {"name": "summarize_retention",
+                      "arguments": {"projection": "keep-n",
+                                    "keep_n": 2}}))
+        text = response["result"]["messages"][0]["content"]["text"]
+        self.assertIn("only one retention rule's dry-run "
+                      "projection", text)
+        self.assertIn("retention projection (dry run", text)
+        self.assertIn("--keep-n 2: would remove %d record(s), "
+                      "keep %d" % (data["would_remove"],
+                                   data["kept"]), text)
+        self.assertIn("new checkpoint would certify head hash",
+                      text)
+        self.assertNotIn("--keep-days", text)
+        self.assertNotIn("Never compacted", text)
+        self.assertNotIn("Log now", text)
+        self.assertIn("search", text)  # transcript still included
+        # keep-days uses keep_days: 0 removes all 4 steps.
+        response = self.server.handle_message(
+            _request(8, "prompts/get",
+                     {"name": "summarize_retention",
+                      "arguments": {"projection": "keep-days",
+                                    "keep_days": 0}}))
+        text = response["result"]["messages"][0]["content"]["text"]
+        self.assertIn("--keep-days 0: would remove 4 record(s), "
+                      "keep 0", text)
+        self.assertNotIn("--keep-n", text)
+        # Window is still validated even though the projection
+        # describes the whole log.
+        response = self.server.handle_message(
+            _request(9, "prompts/get",
+                     {"name": "summarize_retention",
+                      "arguments": {
+                          "projection": "keep-n",
+                          "since": "2026-11-24T02:00:00Z",
+                          "until": "2026-11-24T01:00:00Z"}}))
+        self.assertEqual(response["error"]["code"], -32602)
+        for arguments in ({"projection": "keep"},
+                          {"projection": ""},
+                          {"projection": 5},
+                          {"projection": True},
+                          {"projection": None, "keep_n": -1}):
+            # None alone means absent; pair it with a bad limit so
+            # every case here must be rejected.
+            response = self.server.handle_message(
+                _request(10, "prompts/get",
+                         {"name": "summarize_retention",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_prompts_get_summarize_retention_compacted(self):
         self._init()

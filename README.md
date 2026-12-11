@@ -568,6 +568,13 @@ log and how old it is, and what `blackbox compact --keep-days`
 and `--keep-n` would remove next, as dry runs — asking for the
 prompt removes nothing. It takes optional `keep_days` (default
 30) and `keep_n` (default 1000) arguments for the projections,
+an optional `projection` argument (`keep-days` or `keep-n`)
+that summarises only that rule's dry-run projection — the same
+slice the `blackbox_retention` tool's `projection` argument
+returns and `blackbox retention --projection` prints, through
+the shared `retention_slice` and `format_retention_projection`
+line, with `keep_days` / `keep_n` still setting the limit it
+dry-runs against and any other value an INVALID_PARAMS error —
 and optional `since` / `until` / `last` arguments that narrow
 the "Log in window" line and the transcript to one window —
 the same window as `blackbox replay` — while the checkpoint
@@ -914,7 +921,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 823 tests, all passing (`make test`).
+- 824 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -2430,6 +2437,33 @@ and `max_records` counts printed steps, not skipped ones.
   like the templates. Works on `.jsonl` logs and `.db`
   stores, done (v0.107.0).
 
+- Retention prompt filter: the `summarize_retention` MCP
+  prompt takes an optional `projection` argument (`keep-days`
+  or `keep-n`) summarising only that rule's dry-run
+  projection — the rule, how many records it would remove,
+  how many it would keep, and the head hash the new
+  checkpoint would certify, for that limit only — the way
+  the `blackbox_retention` tool's `projection` argument
+  returns one projection, `blackbox retention --projection`
+  prints one and
+  `blackbox://session/retention/keep-days/{days}` /
+  `.../keep-n/{n}` serve one, so a client can summarise one
+  rule's projection without the whole retention state. It
+  reuses the shared `retention_slice` over
+  `session_retention` from `compact.py` and the same
+  `format_retention_projection` line the full report prints
+  for that rule — the same slice the tool, the templates,
+  the resource and the command serve — so the prompt and
+  the rest always agree; `keep_days` / `keep_n` still set
+  the limit it dry-runs against (defaults 30 / 1000), the
+  prompt says only that rule is covered, and any other
+  `projection` value is an INVALID_PARAMS error. It takes
+  the same `since` / `until` / `last` window as the full
+  prompt, which is validated the same way and narrows the
+  transcript, while the projection still describes the
+  whole log, like the templates. Works on `.jsonl` logs and
+  `.db` stores, done (v0.108.0).
+
 ## Layout
 
 ```
@@ -2483,10 +2517,11 @@ blackbox/
                   JSON-able data for the summarize_retention prompt
                   and the blackbox_retention tool, and
                   `retention_slice` picks one dry-run projection
-                  from it for the retention resource templates
-                  and `blackbox retention --projection`, printed
-                  through the shared
-                  `format_retention_projection` line
+                  from it for the retention resource templates,
+                  `blackbox retention --projection`, the
+                  blackbox_retention tool and the
+                  summarize_retention prompt, printed through
+                  the shared `format_retention_projection` line
   aggregates.py   session aggregates: per-session totals (steps,
                   duration, per-model tokens/cost, per-tool calls,
                   errors, slowest step) and cost totals (per-model
@@ -2540,5 +2575,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            823 tests, all passing
+tests/            824 tests, all passing
 ```

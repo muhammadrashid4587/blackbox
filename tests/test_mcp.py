@@ -4914,6 +4914,161 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("cannot be combined",
                       response["error"]["message"])
 
+    def _transcript_template(self, uri):
+        response = self.server.handle_message(
+            _request(6, "resources/read", {"uri": uri}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_resources_read_session_transcript_template_type_filter(self):
+        # ?type= reads the line and its window within only that
+        # type's steps: the two model_calls are neighbours in
+        # the slice, the tool steps between them skipped, and
+        # total is the slice's step count.
+        self._init()
+        self._record_session()
+        # The template advertises the three query filters.
+        response = self.server.handle_message(
+            _request(2, "resources/templates/list"))
+        template = next(
+            t for t in response["result"]["resourceTemplates"]
+            if t["uriTemplate"]
+            == "blackbox://session/transcript/{seq}")
+        for flag in ("?type=", "?model=", "?tool="):
+            self.assertIn(flag, template["description"])
+        window = self._transcript_template(
+            "blackbox://session/transcript/3"
+            "?type=model_call&before=1&after=1")
+        self.assertEqual(window["type"], "model_call")
+        self.assertEqual([line["seq"] for line in window["lines"]],
+                         [0, 3])
+        self.assertEqual(window["count"], 2)
+        self.assertEqual(window["total"], 2)
+        self.assertIn("prompt: hi", window["lines"][0]["line"])
+        self.assertIn("prompt: again", window["lines"][1]["line"])
+        # A filter with no window flags still returns the
+        # window dict, like the record template, not the
+        # bare line.
+        window = self._transcript_template(
+            "blackbox://session/transcript/0?type=model_call")
+        self.assertEqual((window["count"], window["total"]),
+                         (1, 2))
+        self.assertEqual(window["lines"][0]["seq"], 0)
+
+    def test_resources_read_session_transcript_template_model_tool_filters(self):
+        # ?model= / ?tool= read within only that model's or
+        # tool's steps — the same exact name match the
+        # record/{seq} template's filters use.
+        self._init()
+        self._record_session()
+        window = self._transcript_template(
+            "blackbox://session/transcript/3?model=gpt-5&before=1")
+        self.assertEqual(window["model"], "gpt-5")
+        self.assertEqual([line["seq"] for line in window["lines"]],
+                         [0, 3])
+        self.assertEqual(window["total"], 2)
+        window = self._transcript_template(
+            "blackbox://session/transcript/2?tool=search&before=1")
+        self.assertEqual(window["tool"], "search")
+        self.assertEqual([line["seq"] for line in window["lines"]],
+                         [1, 2])
+        self.assertEqual(window["total"], 2)
+        self.assertIn("search(query=mcp)",
+                      window["lines"][0]["line"])
+        # Clamped at the slice's ends, like the session's.
+        window = self._transcript_template(
+            "blackbox://session/transcript/1"
+            "?tool=search&before=5&after=5")
+        self.assertEqual([line["seq"] for line in window["lines"]],
+                         [1, 2])
+
+    def test_resources_read_session_transcript_template_filter_drops_step(self):
+        # A step the filter drops is not in the session, like
+        # one the window dropped — and so is the summary
+        # record, which a filtered read never serves.
+        self._init()
+        self._record_session()
+        for uri in ("blackbox://session/transcript/1?type=model_call",
+                    "blackbox://session/transcript/0?tool=search",
+                    "blackbox://session/transcript/2?model=gpt-5"):
+            response = self.server.handle_message(
+                _request(2, "resources/read", {"uri": uri}))
+            self.assertEqual(response["error"]["code"], -32602, uri)
+            self.assertIn("no step", response["error"]["message"])
+        self.server.close()  # writes the summary record, seq 4
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/transcript/4"
+                             "?type=model_call"}))
+        self.assertEqual(response["error"]["code"], -32602)
+
+    def test_resources_read_session_transcript_template_filter_window(self):
+        # The name is checked against the whole session before
+        # the window, like the record/{seq} template: a window
+        # dropping every matching step leaves a known name
+        # (the step is then not in the session, not an unknown
+        # tool), and last=1h / since in 2020 keep the steps.
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/transcript/1"
+                             "?tool=search"
+                             "&until=2020-01-01T00:00:00Z"}))
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("no step 1", response["error"]["message"])
+        window = self._transcript_template(
+            "blackbox://session/transcript/1"
+            "?tool=search&after=1&last=1h")
+        self.assertEqual([line["seq"] for line in window["lines"]],
+                         [1, 2])
+        window = self._transcript_template(
+            "blackbox://session/transcript/3"
+            "?type=model_call&before=1"
+            "&since=2020-01-01T00:00:00Z")
+        self.assertEqual([line["seq"] for line in window["lines"]],
+                         [0, 3])
+
+    def test_resources_read_session_transcript_template_filter_rejects(self):
+        # A type, model or tool the session does not have, the
+        # summary record's type, an empty filter, more than one
+        # filter, a case-mismatched name, and a bad window
+        # alongside a known name are INVALID_PARAMS errors
+        # naming the offender.
+        self._init()
+        self._record_session()
+        self.server.close()  # summary record: not a step
+        base = "blackbox://session/transcript/1"
+        for suffix in ("?type=bogus", "?type=summary", "?type=",
+                       "?model=bogus", "?model=",
+                       "?tool=bogus", "?tool=",
+                       "?type=tool_call&tool=search",
+                       "?model=gpt-5&tool=search",
+                       "?type=tool_call&model=gpt-5",
+                       "?type=Tool_Call",  # exact match only
+                       "?model=GPT-5",
+                       "?tool=Search",
+                       "?tool=search&since=not-a-time",
+                       "?tool=search&last=1h"
+                       "&since=2026-11-24T01:00:00Z",
+                       "?tool=search&before=60&after=60"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?tool=bogus"}))
+        self.assertIn("bogus", response["error"]["message"])
+        response = self.server.handle_message(
+            _request(4, "resources/read",
+                     {"uri": base + "?tool=search&model=gpt-5"}))
+        self.assertIn("cannot be combined",
+                      response["error"]["message"])
+
     def test_resources_read_session_transcript_template(self):
         # The same formatted line the blackbox://session resource
         # carries for step 1: the tool_call, one line.

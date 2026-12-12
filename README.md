@@ -597,7 +597,18 @@ formatted line — with `?before=` / `?after=` in the query string it returns
 a bounded window of consecutive lines around the step instead, the
 same window dict `blackbox transcript` returns, and with `?since=` /
 `?until=` / `?last=` the session is narrowed first, so a step the
-window dropped is not in the session), and `blackbox://session/span/{seq}` (one step as
+window dropped is not in the session; with `?type=` / `?model=` /
+`?tool=` the line and its window are read within only that step
+type's, model's or tool's steps — the same exact name match as the
+record template's filters, through the shared `filter_trace_records`
+after the window, so a filtered read returns the window dict (even
+with no `?before=` / `?after=`), `?before=` / `?after=` count
+neighbours in that slice, `total` is the slice's step count, the
+result names the slice, and a step the filter drops is not in the
+session; at most one filter, the name is checked against the whole
+session before the window, and a type, model or tool the session
+does not have, an empty filter, or more than one filter is an
+error), and `blackbox://session/span/{seq}` (one step as
 a single OTLP span — the step kind as the span name, the step
 number as the span id, start/end times from the record's
 timestamps, and a USD cost attribute on a priced model_call,
@@ -3090,10 +3101,35 @@ and `max_records` counts printed steps, not skipped ones.
   an empty `?type=` / `?model=` / `?tool=`, or more than one
   filter is an INVALID_PARAMS error. Works on `.jsonl` logs
   and `.db` stores, done (v0.127.0).
-  Next: `?type=` / `?model=` / `?tool=` query filters on the
-  `blackbox://session/transcript/{seq}` template, so it
-  serves one step's line and window within the same slice —
-  or the next parity gap the code shows.
+- Transcript template type/model/tool query filters: `?type=` /
+  `?model=` / `?tool=` on the
+  `blackbox://session/transcript/{seq}` template serve one
+  step's line and its `before` / `after` window within only
+  that step type's, model's or tool's steps — the same exact
+  name match as the record/{seq} template's filters, through
+  the shared `filter_trace_records` after the window, so a
+  filtered read returns the window dict (even with no
+  `?before=` / `?after=`), `before` / `after` count
+  consecutive steps within that slice, `total` is the
+  slice's step count, and the result names the slice under
+  its filter kind. At most one of the three filters may be
+  given, since each names one slice, the same rule as the
+  record template. The name is checked against the whole
+  session before the `since` / `until` / `last` window, like
+  the record template, so a window that drops every matching
+  step still leaves a known name; a step the window or the
+  filter drops — including the summary and checkpoint
+  records, which a filtered read never serves — is not in
+  the session. A type, model or tool the session does not
+  have (the summary record is not a step, so its type and
+  its session model do not count), an empty `?type=` /
+  `?model=` / `?tool=`, or more than one filter is an
+  INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
+  stores, done (v0.128.0).
+  Next: `type` / `model` / `tool` arguments on the
+  `blackbox_transcript` tool, so the tool serves the same
+  slice the transcript/{seq} template now does — or the next
+  parity gap the code shows.
 
 ## Layout
 
@@ -3207,5 +3243,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            906 tests, all passing
+tests/            911 tests, all passing
 ```

@@ -76,7 +76,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_errors",
                                  "blackbox_trace", "blackbox_diff",
                                  "blackbox_span", "blackbox_transcript",
-                                 "blackbox_retention",
+                                 "blackbox_show", "blackbox_retention",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -1788,6 +1788,302 @@ class MCPServerTest(unittest.TestCase):
                          {"seq": 0, "tool": "bogus"})
         self.assertIn("bogus", response["error"]["message"])
         response = _call(self.server, 4, "blackbox_transcript",
+                         {"seq": 0, "model": "gpt-5",
+                          "tool": "search"})
+        self.assertIn("cannot be combined",
+                      response["error"]["message"])
+
+
+    def _show(self, msg_id, arguments):
+        response = _call(self.server, msg_id, "blackbox_show",
+                         arguments)
+        self.assertNotIn("error", response)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(response["result"]["content"][0]["text"])
+
+    def _show_tool_seqs(self, result):
+        return [record["seq"] for record in result["records"]]
+
+    def test_show_tool_returns_single_record(self):
+        self._init()
+        self._seed_aggregates_log()
+        result = self._show(2, {"seq": 1})
+        self.assertEqual(result["seq"], 1)
+        self.assertEqual((result["before"], result["after"]), (0, 0))
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["total"], 6)
+        record = result["records"][0]
+        self.assertEqual(record["seq"], 1)
+        self.assertEqual(record["type"], "tool_call")
+        self.assertEqual(record["payload"]["tool"], "search")
+        # The raw record, hash chain included, byte for byte the
+        # record in the log.
+        self.assertEqual(record, load_records(self.path)[1])
+
+    def test_show_tool_agrees_with_record_template_and_show_window(self):
+        self._init()
+        self._seed_aggregates_log()
+        result = self._show(2, {"seq": 0})
+        response = self.server.handle_message(_request(
+            3, "resources/read",
+            {"uri": "blackbox://session/record/0"}))
+        template = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(result["records"], [template])
+        # A window agrees with the template's window and with
+        # the shared show_window the CLI prints.
+        result = self._show(4, {"seq": 2, "before": 1, "after": 2})
+        response = self.server.handle_message(_request(
+            5, "resources/read",
+            {"uri": "blackbox://session/record/2"
+                    "?before=1&after=2"}))
+        self.assertEqual(
+            result,
+            json.loads(response["result"]["contents"][0]["text"]))
+        self.assertEqual(
+            result,
+            show_window(load_records(self.path), 2,
+                        before=1, after=2))
+
+    def test_show_tool_window_around_seq(self):
+        self._init()
+        self._seed_aggregates_log()
+        result = self._show(2, {"seq": 2, "before": 1, "after": 2})
+        self.assertEqual(self._show_tool_seqs(result), [1, 2, 3, 4])
+        self.assertEqual(result["count"], 4)
+        # Clamped at the session's ends: no record before 0,
+        # none after the last.
+        result = self._show(3, {"seq": 0, "before": 5})
+        self.assertEqual(self._show_tool_seqs(result), [0])
+        result = self._show(4, {"seq": 5, "after": 5})
+        self.assertEqual(self._show_tool_seqs(result), [5])
+        # A window of exactly 100 records is allowed.
+        result = self._show(5, {"seq": 2, "before": 50, "after": 49})
+        self.assertEqual(self._show_tool_seqs(result),
+                         [0, 1, 2, 3, 4, 5])
+
+    def test_show_tool_window_narrows_the_session(self):
+        self._init()
+        self._seed_aggregates_log()
+        # Every step was recorded just now, so a window starting
+        # in 2020 keeps the whole session and one ending in 2020
+        # keeps none of it — the step is not in the session.
+        result = self._show(
+            2, {"seq": 0, "since": "2020-01-01T00:00:00Z"})
+        self.assertEqual(result["total"], 6)
+        response = _call(self.server, 3, "blackbox_show",
+                         {"seq": 0, "until": "2020-01-01T00:00:00Z"})
+        self.assertEqual(response["error"]["code"], -32602)
+        result = self._show(4, {"seq": 5, "last": "1h"})
+        self.assertEqual(result["total"], 6)
+
+    def test_show_tool_rejects_bad_arguments(self):
+        self._init()
+        self._seed_aggregates_log()
+        for arguments in (
+                {},  # seq is required
+                {"seq": "2"},  # must be an integer
+                {"seq": True},  # a bool is not an integer
+                {"seq": 2.0},  # a float is not an integer
+                {"seq": 99},  # no such step
+                {"seq": 0, "before": -1},
+                {"seq": 0, "after": -1},
+                {"seq": 0, "before": 1.5},
+                {"seq": 0, "after": "1"},
+                {"seq": 0, "before": 60, "after": 50},  # over 100
+                {"seq": 0, "since": 5},  # must be a string
+                {"seq": 0, "until": ["2020-01-01T00:00:00Z"]},
+                {"seq": 0, "last": 10},
+                {"seq": 0, "since": ""},  # empty is not a timestamp
+                {"seq": 0, "until": ""},
+                {"seq": 0, "last": ""},
+                {"seq": 0, "since": "2026-11-24T01:00:00"},  # no tz
+                {"seq": 0, "last": "10x"},  # not a duration
+                {"seq": 0, "since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"seq": 0, "last": "10m",
+                 "since": "2026-11-24T01:00:00Z"},
+                {"seq": 0, "last": "10m",
+                 "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = _call(self.server, 2, "blackbox_show",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_show_tool_shows_summary_record_unfiltered(self):
+        self._init()
+        self._seed_aggregates_log()
+        # Closing the server writes the summary record (seq 6):
+        # bookkeeping, not a step, but a record in the log, so
+        # the unfiltered tool shows it, like `blackbox show` —
+        # unlike the span and transcript tools.
+        self.server.close()
+        result = self._show(2, {"seq": 6})
+        self.assertEqual(result["total"], 7)  # 6 steps + summary
+        self.assertEqual(result["records"][0]["type"], "summary")
+        result = self._show(3, {"seq": 5, "after": 1})
+        self.assertEqual(self._show_tool_seqs(result), [5, 6])
+
+    def test_show_tool_is_read_only(self):
+        self._init()
+        self._seed_aggregates_log()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        self._show(2, {"seq": 2, "before": 1, "after": 1})
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_show_tool_type_filter_window_within_slice(self):
+        self._init()
+        self._seed_aggregates_log()
+        # The tool advertises the three filter arguments.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        show = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_show")
+        properties = show["inputSchema"]["properties"]
+        for kind in ("type", "model", "tool"):
+            self.assertEqual(properties[kind]["type"], "string")
+        self.assertEqual(show["inputSchema"]["required"], ["seq"])
+        # With type=model_call only steps 0 and 3 are in the
+        # session, so before/after count neighbours within that
+        # slice: the tool steps between them are skipped, and
+        # total is the slice's step count — the same window the
+        # record/{seq} template's ?type= filter serves.
+        result = self._show(
+            3, {"seq": 3, "type": "model_call",
+                "before": 1, "after": 1})
+        self.assertEqual(result["type"], "model_call")
+        self.assertEqual(self._show_tool_seqs(result), [0, 3])
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["total"], 2)
+        result = self._show(
+            4, {"seq": 1, "type": "tool_call", "after": 1})
+        self.assertEqual(self._show_tool_seqs(result), [1, 4])
+        self.assertEqual(result["total"], 2)
+        response = self.server.handle_message(_request(
+            5, "resources/read",
+            {"uri": "blackbox://session/record/3"
+                    "?type=model_call&before=1"}))
+        template = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(
+            self._show(6, {"seq": 3, "type": "model_call",
+                           "before": 1}),
+            template)
+
+    def test_show_tool_model_and_tool_filters(self):
+        self._init()
+        self._seed_aggregates_log()
+        # model=gpt-5 keeps only step 0, the same raw record the
+        # unfiltered tool returns for it.
+        result = self._show(2, {"seq": 0, "model": "gpt-5"})
+        self.assertEqual(result["model"], "gpt-5")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["records"],
+                         self._show(3, {"seq": 0})["records"])
+        # Clamped at the slice's ends, like the session's.
+        result = self._show(
+            4, {"seq": 3, "model": "other-model",
+                "before": 5, "after": 5})
+        self.assertEqual(self._show_tool_seqs(result), [3])
+        self.assertEqual(result["total"], 1)
+        # tool=search keeps the call and its result; tool=fetch
+        # the fetch pair.
+        result = self._show(
+            5, {"seq": 2, "tool": "search", "before": 1})
+        self.assertEqual(result["tool"], "search")
+        self.assertEqual(self._show_tool_seqs(result), [1, 2])
+        self.assertEqual(result["total"], 2)
+        result = self._show(
+            6, {"seq": 4, "tool": "fetch", "after": 1})
+        self.assertEqual(self._show_tool_seqs(result), [4, 5])
+
+    def test_show_tool_filter_drops_step(self):
+        self._init()
+        self._seed_aggregates_log()
+        # A step the filter drops is not in the session, like
+        # one the time window dropped — and so is the summary
+        # record, which a filtered read never serves even
+        # though the unfiltered tool shows it.
+        for arguments in ({"seq": 1, "type": "model_call"},
+                          {"seq": 0, "tool": "search"},
+                          {"seq": 2, "model": "gpt-5"},
+                          {"seq": 3, "tool": "fetch"}):
+            response = _call(self.server, 2, "blackbox_show",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+            self.assertIn("no step %d" % arguments["seq"],
+                          response["error"]["message"])
+        self.server.close()  # writes the summary record, seq 6
+        response = _call(self.server, 3, "blackbox_show",
+                         {"seq": 6, "type": "model_call"})
+        self.assertEqual(response["error"]["code"], -32602)
+
+    def test_show_tool_filter_window(self):
+        self._init()
+        self._seed_aggregates_log()
+        # The name is checked against the whole session before
+        # the window, like the record/{seq} template: a window
+        # dropping every matching step leaves a known name (the
+        # step is then not in the session, not an unknown tool),
+        # and last=1h keeps the just-recorded steps.
+        response = _call(self.server, 2, "blackbox_show",
+                         {"seq": 1, "tool": "search",
+                          "until": "2020-01-01T00:00:00Z"})
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("no step 1", response["error"]["message"])
+        result = self._show(
+            3, {"seq": 1, "tool": "search", "after": 1,
+                "last": "1h"})
+        self.assertEqual(self._show_tool_seqs(result), [1, 2])
+        result = self._show(
+            4, {"seq": 3, "type": "model_call", "before": 1,
+                "since": "2020-01-01T00:00:00Z"})
+        self.assertEqual(self._show_tool_seqs(result), [0, 3])
+
+    def test_show_tool_filter_rejects_bad_arguments(self):
+        self._init()
+        self._seed_aggregates_log()
+        # Closing writes the summary record: its type is not a
+        # step type the session has, so type=summary is unknown.
+        self.server.close()
+        for arguments in (
+                {"seq": 0, "type": "model_call",
+                 "model": "gpt-5"},  # one slice only
+                {"seq": 0, "type": "tool_call", "tool": "search"},
+                {"seq": 0, "model": "gpt-5", "tool": "search"},
+                {"seq": 0, "type": ""},  # empty name
+                {"seq": 0, "model": ""},
+                {"seq": 0, "tool": ""},
+                {"seq": 0, "type": 5},  # must be a string
+                {"seq": 0, "model": ["gpt-5"]},
+                {"seq": 0, "tool": True},
+                {"seq": 0, "type": "bogus"},  # no such type
+                {"seq": 0, "type": "summary"},
+                {"seq": 0, "model": "bogus"},  # no such model
+                {"seq": 0, "tool": "bogus"},  # no such tool
+                # The match is exact, like the record template's
+                # filters, not the query tool's case-insensitive
+                # one.
+                {"seq": 0, "type": "Model_Call"},
+                {"seq": 0, "model": "GPT-5"},
+                {"seq": 1, "tool": "Search"},
+                {"seq": 1, "tool": "search",
+                 "since": "not-a-time"},  # bad window, known name
+                {"seq": 1, "tool": "search", "last": "1h",
+                 "since": "2026-11-24T01:00:00Z"},
+        ):
+            response = _call(self.server, 2, "blackbox_show",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        response = _call(self.server, 3, "blackbox_show",
+                         {"seq": 0, "tool": "bogus"})
+        self.assertIn("bogus", response["error"]["message"])
+        response = _call(self.server, 4, "blackbox_show",
                          {"seq": 0, "model": "gpt-5",
                           "tool": "search"})
         self.assertIn("cannot be combined",

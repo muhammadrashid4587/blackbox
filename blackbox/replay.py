@@ -250,7 +250,7 @@ def show_window(records, seq, before=0, after=0, last=None,
 
     The record for step `seq` — the same record `session_record`
     returns for the blackbox://session/record/{seq} template, so the
-    CLI and the template always agree — plus, with `before` /
+    CLI, the template and the `blackbox_show` MCP tool always agree — plus, with `before` /
     `after`, the consecutive records around it, in log order,
     clamped at the session's ends. With no `before` / `after` that
     is just the one record. With `since` / `until` / `last` the
@@ -260,7 +260,8 @@ def show_window(records, seq, before=0, after=0, last=None,
     `type`, `model` or `tool` only that step type's, model's or
     tool's steps are kept after the window — the same exact name
     match as the record/{seq} template's `?type=` / `?model=` /
-    `?tool=` filters, through the shared `filter_trace_records`,
+    `?tool=` filters and the `blackbox_show` tool's arguments,
+    through the shared `filter_trace_records`,
     so `before` / `after` count neighbours in that slice, `total`
     is the slice's step count, the result names the slice under
     its filter kind, and a step the filter drops is not in the

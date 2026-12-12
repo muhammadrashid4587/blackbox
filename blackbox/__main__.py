@@ -394,7 +394,8 @@ def main(argv=None):
         "show", help="print one step's raw record, or a window of "
         "records around it: the same record the "
         "blackbox://session/record/{seq} MCP resource template "
-        "serves, so the record is readable without an MCP client")
+        "serves and the blackbox_show MCP tool returns, so the "
+        "record is readable without an MCP client")
     p_show.add_argument("logfile")
     p_show.add_argument("seq", type=int, help="step number to print")
     p_show.add_argument("--before", type=int, default=0,
@@ -411,8 +412,10 @@ def main(argv=None):
                         "window within only one step type's steps "
                         "— the same slice the "
                         "blackbox://session/record/{seq}?type= "
-                        "filter returns, so the command and the "
-                        "template always agree; --before / --after "
+                        "filter and the blackbox_show tool's type "
+                        "argument return, so the command, the "
+                        "template and the tool always agree; "
+                        "--before / --after "
                         "count neighbours in that slice; a type "
                         "the session does not have is an error; "
                         "cannot be combined with --model or --tool")
@@ -420,8 +423,10 @@ def main(argv=None):
                         "window within only one model's steps "
                         "— the same slice the "
                         "blackbox://session/record/{seq}?model= "
-                        "filter returns, so the command and the "
-                        "template always agree; --before / --after "
+                        "filter and the blackbox_show tool's model "
+                        "argument return, so the command, the "
+                        "template and the tool always agree; "
+                        "--before / --after "
                         "count neighbours in that slice; a model "
                         "the session does not have is an error; "
                         "cannot be combined with --type or --tool")
@@ -429,8 +434,10 @@ def main(argv=None):
                         "window within only one tool's steps "
                         "— the same slice the "
                         "blackbox://session/record/{seq}?tool= "
-                        "filter returns, so the command and the "
-                        "template always agree; --before / --after "
+                        "filter and the blackbox_show tool's tool "
+                        "argument return, so the command, the "
+                        "template and the tool always agree; "
+                        "--before / --after "
                         "count neighbours in that slice; a tool "
                         "the session does not have is an error; "
                         "cannot be combined with --type or --model")

@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes thirteen tools: `blackbox_record` (append one step — same
+exposes fourteen tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back),
 `blackbox_query` (filter the session's steps — by type, model,
@@ -391,6 +391,39 @@ over 100 steps, a bad bound, a reversed window, `--last` combined
 with `--since` / `--until`, or a wrongly typed argument is an
 INVALID_PARAMS error, the tool-call analogue of the CLI's exit
 code 2; read-only, it removes or changes nothing), and
+`blackbox_show` (one step's raw record as JSON —
+the same record the `blackbox://session/record/{seq}` template
+serves and `blackbox show` prints, hash chain included, through
+the shared `show_window` from `replay.py`, so the tool, the
+template and the command always agree, field for field — or with
+`before` / `after` a bounded window of consecutive records
+around it, in log order, clamped at the session's ends and at
+most 100 records; with `since` / `until` / `last` only the steps
+in that window, the same window as `blackbox show`, so a step the
+window dropped is not in the session; with `type` / `model` /
+`tool` the record and its window are read within only that step
+type's, model's or tool's steps — the same exact name match as
+the `blackbox://session/record/{seq}` template's `?type=` /
+`?model=` / `?tool=` filters, through the shared
+`filter_trace_records` after the window, so `before` / `after`
+count neighbours in that slice, `total` is the slice's step
+count, the result names the slice under its filter kind, and a
+step the filter drops is not in the session; at most one of the
+three filters may be given, the name is checked against the
+whole session before the window like the template, and a type,
+model or tool the session does not have (the summary record is
+not a step, so its type and its session model do not count), an
+empty filter, or more than one filter is an error; unfiltered,
+the window is over all records, so the summary and checkpoint
+records can be shown too — they are records in the log, even
+though they are bookkeeping, not steps — while a filtered read
+never serves them; a missing `seq`, a `seq` that is not an
+integer, a step the session does not have, a negative `before` /
+`after`, a window over 100 records, a bad bound, a reversed
+window, `--last` combined with `--since` / `--until`, or a
+wrongly typed argument is an INVALID_PARAMS error, the tool-call
+analogue of the CLI's exit code 2; read-only, it removes or
+changes nothing), and
 `blackbox_retention` (the session's retention state as JSON —
 whether an earlier compaction removed records and what the
 checkpoint certifies about them, how many steps are in the log
@@ -611,7 +644,8 @@ same window as `blackbox costs`, so a model or tool with no
 steps in the window is not in the session), `blackbox://session/record/{seq}` (one step's raw
 record — with `?before=` / `?after=` in the query string it returns
 a bounded window of consecutive records around the step instead, the
-same window dict `blackbox show` returns, and with `?since=` /
+same window dict `blackbox show` returns and the
+`blackbox_show` tool returns, and with `?since=` /
 `?until=` / `?last=` the session is narrowed first, so a step the
 window dropped is not in the session; with `?type=` / `?model=` /
 `?tool=` the record and its window are read within only that step
@@ -3370,12 +3404,38 @@ and `max_records` counts printed steps, not skipped ones.
   model do not count), an empty name, or more than one
   filter is an error, exit code 2. Works on `.jsonl`
   logs and `.db` stores, done (v0.134.0).
-  Next: a `blackbox_show` MCP tool, so a client can read
-  one step's raw record and its window — with the same
-  `before` / `after` / `since` / `until` / `last` /
-  `type` / `model` / `tool` arguments the span and
-  transcript tools take — without reading the record
-  template — or the next parity gap the code shows.
+- MCP show tool: `blackbox_show` returns one step's raw
+  record and its `before` / `after` window as JSON — the
+  same window dict `blackbox show --json` prints and the
+  `blackbox://session/record/{seq}` template serves,
+  through the shared `show_window`, so the tool, the
+  command and the template always agree, field for field,
+  and a client no longer has to read the record template
+  to see one step. It takes the same `since` / `until` /
+  `last` window and `type` / `model` / `tool` slice
+  arguments the span and transcript tools take, with the
+  same exact name match, the name checked against the
+  whole session before the window, `total` the slice's
+  step count and the result naming the slice; at most one
+  filter, and a type, model or tool the session does not
+  have (the summary record is not a step, so its type and
+  its session model do not count), an empty name, or more
+  than one filter is an INVALID_PARAMS error. Unfiltered,
+  the window is over all records, so the summary and
+  checkpoint records can be shown too, like the command;
+  a filtered read never serves them. A missing or
+  non-integer `seq`, a step the session does not have, a
+  negative `before` / `after`, a window over 100 records,
+  a bad bound, a reversed window, `last` combined with
+  `since` / `until`, or a wrongly typed argument is an
+  INVALID_PARAMS error, the tool-call analogue of the
+  CLI's exit code 2. Works on `.jsonl` logs and `.db`
+  stores, done (v0.135.0).
+  Next: a `blackbox_watch` MCP tool, so a client can poll
+  for the steps recorded after a given `seq` — the
+  request/response form of `blackbox watch`, with the same
+  `type` / `model` / `tool` / errors-only filters — or
+  the next parity gap the code shows.
 
 ## Layout
 
@@ -3387,7 +3447,8 @@ blackbox/
   costs.py        per-model cost tracking: list prices, cost math
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
-                  transcript / retention tools, session resources, resource
+                  transcript / show / retention tools, session
+                  resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
                   type's, one tool's or one model's error steps, one model's
@@ -3476,7 +3537,8 @@ blackbox/
                   the record template and the `blackbox show`
                   command; `show_window` builds a bounded window
                   of records around one step, shared by the
-                  `blackbox show` command and the
+                  `blackbox show` command, the blackbox_show MCP
+                  tool and the
                   blackbox://session/record/{seq} template,
                   with --type / --model / --tool slice filters)
   __main__.py     CLI: verify | replay | diff | mcp | record | otel
@@ -3497,5 +3559,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            950 tests, all passing
+tests/            962 tests, all passing
 ```

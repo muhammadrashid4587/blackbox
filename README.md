@@ -990,6 +990,26 @@ session does not have is an empty match, not an error. An empty
 or wrongly typed filter, a non-finite `min_cost`, a bad bound,
 a reversed window, or `last` combined with `since` / `until`
 is an INVALID_PARAMS error.
+A twelfth prompt, `summarize_verify`, hands the client a prompt
+for the session's hash-chain verification: whether the chain is
+intact, or the first broken record and why — the same shared
+`verify` the `blackbox_verify` tool returns and `blackbox verify`
+prints, so the prompt, the tool and the command always agree,
+headline and full result (`ok`, `records`, `first_bad_seq`,
+`error`, and for a compacted log `compacted` and
+`checkpoint_hash`). It takes no arguments — the whole log is
+verified, and any argument is an INVALID_PARAMS error. The
+prompt says what verification replays (seq as position,
+`prev_hash` linkage, the recomputed hash, the summary's event
+count, torn lines), that records after `first_bad_seq` were not
+cleared, that a log with no summary still verifies (the run
+never closed cleanly, which is not tampering), that an empty
+log verifies with zero records, and that a checkpoint's
+removed records are gone and cannot be re-verified. It carries
+the verification result only, no transcript, so it still works
+on a log too broken to replay; a tampered or torn log is a FAIL
+in the prompt, not a prompt error. Works on `.jsonl` logs and
+`.db` stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -3645,10 +3665,29 @@ and `max_records` counts printed steps, not skipped ones.
   wrongly typed filter, a non-finite `min_cost`, a bad bound,
   a reversed window, or `last` combined with `since` /
   `until` is an INVALID_PARAMS error. Done (v0.140.0).
+- MCP summarize_verify prompt: a twelfth prompt template over
+  the session's hash-chain verification — intact, or the first
+  broken record and why — through the shared `verify`, so the
+  prompt, the `blackbox_verify` tool and `blackbox verify`
+  always agree, headline (including the compacted-log suffix)
+  and full result (`ok`, `records`, `first_bad_seq`, `error`,
+  `compacted`, `checkpoint_hash`). No arguments: the whole log
+  is verified, and any argument is an INVALID_PARAMS error.
+  The prompt says what verification replays (seq as position,
+  `prev_hash` linkage, the recomputed hash, the summary's
+  event count, torn lines), that records after
+  `first_bad_seq` were not cleared, that no summary still
+  verifies (never closed cleanly is not tampering), that an
+  empty log verifies with zero records, and that a
+  checkpoint's removed records cannot be re-verified. It
+  carries the result only, no transcript, so it works on a
+  log too broken to replay; a tampered or torn log is a FAIL
+  in the prompt, not a prompt error. Works on `.jsonl` logs
+  and `.db` stores, done (v0.141.0).
   Next: the next parity gap the code shows — e.g. `since` /
   `until` / `last` parity wherever a tool still lacks it, or
   a prompt over the remaining report with no prompt yet
-  (verify, replay/transcript, span, show).
+  (replay/transcript, span, show).
 
 ## Layout
 
@@ -3674,7 +3713,8 @@ blackbox/
                   summarize_sampling, summarize_trace,
                   summarize_diff, summarize_retention,
                   summarize_aggregates, summarize_errors,
-                  summarize_watch and summarize_query prompts,
+                  summarize_watch, summarize_query and
+                  summarize_verify prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined

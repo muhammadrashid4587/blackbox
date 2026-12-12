@@ -427,6 +427,12 @@ templates, and ten prompts:
                               time window as the blackbox_watch
                               tool, and the cursor to poll from
                               next
+    summarize_query           a prompt template for summarising the
+                              steps matching a query: the same
+                              filter as the blackbox_query tool
+    summarize_verify          a prompt template for summarising the
+                              session's hash-chain verification:
+                              intact, or the first broken record
 
 Start it from the CLI:
 
@@ -2550,6 +2556,16 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_verify",
+        "description": ("Summarise the recorded session's "
+                        "hash-chain verification: whether the "
+                        "chain is intact, or the first broken "
+                        "record and why. Takes no arguments; "
+                        "the whole log is verified, like "
+                        "blackbox_verify and `blackbox verify`."),
+        "arguments": [],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -2756,6 +2772,37 @@ SUMMARIZE_QUERY_PROMPT = (
     "has no cost, never a guessed number, so it never matches "
     "min_cost. Asking for this prompt changes nothing.{scope}\n\n"
     "Query matches:\n{matches}"
+)
+
+SUMMARIZE_VERIFY_PROMPT = (
+    "Summarise the verification of this blackbox session: whether "
+    "its hash chain is intact, and if not, where it first breaks "
+    "and what that means. The result below is the shared "
+    "`verify` — the same check the blackbox_verify tool returns "
+    "and `blackbox verify` prints, so the prompt, the tool and "
+    "the command always agree. Verification replays the chain "
+    "from scratch: every record's seq is its position in the "
+    "log, its prev_hash is the previous record's hash (64 zeros "
+    "for the first), its stored hash equals the hash recomputed "
+    "from its content, and a trailing summary's event count "
+    "matches the records before it; an unparseable line is a "
+    "torn write from a crashed recording. Say plainly whether "
+    "the log can be trusted as recorded. On a failure, "
+    "first_bad_seq is the first problem found and records after "
+    "it were not cleared by this check, so do not vouch for "
+    "them; a hash mismatch means that record was modified after "
+    "writing, and a summary count mismatch means records are "
+    "missing. A log with no summary still verifies — it only "
+    "means the run never closed cleanly, which is not "
+    "tampering — and an empty log verifies with zero records. "
+    "A compacted log starts from a checkpoint: the records it "
+    "removed are gone and cannot be re-verified, only the "
+    "checkpoint's count and head hash certify them, so say so "
+    "where it matters. This prompt carries the verification "
+    "result only, no transcript, so it still works on a log "
+    "too broken to replay. Asking for this prompt changes "
+    "nothing.\n\n"
+    "Verification:\n{verification}"
 )
 
 
@@ -7430,6 +7477,34 @@ class MCPServer:
                               "cannot read session: %s" % exc)
             text = SUMMARIZE_QUERY_PROMPT.format(scope=scope,
                                                  matches=matches)
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_verify":
+            if arguments:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_verify takes no arguments: the "
+                    "whole log is verified, like blackbox_verify")
+            result = verify(self.log_path)
+            if result["ok"]:
+                headline = ("OK: %d records, hash chain intact"
+                            % result["records"])
+                if result.get("compacted"):
+                    headline += (
+                        " (compacted log: %d records removed, "
+                        "checkpoint %s)"
+                        % (result["compacted"],
+                           result["checkpoint_hash"][:12]))
+            else:
+                headline = "FAIL: %s" % result["error"]
+            verification = headline + "\n" + json.dumps(
+                result, indent=2, sort_keys=True)
+            text = SUMMARIZE_VERIFY_PROMPT.format(
+                verification=verification)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

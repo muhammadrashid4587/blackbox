@@ -6728,7 +6728,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_trace", "summarize_diff",
                           "summarize_retention",
                           "summarize_aggregates", "summarize_errors",
-                          "summarize_watch", "summarize_query"])
+                          "summarize_watch", "summarize_query",
+                          "summarize_verify"])
         self.assertEqual(prompts[0]["arguments"][0]["name"], "focus")
         self.assertFalse(prompts[0]["arguments"][0]["required"])
         self.assertEqual(
@@ -6770,6 +6771,7 @@ class MCPServerTest(unittest.TestCase):
             ["type", "model", "tool", "errors_only", "min_tokens",
              "min_cost", "since", "until", "last"])
         self.assertFalse(prompts[10]["arguments"][0]["required"])
+        self.assertEqual(prompts[11]["arguments"], [])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -8968,6 +8970,106 @@ class MCPServerTest(unittest.TestCase):
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
+
+    def _prompt_verify(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_verify",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_verify_intact(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_verify(2, {})
+        self.assertIn("OK: 3 records, hash chain intact", text)
+        self.assertIn('"ok": true', text)
+        self.assertIn('"records": 3', text)
+        self.assertIn('"first_bad_seq": null', text)
+        self.assertIn('"compacted": 0', text)
+        self.assertIn("no summary still verifies", text)
+        self.assertIn("no transcript", text)
+        # Agrees with the tool and the shared verify().
+        response = _call(self.server, 3, "blackbox_verify", {})
+        self.assertIn("OK: 3 records, hash chain intact",
+                      response["result"]["content"][0]["text"])
+        self.assertEqual(verify(self.path)["records"], 3)
+        # A closed log verifies with its summary counted.
+        self.server.close()
+        text = self._prompt_verify(4, {})
+        self.assertIn("OK: 4 records, hash chain intact", text)
+
+    def test_prompts_get_summarize_verify_empty_log(self):
+        self._init()
+        text = self._prompt_verify(2, {})
+        self.assertIn("OK: 0 records, hash chain intact", text)
+        self.assertIn("an empty log verifies with zero records",
+                      text)
+
+    def test_prompts_get_summarize_verify_tampered(self):
+        # A modified record is a FAIL naming the first bad seq,
+        # not a prompt error — and no transcript is needed, so
+        # the prompt works on a log too broken to replay.
+        self._init()
+        self._seed_query_log()
+        with open(self.path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        record = json.loads(lines[1])
+        record["payload"]["prompt"] = "tampered"
+        lines[1] = json.dumps(record)
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        text = self._prompt_verify(2, {})
+        self.assertIn("FAIL: hash mismatch at seq 1", text)
+        self.assertIn('"ok": false', text)
+        self.assertIn('"first_bad_seq": 1', text)
+        self.assertIn("records after", text)
+        self.assertEqual(verify(self.path)["first_bad_seq"], 1)
+        response = _call(self.server, 3, "blackbox_verify", {})
+        self.assertTrue(response["result"]["isError"])
+        self.assertIn("FAIL: hash mismatch at seq 1",
+                      response["result"]["content"][0]["text"])
+
+    def test_prompts_get_summarize_verify_torn_line(self):
+        self._init()
+        self._seed_query_log()
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write('{"seq": 3, "type": "note", "payl')
+        text = self._prompt_verify(2, {})
+        self.assertIn("FAIL: unparseable line at position 3", text)
+        self.assertIn('"first_bad_seq": 3', text)
+        self.assertIn("torn write", text)
+
+    def test_prompts_get_summarize_verify_compacted(self):
+        self._init()
+        self._record_session()
+        self.server.close()
+        from blackbox.compact import compact_log
+        result = compact_log(self.path, keep_n=2)
+        self.assertEqual(result["compacted"], 2)
+        self.server = MCPServer(self.path, task="mcp test")
+        self._init()
+        text = self._prompt_verify(2, {})
+        self.assertIn("hash chain intact (compacted log: "
+                      "2 records removed, checkpoint ", text)
+        self.assertIn('"compacted": 2', text)
+        self.assertIn("cannot be re-verified", text)
+        self.assertEqual(verify(self.path)["compacted"], 2)
+
+    def test_prompts_get_summarize_verify_rejects_arguments(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"focus": "errors"}, {"since": "x"},
+                          {"limit": 1}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_verify",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+            self.assertIn("takes no arguments",
+                          response["error"]["message"])
 
     def test_resources_read_before_initialize_is_rejected(self):
         response = self.server.handle_message(

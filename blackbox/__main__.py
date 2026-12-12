@@ -18,6 +18,7 @@
     python -m blackbox transcript data/run.jsonl 1 --before 1 --after 1
     python -m blackbox transcript data/run.jsonl 1 --tool search  # one slice
     python -m blackbox show data/run.jsonl 1  # one step's raw record
+    python -m blackbox show data/run.jsonl 1 --tool search  # one slice
     python -m blackbox watch data/run.jsonl  # tail a live log
     python -m blackbox watch data/run.jsonl --type tool_call --errors-only
     python -m blackbox watch data/run.jsonl --since 2026-11-24T01:00:00Z --until 2026-11-24T02:00:00Z
@@ -406,6 +407,33 @@ def main(argv=None):
                         help="print the record as JSON instead of a "
                         "report (with --before / --after / --since / "
                         "--until / --last, the window as JSON)")
+    p_show.add_argument("--type", help="read the record and its "
+                        "window within only one step type's steps "
+                        "— the same slice the "
+                        "blackbox://session/record/{seq}?type= "
+                        "filter returns, so the command and the "
+                        "template always agree; --before / --after "
+                        "count neighbours in that slice; a type "
+                        "the session does not have is an error; "
+                        "cannot be combined with --model or --tool")
+    p_show.add_argument("--model", help="read the record and its "
+                        "window within only one model's steps "
+                        "— the same slice the "
+                        "blackbox://session/record/{seq}?model= "
+                        "filter returns, so the command and the "
+                        "template always agree; --before / --after "
+                        "count neighbours in that slice; a model "
+                        "the session does not have is an error; "
+                        "cannot be combined with --type or --tool")
+    p_show.add_argument("--tool", help="read the record and its "
+                        "window within only one tool's steps "
+                        "— the same slice the "
+                        "blackbox://session/record/{seq}?tool= "
+                        "filter returns, so the command and the "
+                        "template always agree; --before / --after "
+                        "count neighbours in that slice; a tool "
+                        "the session does not have is an error; "
+                        "cannot be combined with --type or --model")
     p_show.add_argument("--last", help="keep steps from the last "
                         "this long, e.g. 10m, 2h, 1d, 1h30m "
                         "(the same relative window as query --last)")
@@ -1014,18 +1042,25 @@ def main(argv=None):
                                  after=args.after,
                                  last=args.last,
                                  since=args.since,
-                                 until=args.until)
+                                 until=args.until,
+                                 type=args.type,
+                                 model=args.model,
+                                 tool=args.tool)
         except ValueError as exc:
             # A missing step, a negative --before / --after, a
             # window over 100 records, a bad --since / --until /
-            # --last value, --since after --until, or --last
-            # combined with --since / --until.
+            # --last value, --since after --until, --last
+            # combined with --since / --until, a type, model or
+            # tool the session does not have, or more than one
+            # of --type / --model / --tool.
             print("show: %s" % exc, file=sys.stderr)
             return 2
         if args.as_json:
             if (args.before == 0 and args.after == 0
                     and args.last is None and args.since is None
-                    and args.until is None):
+                    and args.until is None
+                    and args.type is None and args.model is None
+                    and args.tool is None):
                 # The same JSON the
                 # blackbox://session/record/{seq} template serves,
                 # byte for byte, so the command and the template

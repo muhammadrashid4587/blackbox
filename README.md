@@ -3339,6 +3339,43 @@ and `max_records` counts printed steps, not skipped ones.
   the same slice the record template and the
   `blackbox_trace` tool now do — or the next parity
   gap the code shows.
+- Show CLI type/model/tool filters: `--type` / `--model` /
+  `--tool` on the `blackbox show` CLI command serve one
+  step's raw record and its `--before` / `--after` window
+  within only that step type's, model's or tool's steps —
+  the same exact name match as the
+  `blackbox://session/record/{seq}` template's `?type=` /
+  `?model=` / `?tool=` filters, through the shared
+  `show_window` (now taking the three filters) and
+  `filter_trace_records` after the `--since` / `--until` /
+  `--last` window, so `--before` / `--after` count
+  consecutive steps within that slice, `total` is the
+  slice's step count, and the `--json` window names the
+  slice under its filter kind (a filtered read prints the
+  window dict even with no `--before` / `--after`, like
+  the template). The filter only selects steps: each
+  record is still the unfiltered raw record, hash chain
+  included, byte for byte, and the command agrees with
+  the template. At most one of the three flags may be
+  given, since each names one slice. The name is checked
+  against the whole session before the `--since` /
+  `--until` / `--last` window, like the template, so a
+  window that drops every matching step still leaves a
+  known name; a step the window or the filter drops —
+  including the summary and checkpoint records, which a
+  filtered read never serves (the unfiltered command
+  still shows them) — is not in the session. A type,
+  model or tool the session does not have (the summary
+  record is not a step, so its type and its session
+  model do not count), an empty name, or more than one
+  filter is an error, exit code 2. Works on `.jsonl`
+  logs and `.db` stores, done (v0.134.0).
+  Next: a `blackbox_show` MCP tool, so a client can read
+  one step's raw record and its window — with the same
+  `before` / `after` / `since` / `until` / `last` /
+  `type` / `model` / `tool` arguments the span and
+  transcript tools take — without reading the record
+  template — or the next parity gap the code shows.
 
 ## Layout
 
@@ -3440,7 +3477,8 @@ blackbox/
                   command; `show_window` builds a bounded window
                   of records around one step, shared by the
                   `blackbox show` command and the
-                  blackbox://session/record/{seq} template)
+                  blackbox://session/record/{seq} template,
+                  with --type / --model / --tool slice filters)
   __main__.py     CLI: verify | replay | diff | mcp | record | otel
                   | export | metrics | tail-sample | query | trace
                   | compact | aggregates | costs | span | watch | show
@@ -3459,5 +3497,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            941 tests, all passing
+tests/            950 tests, all passing
 ```

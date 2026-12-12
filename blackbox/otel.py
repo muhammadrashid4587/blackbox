@@ -87,7 +87,7 @@ from .aggregates import _window_records
 from .costs import cost_for
 from .query import _parse_record_ts
 from .replay import load_records
-from .trace import link_parents
+from .trace import filter_trace_records, link_parents
 
 SERVICE_NAME = "blackbox"
 SCOPE_NAME = "blackbox"
@@ -378,7 +378,8 @@ MAX_SPAN_WINDOW = 100
 
 
 def span_window(records, seq, before=0, after=0, last=None,
-                since=None, until=None, now=None, causal=False):
+                since=None, until=None, now=None, causal=False,
+                type=None, model=None, tool=None):
     """One step as a single OTLP span, or a bounded window of
     consecutive spans around it.
 
@@ -391,7 +392,24 @@ def span_window(records, seq, before=0, after=0, last=None,
     the session is narrowed first through the shared
     `_window_records`, the same window as `blackbox trace` and
     the trace resource, so a step the window dropped is not in
-    the session. With causal=True each span's parent comes from
+    the session. With `type`, `model` or `tool` only that step
+    type's, model's or tool's steps are kept after the window —
+    the same exact name match as the span/{seq} template's
+    `?type=` / `?model=` / `?tool=` filters and the
+    `blackbox_span` tool's arguments, through the shared
+    `filter_trace_records`, so `before` / `after` count
+    neighbours in that slice, `total` is the slice's step count,
+    the result names the slice under its filter kind, and a step
+    the filter drops is not in the session; at most one of the
+    three may be given, since each names one slice. The name is
+    checked against the whole session before the window, like
+    the template and the tool, so a window that drops every
+    matching step still leaves a known name. The filter only
+    selects steps: each span is still built by `session_span`
+    from the windowed session, so its trace id, end time (the
+    next step in the log, not the next step in the slice) and
+    causal parent are the unfiltered span's, byte for byte.
+    With causal=True each span's parent comes from
     the causal trace reconstruction (`trace.link_parents`,
     computed on the windowed session) instead of the hash chain
     — the same parent-child tree `blackbox trace` prints for the
@@ -405,7 +423,10 @@ def span_window(records, seq, before=0, after=0, last=None,
     never in a window. A negative `before` / `after`, a window
     over 100 spans, a step the session does not have, a bad
     bound, a reversed window, --last combined with --since /
-    --until, or a step with no usable timestamp raises
+    --until, a type, model or tool the session does not have
+    (the summary record is not a step, so its type and its
+    session model do not count), an empty filter name, more
+    than one filter, or a step with no usable timestamp raises
     ValueError.
     """
     for flag, value in (("before", before), ("after", after)):
@@ -414,10 +435,28 @@ def span_window(records, seq, before=0, after=0, last=None,
     if before + after + 1 > MAX_SPAN_WINDOW:
         raise ValueError("span window is at most %d steps "
                          "(before + after + 1)" % MAX_SPAN_WINDOW)
+    filters = [(kind, name) for kind, name in
+               (("type", type), ("model", model), ("tool", tool))
+               if name is not None]
+    if len(filters) > 1:
+        raise ValueError(
+            "--type, --model and --tool cannot be combined")
+    kind = name = None
+    if filters:
+        kind, name = filters[0]
+        known = any(
+            record.get("type") != "summary"
+            for record in filter_trace_records(records, kind, name))
+        if not name or not known:
+            raise ValueError("no %s %r in this session"
+                             % (kind, name))
     records = _window_records(records, last=last, since=since,
                               until=until, now=now)
     steps = [r for r in records
              if r["type"] not in ("summary", "checkpoint")]
+    if kind is not None:
+        steps = [r for r in filter_trace_records(records, kind, name)
+                 if r["type"] not in ("summary", "checkpoint")]
     index = next((i for i, r in enumerate(steps)
                   if r["seq"] == seq), None)
     if index is None:
@@ -426,13 +465,16 @@ def span_window(records, seq, before=0, after=0, last=None,
     parents = link_parents(records) if causal else None
     spans = [session_span(records, r["seq"], causal=causal,
                           parents=parents) for r in window]
-    return {"seq": seq,
-            "before": before,
-            "after": after,
-            "causal": causal,
-            "count": len(spans),
-            "total": len(steps),
-            "spans": spans}
+    result = {"seq": seq,
+              "before": before,
+              "after": after,
+              "causal": causal,
+              "count": len(spans),
+              "total": len(steps),
+              "spans": spans}
+    if kind is not None:
+        result[kind] = name
+    return result
 
 
 def _iso_from_nanos(nanos):

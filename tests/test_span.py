@@ -527,6 +527,168 @@ class SpanCausalCliTest(unittest.TestCase):
                         ["boolValue"])
 
 
+class SpanFilterCliTest(unittest.TestCase):
+    """`blackbox span --type / --model / --tool`: the span and its
+    window read within only that slice's steps — the same slice
+    the blackbox_span MCP tool's type/model/tool arguments and
+    the span/{seq} template's ?type= / ?model= / ?tool= filters
+    serve, through the shared span_window / filter_trace_records,
+    so the command, the tool and the template always agree."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "run.jsonl")
+        # The session model names no step: only the summary
+        # carries it, so --model must not count it.
+        with Recorder(self.path, task="t",
+                      model="session-only-model") as rec:
+            rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                       tokens={"input": 1200, "output": 340})
+            rec.record("tool_call", {"tool": "search",
+                                     "args": {"query": "one"}})
+            rec.record("tool_result", {"tool": "search",
+                                       "result": "first"})
+            rec.record("model_call",
+                       {"model": "gpt-5-mini", "prompt": "again"},
+                       tokens={"input": 100, "output": 50})
+            rec.record("tool_call", {"tool": "search",
+                                     "args": {"query": "two"}})
+            rec.record("tool_result", {"tool": "search",
+                                       "result": "second"})
+        self.records = load_records(self.path)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["span", self.path] + [str(a) for a in argv])
+        return code, out.getvalue(), err.getvalue()
+
+    @staticmethod
+    def _seqs(window):
+        return [int(span["spanId"], 16) for span in window["spans"]]
+
+    def test_type_filter_counts_neighbours_in_slice(self):
+        # tool_result steps are seqs 2 and 5: --before/--after
+        # count within that slice, not the whole log.
+        code, out, err = self._run(2, "--type", "tool_result",
+                                   "--before", 1, "--after", 1,
+                                   "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        window = json.loads(out)
+        self.assertEqual(window["type"], "tool_result")
+        self.assertEqual(window["total"], 2)
+        self.assertEqual(window["count"], 2)
+        self.assertEqual(self._seqs(window), [2, 5])
+
+    def test_tool_filter_window_and_unfiltered_spans(self):
+        from blackbox.otel import span_window
+        code, out, err = self._run(4, "--tool", "search",
+                                   "--before", 1, "--after", 1,
+                                   "--json")
+        self.assertEqual(code, 0)
+        window = json.loads(out)
+        self.assertEqual(window["tool"], "search")
+        self.assertEqual(window["total"], 4)
+        self.assertEqual(self._seqs(window), [2, 4, 5])
+        self.assertEqual(window, span_window(
+            self.records, 4, before=1, after=1, tool="search"))
+        # The filter only selects steps: each span is the
+        # unfiltered span byte for byte (end time is the next
+        # step in the log, not the next step in the slice).
+        for span in window["spans"]:
+            seq = int(span["spanId"], 16)
+            self.assertEqual(span, session_span(self.records, seq))
+
+    def test_model_filter_single_span_is_window_dict(self):
+        # A filtered read returns the window dict even with no
+        # --before / --after, like the tool and the template.
+        code, out, err = self._run(3, "--model", "gpt-5-mini",
+                                   "--json")
+        self.assertEqual(code, 0)
+        window = json.loads(out)
+        self.assertEqual(window["model"], "gpt-5-mini")
+        self.assertEqual(window["total"], 1)
+        self.assertEqual(self._seqs(window), [3])
+        # Report form prints just the slice's span.
+        code, out, err = self._run(0, "--model", "gpt-5")
+        self.assertEqual(code, 0)
+        self.assertIn("model_call (span 0000000000000000)", out)
+        self.assertNotIn("tool_call", out)
+
+    def test_causal_combines_with_filter(self):
+        # The second search call's causal parent is the
+        # gpt-5-mini model_call (seq 3), which the tool slice
+        # drops — the parent is still the unfiltered span's.
+        code, out, err = self._run(4, "--tool", "search",
+                                   "--causal", "--json")
+        self.assertEqual(code, 0)
+        window = json.loads(out)
+        self.assertTrue(window["causal"])
+        span = window["spans"][0]
+        self.assertEqual(span["parentSpanId"], "%016x" % 3)
+        attrs = {a["key"]: a["value"] for a in span["attributes"]}
+        self.assertTrue(attrs["blackbox.causal_parent"]["boolValue"])
+
+    def test_step_dropped_by_filter_is_an_error(self):
+        for argv in ((1, "--model", "gpt-5"),
+                     (0, "--tool", "search"),
+                     (1, "--type", "model_call")):
+            code, out, err = self._run(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertEqual(out, "")
+            self.assertIn("no step %d" % argv[0], err)
+
+    def test_unknown_empty_and_summary_names_are_errors(self):
+        cases = (
+            (0, "--type", "nope", "no type 'nope'"),
+            (0, "--model", "nope", "no model 'nope'"),
+            (1, "--tool", "nope", "no tool 'nope'"),
+            (0, "--type", "", "no type ''"),
+            (0, "--model", "", "no model ''"),
+            (1, "--tool", "", "no tool ''"),
+            # The summary is not a step: its type and the
+            # session model do not count as known names.
+            (0, "--type", "summary", "no type 'summary'"),
+            (0, "--model", "session-only-model",
+             "no model 'session-only-model'"),
+        )
+        for seq, flag, name, message in cases:
+            code, out, err = self._run(seq, flag, name)
+            self.assertEqual(code, 2, (flag, name))
+            self.assertEqual(out, "")
+            self.assertIn(message, err)
+
+    def test_more_than_one_filter_is_an_error(self):
+        for argv in ((1, "--type", "tool_call", "--tool", "search"),
+                     (0, "--type", "model_call", "--model", "gpt-5"),
+                     (0, "--model", "gpt-5", "--tool", "search")):
+            code, out, err = self._run(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertEqual(out, "")
+            self.assertIn("cannot be combined", err)
+
+    def test_known_name_survives_window_dropping_it(self):
+        # The name is checked against the whole session before
+        # the --since window, like the tool and the template: a
+        # window past every step leaves a known tool with no
+        # step in the session, not an unknown-name error.
+        code, out, err = self._run(
+            1, "--tool", "search", "--since", "2999-01-01T00:00:00Z")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("no step 1", err)
+        self.assertNotIn("no tool", err)
+        # An unknown name is still unknown under the same window.
+        code, out, err = self._run(
+            1, "--tool", "nope", "--since", "2999-01-01T00:00:00Z")
+        self.assertEqual(code, 2)
+        self.assertIn("no tool 'nope'", err)
+
+
 def _nanos(ts):
     from datetime import datetime, timezone
     dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))

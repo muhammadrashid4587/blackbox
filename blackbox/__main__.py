@@ -13,6 +13,7 @@
         | python -m blackbox record data/run.jsonl --stdin
     python -m blackbox record data/run.jsonl --file steps.jsonl
     python -m blackbox span data/run.jsonl 0  # one step as an OTLP span
+    python -m blackbox span data/run.jsonl 1 --tool search  # one slice
     python -m blackbox transcript data/run.jsonl 1  # one step's transcript line
     python -m blackbox transcript data/run.jsonl 1 --before 1 --after 1
     python -m blackbox show data/run.jsonl 1  # one step's raw record
@@ -278,11 +279,42 @@ def main(argv=None):
     p_span.add_argument("--json", action="store_true", dest="as_json",
                         help="print the span as JSON instead of a "
                         "report (with --before / --after / --since / "
-                        "--until / --last, the window as JSON)")
+                        "--until / --last / --type / --model / "
+                        "--tool, the window as JSON)")
     p_span.add_argument("--causal", action="store_true",
                         help="take each span's parent from the causal "
                         "trace reconstruction instead of the hash "
                         "chain, the same tree `blackbox trace` prints")
+    p_span.add_argument("--type", help="read the span and its "
+                        "window within only one step type's steps "
+                        "— the same slice the "
+                        "blackbox://session/span/{seq}?type= filter "
+                        "and the blackbox_span tool's type argument "
+                        "return, so the command, the template and "
+                        "the tool always agree; --before / --after "
+                        "count neighbours in that slice; a type "
+                        "the session does not have is an error; "
+                        "cannot be combined with --model or --tool")
+    p_span.add_argument("--model", help="read the span and its "
+                        "window within only one model's steps "
+                        "— the same slice the "
+                        "blackbox://session/span/{seq}?model= filter "
+                        "and the blackbox_span tool's model argument "
+                        "return, so the command, the template and "
+                        "the tool always agree; --before / --after "
+                        "count neighbours in that slice; a model "
+                        "the session does not have is an error; "
+                        "cannot be combined with --type or --tool")
+    p_span.add_argument("--tool", help="read the span and its "
+                        "window within only one tool's steps "
+                        "— the same slice the "
+                        "blackbox://session/span/{seq}?tool= filter "
+                        "and the blackbox_span tool's tool argument "
+                        "return, so the command, the template and "
+                        "the tool always agree; --before / --after "
+                        "count neighbours in that slice; a tool "
+                        "the session does not have is an error; "
+                        "cannot be combined with --type or --model")
     p_span.add_argument("--last", help="keep steps from the last "
                         "this long, e.g. 10m, 2h, 1d, 1h30m "
                         "(the same relative window as query --last)")
@@ -869,19 +901,26 @@ def main(argv=None):
                                  last=args.last,
                                  since=args.since,
                                  until=args.until,
-                                 causal=args.causal)
+                                 causal=args.causal,
+                                 type=args.type,
+                                 model=args.model,
+                                 tool=args.tool)
         except ValueError as exc:
             # A missing step, a negative --before / --after, a
             # window over 100 spans, a bad --since / --until /
             # --last value, --since after --until, --last combined
-            # with --since / --until, or a step with no usable
+            # with --since / --until, a type, model or tool the
+            # session does not have, more than one of --type /
+            # --model / --tool, or a step with no usable
             # timestamp.
             print("span: %s" % exc, file=sys.stderr)
             return 2
         if args.as_json:
             if (args.before == 0 and args.after == 0
                     and args.last is None and args.since is None
-                    and args.until is None and not args.causal):
+                    and args.until is None and not args.causal
+                    and args.type is None and args.model is None
+                    and args.tool is None):
                 # The same JSON the
                 # blackbox://session/span/{seq} template serves,
                 # so the command and the template always agree.

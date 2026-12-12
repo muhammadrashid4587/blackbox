@@ -72,7 +72,7 @@ fifteen tools:
                       summarize_retention prompt
 
 It also exposes the session as nine resources, eight resource
-templates, and nine prompts:
+templates, and ten prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -421,6 +421,12 @@ templates, and nine prompts:
                               session's recent error steps: grouped
                               by type, tool and model, with counts,
                               newest first, bounded
+    summarize_watch           a prompt template for summarising one
+                              poll of the session: the records after
+                              a cursor, with the same filters and
+                              time window as the blackbox_watch
+                              tool, and the cursor to poll from
+                              next
 
 Start it from the CLI:
 
@@ -2382,6 +2388,92 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_watch",
+        "description": ("Summarise one poll of the recorded session: "
+                        "the records after a cursor, what changed "
+                        "since it, and the cursor to poll from "
+                        "next."),
+        "arguments": [
+            {
+                "name": "after_seq",
+                "description": ("Only records with a seq greater "
+                                "than this are summarised "
+                                "(default -1, the whole log)."),
+                "required": False,
+            },
+            {
+                "name": "limit",
+                "description": ("Most records to include, 1 to "
+                                "100 (default 100)."),
+                "required": False,
+            },
+            {
+                "name": "type",
+                "description": ("Only these step types are "
+                                "summarised: one type name, or a "
+                                "list of them, like the "
+                                "blackbox_watch tool's type list. "
+                                "Optional; defaults to all types."),
+                "required": False,
+            },
+            {
+                "name": "model",
+                "description": ("Only this model's model_call steps "
+                                "are summarised (case-insensitive). "
+                                "Optional; defaults to all models."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's tool_call / "
+                                "tool_result steps are summarised "
+                                "(case-insensitive). Optional; "
+                                "defaults to all tools."),
+                "required": False,
+            },
+            {
+                "name": "errors_only",
+                "description": ("Only steps that look like errors "
+                                "are summarised (true/false)."),
+                "required": False,
+            },
+            {
+                "name": "min_tokens",
+                "description": ("Only steps with at least this many "
+                                "tokens are summarised."),
+                "required": False,
+            },
+            {
+                "name": "min_cost",
+                "description": ("Only model_call steps costing at "
+                                "least this many USD are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -2540,6 +2632,31 @@ SUMMARIZE_ERRORS_PROMPT = (
     "Asking for this prompt changes nothing.{window}\n\n"
     "Error summary:\n{errors}\n\n"
     "Session transcript:\n{transcript}"
+)
+
+
+SUMMARIZE_WATCH_PROMPT = (
+    "Summarise what happened in this one poll of the blackbox "
+    "session: the records recorded after the cursor below, in log "
+    "order, like one `blackbox watch` poll through the shared "
+    "`watch_since` — the same poll the blackbox_watch tool returns "
+    "and the blackbox://session/watch resource serves, so the "
+    "prompt, the tool, the resource and the tail always agree. "
+    "Say what the agent did in these records, call out errors, "
+    "retries and anything surprising, and state the cursor to "
+    "poll from next. This is one bounded poll, not the whole "
+    "session: records at or before the cursor are not in it, and "
+    "when more matched records were left over the summary covers "
+    "only the records shown, so do not claim the session is "
+    "finished or clean from this poll alone. An empty poll means "
+    "nothing new matched yet — a type, model or tool not recorded "
+    "yet is an empty poll, not an error, and may be recorded "
+    "later, which is the point of polling. The cursor never "
+    "advances past the summary record, whose seq a resumed log "
+    "reuses for its next step, so polling again may return the "
+    "summary until the log resumes. Asking for this prompt "
+    "changes nothing.{scope}\n\n"
+    "Poll:\n{poll}"
 )
 
 
@@ -4563,6 +4680,51 @@ class MCPServer:
             lines.append("  ... and %d more error steps in %d more "
                          "groups" % (data["errors"] - shown,
                                      len(data["groups"]) - limit))
+        return "\n".join(lines)
+
+    def _watch_lines(self, after_seq=-1, limit=MAX_WATCH_RECORDS,
+                     types=None, errors_only=False, model=None,
+                     tool=None, min_tokens=None, min_cost=None,
+                     since=None, until=None, last=None):
+        """One poll of the session, as readable lines.
+
+        The same poll the blackbox_watch tool returns and the
+        blackbox://session/watch resource serves, through the
+        shared `watch_since` from watch.py — so the
+        summarize_watch prompt, the tool, the resource and the
+        `blackbox watch` tail always agree on which records pass
+        the type / model / tool / errors-only / min-tokens /
+        min-cost filters and the since / until / last window,
+        combining with AND. The header carries the cursor polled
+        from, how many records are shown of how many matched,
+        whether more were left for the next poll, the log's
+        latest seq and `next_after_seq`, the cursor to poll from
+        next, which never advances past the summary record; the
+        records themselves are the same formatted lines
+        `blackbox watch` prints. A type, model or tool the
+        session does not have yet is an empty poll, not an error.
+        Read-only — asking for the summary removes nothing. A bad
+        cursor or limit, a bad bound, a reversed window, or last
+        combined with since / until raises ValueError.
+        """
+        result = watch_since(
+            load_records(self.log_path), after_seq=after_seq,
+            limit=limit, types=types, errors_only=errors_only,
+            model=model, tool=tool, min_tokens=min_tokens,
+            min_cost=min_cost, since=since, until=until, last=last)
+        lines = [
+            "Polled after seq %d: %d record%s shown of %d matched; "
+            "latest seq %d; next_after_seq %d%s."
+            % (result["after_seq"], result["count"],
+               "s" if result["count"] != 1 else "",
+               result["matched"], result["latest_seq"],
+               result["next_after_seq"],
+               "; more matched records were left for the next poll"
+               if result["has_more"] else "")]
+        if not result["records"]:
+            lines.append("No new records matched this poll yet.")
+        lines.extend(format_record(record)
+                     for record in result["records"])
         return "\n".join(lines)
 
     def _read_diff(self, msg_id, uri, other_path, last=None, since=None,
@@ -6871,6 +7033,139 @@ class MCPServer:
                 "description": description,
                 "messages": [{"role": "user",
                               "content": {"type": "text", "text": text}}],
+            })
+        if name == "summarize_watch":
+            after_seq = arguments.get("after_seq", -1)
+            if (isinstance(after_seq, bool)
+                    or not isinstance(after_seq, int)
+                    or after_seq < -1):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_watch 'after_seq' must be an "
+                    "integer of -1 or more")
+            limit = arguments.get("limit", MAX_WATCH_RECORDS)
+            if (isinstance(limit, bool)
+                    or not isinstance(limit, int)
+                    or not 1 <= limit <= MAX_WATCH_RECORDS):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_watch 'limit' must be an integer "
+                    "from 1 to %d" % MAX_WATCH_RECORDS)
+            types = arguments.get("type")
+            if isinstance(types, str):
+                types = [types] if types else None
+                if types is None:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_watch 'type' must be a "
+                        "non-empty string or list of strings")
+            elif types is not None and (
+                    not isinstance(types, list) or not types
+                    or not all(isinstance(t, str) and t
+                               for t in types)):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_watch 'type' must be a non-empty "
+                    "string or list of strings")
+            model = arguments.get("model")
+            tool = arguments.get("tool")
+            for flag, value in (("model", model), ("tool", tool)):
+                if value is not None and (not isinstance(value, str)
+                                          or not value):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_watch %r must be a non-empty "
+                        "string" % flag)
+            errors_only = arguments.get("errors_only", False)
+            if not isinstance(errors_only, bool):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_watch 'errors_only' must be a "
+                    "boolean")
+            min_tokens = arguments.get("min_tokens")
+            if min_tokens is not None and (
+                    isinstance(min_tokens, bool)
+                    or not isinstance(min_tokens, int)):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_watch 'min_tokens' must be an "
+                    "integer")
+            min_cost = arguments.get("min_cost")
+            if min_cost is not None and (
+                    isinstance(min_cost, bool)
+                    or not isinstance(min_cost, (int, float))
+                    or min_cost != min_cost
+                    or min_cost in (float("inf"), float("-inf"))):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_watch 'min_cost' must be a finite "
+                    "number")
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_watch %r must be a string" % flag)
+            scope = ("\n\nThis summary covers only one poll: the "
+                     "records after seq %d, at most %d of them — "
+                     "the same poll the blackbox_watch tool "
+                     "returns — so records at or before the "
+                     "cursor are not in it."
+                     % (after_seq, limit))
+            filters = []
+            if types is not None:
+                filters.append("type %s" % ", ".join(types))
+            if model is not None:
+                filters.append("model %s" % model)
+            if tool is not None:
+                filters.append("tool %s" % tool)
+            if errors_only:
+                filters.append("errors only")
+            if min_tokens is not None:
+                filters.append("at least %d tokens" % min_tokens)
+            if min_cost is not None:
+                filters.append("at least $%s cost"
+                               % _usd(min_cost))
+            if filters:
+                scope += (" Only records passing the filters (%s) "
+                          "are in the poll, combining with AND, "
+                          "like `blackbox watch`; the cursor "
+                          "still advances past the filtered-out "
+                          "tail." % ", ".join(filters))
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                scope += (" Only the steps in the window (%s) are "
+                          "in the poll — the same window "
+                          "`blackbox watch` takes."
+                          % ", ".join(parts))
+            try:
+                poll = self._watch_lines(
+                    after_seq=after_seq, limit=limit, types=types,
+                    errors_only=errors_only, model=model, tool=tool,
+                    min_tokens=min_tokens, min_cost=min_cost,
+                    since=since, until=until, last=last)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_WATCH_PROMPT.format(scope=scope,
+                                                 poll=poll)
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
             })
         focus = arguments.get("focus")
         if focus is not None and not isinstance(focus, str):

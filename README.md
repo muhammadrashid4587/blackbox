@@ -946,6 +946,29 @@ prompt says the groups are leads, not verdicts — a repeated
 failure may be a legitimate retry — and that a bounded summary
 only covers the newest groups, so it never claims a session
 was clean when older failures were left out.
+A tenth prompt, `summarize_watch`, hands the client a prompt
+for one poll of the session: the records recorded after an
+`after_seq` cursor (default -1, the whole log), at most
+`limit` of them (1 to 100, default 100), with the match count,
+whether more matched records were left for the next poll, the
+log's latest seq and `next_after_seq`, the cursor to poll from
+next — the same poll the `blackbox_watch` tool returns and
+the `blackbox://session/watch` resource serves, through the
+shared `watch_since`, so the prompt, the tool, the resource
+and the `blackbox watch` tail always agree. It takes the same
+optional filters as the tool, combining with AND: `type` (one
+step type name, or a list of them, like the tool's list),
+`model`, `tool`, `errors_only`, `min_tokens` and `min_cost`,
+and optional `since` / `until` / `last` arguments that narrow
+the poll to one window — the same window as `blackbox watch`.
+The prompt says it covers only one bounded poll, not the
+whole session, that an empty poll means nothing new matched
+yet (a type, model or tool not recorded yet is an empty poll,
+not an error), and that the cursor never advances past the
+summary record, whose seq a resumed log reuses. A bad cursor
+or limit, an empty or wrongly typed filter, a non-finite
+`min_cost`, a bad bound, a reversed window, or `last`
+combined with `since` / `until` is an INVALID_PARAMS error.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -3567,9 +3590,26 @@ and `max_records` counts printed steps, not skipped ones.
   INVALID_PARAMS error, the resource-read analogue of the
   CLI's exit code 2. Works on `.jsonl` logs and `.db` stores,
   done (v0.138.0).
+- MCP summarize_watch prompt: a tenth prompt template over
+  one poll of the session — the records after an `after_seq`
+  cursor (default -1), at most `limit` (1 to 100) of them,
+  with the match count, `has_more`, the latest seq and
+  `next_after_seq`, through the shared `watch_since`, so the
+  prompt, the `blackbox_watch` tool, the
+  `blackbox://session/watch` resource and the `blackbox
+  watch` tail always agree. The same filters as the tool
+  ride as prompt arguments, combining with AND: `type` (one
+  name or a list), `model`, `tool`, `errors_only`,
+  `min_tokens`, `min_cost`, and the `since` / `until` /
+  `last` window. The prompt says it covers only one bounded
+  poll, an empty poll is not an error, and the cursor never
+  advances past the summary. A bad cursor or limit, an empty
+  or wrongly typed filter, a non-finite `min_cost`, a bad
+  bound, a reversed window, or `last` combined with `since`
+  / `until` is an INVALID_PARAMS error. Done (v0.139.0).
   Next: the next parity gap the code shows — e.g. `since` /
   `until` / `last` parity wherever a tool still lacks it, or
-  a `summarize_watch` prompt over one poll.
+  a prompt over the remaining report with no prompt yet.
 
 ## Layout
 

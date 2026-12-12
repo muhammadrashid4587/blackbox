@@ -6727,7 +6727,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_anomalies", "summarize_sampling",
                           "summarize_trace", "summarize_diff",
                           "summarize_retention",
-                          "summarize_aggregates", "summarize_errors"])
+                          "summarize_aggregates", "summarize_errors",
+                          "summarize_watch"])
         self.assertEqual(prompts[0]["arguments"][0]["name"], "focus")
         self.assertFalse(prompts[0]["arguments"][0]["required"])
         self.assertEqual(
@@ -6758,6 +6759,12 @@ class MCPServerTest(unittest.TestCase):
             ["keep_days", "keep_n", "projection", "since",
              "until", "last"])
         self.assertFalse(prompts[6]["arguments"][0]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[9]["arguments"]],
+            ["after_seq", "limit", "type", "model", "tool",
+             "errors_only", "min_tokens", "min_cost", "since",
+             "until", "last"])
+        self.assertFalse(prompts[9]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -8728,6 +8735,127 @@ class MCPServerTest(unittest.TestCase):
                          {"name": "summarize_errors",
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602)
+
+    def _prompt_watch(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_watch",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_watch(self):
+        self._init()
+        self._seed_query_log()
+        # Whole log by default: all three steps, cursor past them.
+        text = self._prompt_watch(2, {})
+        self.assertIn("covers only one poll", text)
+        self.assertIn("Polled after seq -1: 3 records shown of "
+                      "3 matched; latest seq 2; next_after_seq 2.",
+                      text)
+        self.assertIn("gpt-5", text)
+        self.assertIn("error: timeout", text)
+        # Agrees with the tool's poll for the same cursor.
+        result = self._watch(3, {"afterSeq": 0})
+        self.assertEqual(result["next_after_seq"], 2)
+        text = self._prompt_watch(4, {"after_seq": 0})
+        self.assertIn("Polled after seq 0: 2 records shown of "
+                      "2 matched", text)
+        self.assertNotIn("gpt-5", text)  # seq 0 is behind cursor
+        self.assertIn("other-model", text)
+        # Bounded: limit leaves more for the next poll.
+        text = self._prompt_watch(5, {"limit": 1})
+        self.assertIn("1 record shown of 3 matched", text)
+        self.assertIn("more matched records were left", text)
+        self.assertIn("next_after_seq 0", text)
+        self.assertNotIn("other-model", text)
+
+    def test_prompts_get_summarize_watch_filters_and_window(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_watch(2, {"type": "tool_result"})
+        self.assertIn("1 record shown of 1 matched", text)
+        self.assertIn("type tool_result", text)
+        self.assertNotIn("gpt-5", text)
+        text = self._prompt_watch(
+            3, {"type": ["model_call", "tool_result"],
+                "errors_only": True})
+        self.assertIn("1 record shown of 1 matched", text)
+        self.assertIn("errors only", text)
+        text = self._prompt_watch(4, {"model": "GPT-5"})
+        self.assertIn("1 record shown of 1 matched", text)
+        self.assertIn("model GPT-5", text)
+        text = self._prompt_watch(5, {"tool": "search",
+                                      "min_tokens": 0})
+        self.assertIn("1 record shown of 1 matched", text)
+        text = self._prompt_watch(6, {"min_cost": 0.001})
+        self.assertIn("1 record shown of 1 matched", text)
+        self.assertIn("gpt-5", text)
+        # A name not recorded yet is an empty poll, not an error.
+        text = self._prompt_watch(7, {"tool": "no-such-tool"})
+        self.assertIn("0 records shown of 0 matched", text)
+        self.assertIn("No new records matched this poll yet.", text)
+        self.assertIn("empty poll", text)
+        # Window: from t1 keeps seqs 1-2; last 30m keeps none
+        # (steps are an hour old), last 2h keeps all.
+        text = self._prompt_watch(8, {"since": self._t1})
+        self.assertIn("2 records shown of 2 matched", text)
+        self.assertIn("since %s" % self._t1, text)
+        self.assertNotIn("gpt-5", text)
+        text = self._prompt_watch(9, {"last": "30m"})
+        self.assertIn("No new records matched this poll yet.", text)
+        text = self._prompt_watch(10, {"last": "2h"})
+        self.assertIn("3 records shown of 3 matched", text)
+
+    def test_prompts_get_summarize_watch_empty_and_summary_cursor(self):
+        self._init()
+        text = self._prompt_watch(2, {})
+        self.assertIn("0 records shown of 0 matched; latest seq -1; "
+                      "next_after_seq -1.", text)
+        self._record_session()
+        self.server.close()  # summary record at the end
+        text = self._prompt_watch(3, {})
+        # The cursor never advances past the summary: it stops at
+        # the last step before it.
+        self.assertIn("never advances past the summary", text)
+        result = self._watch(4, {})
+        self.assertIn("next_after_seq %d" % result["next_after_seq"],
+                      text)
+        self.assertLess(result["next_after_seq"],
+                        result["latest_seq"])
+
+    def test_prompts_get_summarize_watch_rejects_bad_arguments(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"after_seq": -2}, {"after_seq": "0"},
+                {"after_seq": True}, {"after_seq": 1.5},
+                {"limit": 0}, {"limit": 101}, {"limit": "10"},
+                {"limit": True},
+                {"type": ""}, {"type": []}, {"type": [5]},
+                {"type": [""]}, {"type": 5},
+                {"model": ""}, {"model": 5},
+                {"tool": ""}, {"tool": ["search"]},
+                {"errors_only": "true"}, {"errors_only": 1},
+                {"min_tokens": "10"}, {"min_tokens": True},
+                {"min_cost": "0.01"}, {"min_cost": True},
+                {"min_cost": float("nan")},
+                {"min_cost": float("inf")},
+                {"since": 5}, {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10}, {"since": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},
+                {"since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"last": "10m", "since": "2026-11-24T01:00:00Z"},
+                {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_watch",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_resources_read_before_initialize_is_rejected(self):
         response = self.server.handle_message(

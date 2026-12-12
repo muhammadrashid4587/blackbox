@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 from blackbox import Recorder
 from blackbox.__main__ import main
@@ -302,6 +302,151 @@ class TraceLogWindowTest(unittest.TestCase):
             self.assertEqual(main(["trace", path, "--last", "soon"]), 2)
             self.assertEqual(main(["trace", path, "--last", "10m",
                                    "--since", "2026-11-22T10:00:00Z"]), 2)
+
+
+class TraceLogFilterTest(unittest.TestCase):
+    """--type / --model / --tool: the same slice the trace
+    resource's ?type= / ?model= / ?tool= filters return and the
+    summarize_trace prompt's arguments summarise."""
+
+    def _trace(self, path, **kwargs):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            trace_log(path, **kwargs)
+        return buf.getvalue()
+
+    def test_type_filter_traces_only_that_type(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            # Only the tool_calls; their model_call parents were
+            # filtered out, so the links rebuild among the kept
+            # steps: the second hangs off the previous kept step.
+            self.assertEqual(self._trace(path, type="tool_call"),
+                             "[1] tool_call search\n"
+                             "  [4] tool_call fetch\n")
+
+    def test_model_filter_traces_only_that_model(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            self.assertEqual(self._trace(path, model="gpt-5"),
+                             "[0] model_call gpt-5\n"
+                             "  [3] model_call gpt-5\n")
+
+    def test_tool_filter_traces_only_that_tool(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            self.assertEqual(self._trace(path, tool="search"),
+                             "[1] tool_call search\n"
+                             "  [2] tool_result search\n")
+            self.assertEqual(self._trace(path, tool="fetch"),
+                             "[4] tool_call fetch\n"
+                             "  [5] tool_result fetch\n")
+
+    def test_tool_filter_json_is_the_filtered_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            tree = json.loads(self._trace(path, tool="search",
+                                          as_json=True))
+        self.assertEqual([n["seq"] for n in tree], [1])
+        self.assertEqual([n["seq"] for n in tree[0]["children"]], [2])
+
+    def test_filter_and_window_combine(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            # The window drops the search call; the known tool
+            # still traces, with its result as a root.
+            self.assertEqual(
+                self._trace(path, tool="search",
+                            since="2026-11-22T10:02:00Z",
+                            until="2026-11-22T10:03:00Z"),
+                "[2] tool_result search\n")
+
+    def test_known_name_windowed_out_is_the_empty_trace(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            # Checked against the whole session before the window,
+            # like the resource and the prompt: not an error.
+            self.assertEqual(
+                self._trace(path, tool="search",
+                            since="2026-11-22T11:00:00Z"),
+                "\n")
+            self.assertEqual(
+                json.loads(self._trace(path, model="gpt-5",
+                                       since="2026-11-22T11:00:00Z",
+                                       as_json=True)),
+                [])
+
+    def test_unknown_and_empty_names_raise(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            for kwargs in ({"type": "nope"}, {"model": "nope"},
+                           {"tool": "nope"}, {"type": ""},
+                           {"model": ""}, {"tool": ""}):
+                with self.assertRaises(ValueError):
+                    trace_log(path, **kwargs)
+
+    def test_summary_type_and_session_model_do_not_count(self):
+        records = _demo_records()
+        records[-1]["payload"] = {"events": 6, "model": "session-only",
+                                  "tool": "summary-tool"}
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d, records)
+            for kwargs in ({"type": "summary"},
+                           {"model": "session-only"},
+                           {"tool": "summary-tool"}):
+                with self.assertRaises(ValueError):
+                    trace_log(path, **kwargs)
+
+    def test_more_than_one_filter_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            for kwargs in ({"type": "tool_call", "model": "gpt-5"},
+                           {"type": "tool_call", "tool": "search"},
+                           {"model": "gpt-5", "tool": "search"}):
+                with self.assertRaises(ValueError):
+                    trace_log(path, **kwargs)
+
+    def test_filter_works_on_a_db_store(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "run.db")
+            with Recorder(path, task="t") as rec:
+                rec.record("model_call", {"model": "gpt-5"})
+                rec.record("tool_call", {"tool": "search", "args": {}})
+                rec.record("tool_result",
+                           {"tool": "search", "result": "ok"})
+            self.assertEqual(self._trace(path, tool="search"),
+                             "[1] tool_call search\n"
+                             "  [2] tool_result search\n")
+
+    def test_cli_trace_filters_and_bad_filter_exit_code(self):
+        buf = io.StringIO()
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            with redirect_stdout(buf):
+                self.assertEqual(main(["trace", path,
+                                       "--tool", "search"]), 0)
+            self.assertEqual(buf.getvalue(),
+                             "[1] tool_call search\n"
+                             "  [2] tool_result search\n")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(main(["trace", path,
+                                       "--type", "model_call",
+                                       "--json"]), 0)
+            tree = json.loads(buf.getvalue())
+            self.assertEqual([n["seq"] for n in tree], [0])
+            self.assertEqual([n["seq"] for n in tree[0]["children"]],
+                             [3])
+            with redirect_stderr(err):
+                self.assertEqual(main(["trace", path,
+                                       "--model", "nope"]), 2)
+                self.assertEqual(main(["trace", path, "--tool", ""]), 2)
+                self.assertEqual(main(["trace", path,
+                                       "--type", "tool_call",
+                                       "--tool", "search"]), 2)
+        self.assertIn("no model 'nope' in this session",
+                      err.getvalue())
 
 
 if __name__ == "__main__":

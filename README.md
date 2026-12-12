@@ -890,6 +890,23 @@ step before it — usually the tool_result it is reacting to. A rule
 that finds nothing falls back to the previous step, so an orphaned
 result from a resumed or truncated log still lands somewhere instead
 of being dropped. `--json` prints the nested tree as JSON.
+`blackbox trace data/run.jsonl --type tool_call` (or `--model
+gpt-5`, or `--tool search`) traces only that step type's, model's
+or tool's steps — the same exact name match and rebuilt links as
+the trace resource's `?type=` / `?model=` / `?tool=` filters and
+the `summarize_trace` prompt's `type` / `model` / `tool`
+arguments, through the shared `filter_trace_records`, so the
+command, the resource and the prompt always agree; a kept step
+whose parent was filtered out falls back to the previous kept
+step or becomes a root, exactly as a windowed trace behaves. At
+most one of the three filters may be given, since each names one
+slice, and the name is checked against the whole session before
+the `--since` / `--until` / `--last` window, like the resource
+and the prompt, so a window that drops every matching step still
+leaves a known name with the empty trace. A type, model or tool
+the session does not have (the summary record is not a step, so
+its type and its session model do not count), an empty name, or
+more than one filter exits with code 2.
 `link_parents` / `build_trace` in `trace.py` are the same
 reconstruction as a Python API, and both work on `.jsonl` logs and
 `.db` stores. The links are a reconstruction, not a claim about
@@ -2949,8 +2966,28 @@ and `max_records` counts printed steps, not skipped ones.
   name, more than one filter, or a wrongly typed argument is
   an INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
   stores, done (v0.123.0).
-  Next: `--type` / `--model` / `--tool` filters on the
-  `blackbox trace` CLI, printing only that slice's trace.
+- Trace CLI type/model/tool filters: `--type` / `--model` /
+  `--tool` on the `blackbox trace` CLI trace only that step
+  type's, model's or tool's steps — the same exact name match
+  and rebuilt links as the trace resource's `?type=` /
+  `?model=` / `?tool=` filters and the `summarize_trace`
+  prompt's `type` / `model` / `tool` arguments, through the
+  shared `filter_trace_records` in `trace_log`, so the
+  command, the resource and the prompt always agree. At most
+  one of the three filters may be given, since each names one
+  slice, the same rule as the resource and the prompt. The
+  name is checked against the whole session before the
+  `--since` / `--until` / `--last` window, like the resource
+  and the prompt, so a window that drops every matching step
+  still leaves a known name with the empty trace. A type,
+  model or tool the session does not have (the summary record
+  is not a step, so its type and its session model do not
+  count), an empty name, or more than one filter exits with
+  code 2. Works on `.jsonl` logs and `.db` stores, done
+  (v0.124.0).
+  Next: `?type=` / `?model=` / `?tool=` filters on the
+  `blackbox://session/trace/{seq}` template, serving that
+  step's subtree within only that slice's trace.
 
 ## Layout
 
@@ -3064,5 +3101,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            863 tests, all passing
+tests/            891 tests, all passing
 ```

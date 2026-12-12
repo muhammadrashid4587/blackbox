@@ -34,12 +34,14 @@ and the tree — for the `blackbox://session/trace` MCP resource.
 `filter_trace_records` narrows a session to one step type's, one
 model's or one tool's steps before the trace is built, for the
 `?type=` / `?model=` / `?tool=` query filters on the
-`blackbox://session/trace` MCP resource and the `type` /
-`model` / `tool` arguments on the `summarize_trace` MCP prompt.
-`trace_log` prints it, indented, or as JSON with `--json`, and
-`--since` / `--until` (or `--last`) narrow it to a window, the same
-window as `blackbox query`, applied before the links are rebuilt —
-a kept step whose parent fell outside the window becomes a root.
+`blackbox://session/trace` MCP resource, the `type` / `model` /
+`tool` arguments on the `summarize_trace` MCP prompt and the
+`--type` / `--model` / `--tool` filters on the `blackbox trace`
+CLI. `trace_log` prints it, indented, or as JSON with `--json`,
+and `--since` / `--until` (or `--last`) narrow it to a window, the
+same window as `blackbox query`, applied before the links are
+rebuilt — a kept step whose parent fell outside the window
+becomes a root.
 The summary record is not a step and is never a node.
 Works on .jsonl logs and .db stores.
 """
@@ -268,7 +270,7 @@ def _print_node(node, depth, lines):
 
 
 def trace_log(path, as_json=False, last=None, since=None, until=None,
-              now=None):
+              now=None, type=None, model=None, tool=None):
     """Print a log's causal trace: indented tree, or JSON with
     as_json. Works on .jsonl logs and .db stores.
 
@@ -286,13 +288,44 @@ def trace_log(path, as_json=False, last=None, since=None, until=None,
     shared `_window_records`, so a kept step whose parent fell
     outside the window becomes a root instead of pointing at a
     step that is not in the tree, and a step whose timestamp does
-    not parse, or carries no timezone, never matches.
+    not parse, or carries no timezone, never matches. type, model
+    or tool traces only that step type's, model's or tool's steps
+    — the same exact name match and rebuilt links as the trace
+    resource's `?type=` / `?model=` / `?tool=` filters and the
+    `summarize_trace` prompt's `type` / `model` / `tool`
+    arguments, through the shared `filter_trace_records`, so the
+    command, the resource and the prompt always agree; at most one
+    of the three may be given, since each names one slice. The
+    name is checked against the whole session before the window,
+    like the resource and the prompt, so a window that drops every
+    matching step still leaves a known name with the empty trace.
+    A type, model or tool the session does not have (the summary
+    record is not a step, so its type and its session model do
+    not count), or an empty name, raises ValueError.
     """
     # Deferred: aggregates imports link_parents from this module,
     # so importing it at the top would be circular.
     from .aggregates import _window_records
-    records = _window_records(load_records(path), last=last,
-                              since=since, until=until, now=now)
+    filters = [(kind, name) for kind, name in
+               (("type", type), ("model", model), ("tool", tool))
+               if name is not None]
+    if len(filters) > 1:
+        raise ValueError(
+            "--type, --model and --tool cannot be combined")
+    records = load_records(path)
+    kind = name = None
+    if filters:
+        kind, name = filters[0]
+        known = any(
+            record.get("type") != "summary"
+            for record in filter_trace_records(records, kind, name))
+        if not name or not known:
+            raise ValueError("no %s %r in this session"
+                             % (kind, name))
+    records = _window_records(records, last=last, since=since,
+                              until=until, now=now)
+    if kind is not None:
+        records = filter_trace_records(records, kind, name)
     roots = build_trace(records)
     if as_json:
         print(json.dumps(roots, indent=2))

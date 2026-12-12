@@ -27,6 +27,7 @@
     python -m blackbox export data/run.jsonl --live  # POST spans to a collector
     python -m blackbox query data/run.jsonl --model gpt-5 --min-cost 0.01
     python -m blackbox trace data/run.jsonl  # causal parent-child tree
+    python -m blackbox trace data/run.jsonl --tool search  # one slice
     python -m blackbox compact data/run.jsonl --keep-days 30  # retention
     python -m blackbox retention data/run.jsonl  # retention state
     python -m blackbox aggregates data/run.jsonl  # per-session totals
@@ -543,6 +544,33 @@ def main(argv=None):
     p_trace.add_argument("--json", action="store_true", dest="as_json",
                          help="print the nested tree as JSON instead of "
                          "an indented tree")
+    p_trace.add_argument("--type", help="trace only one step type's "
+                         "steps — the same slice the "
+                         "blackbox://session/trace?type= filter "
+                         "returns and the summarize_trace prompt's "
+                         "type argument summarises, so the command, "
+                         "the resource and the prompt always agree; "
+                         "a type the session does not have is an "
+                         "error; cannot be combined with --model "
+                         "or --tool")
+    p_trace.add_argument("--model", help="trace only one model's "
+                         "steps — the same slice the "
+                         "blackbox://session/trace?model= filter "
+                         "returns and the summarize_trace prompt's "
+                         "model argument summarises, so the command, "
+                         "the resource and the prompt always agree; "
+                         "a model the session does not have is an "
+                         "error; cannot be combined with --type "
+                         "or --tool")
+    p_trace.add_argument("--tool", help="trace only one tool's "
+                         "steps — the same slice the "
+                         "blackbox://session/trace?tool= filter "
+                         "returns and the summarize_trace prompt's "
+                         "tool argument summarises, so the command, "
+                         "the resource and the prompt always agree; "
+                         "a tool the session does not have is an "
+                         "error; cannot be combined with --type "
+                         "or --model")
     p_trace.add_argument("--last", help="keep steps from the last "
                          "this long, e.g. 10m, 2h, 1d, 1h30m "
                          "(the same relative window as query --last)")
@@ -1086,11 +1114,13 @@ def main(argv=None):
     if args.command == "trace":
         try:
             trace_log(args.logfile, as_json=args.as_json,
-                      last=args.last, since=args.since, until=args.until)
+                      last=args.last, since=args.since, until=args.until,
+                      type=args.type, model=args.model, tool=args.tool)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
-            # --since after --until, or --last combined with --since /
-            # --until.
+            # --since after --until, --last combined with --since /
+            # --until, a type, model or tool the session does not
+            # have, or more than one of --type / --model / --tool.
             print("trace: %s" % exc, file=sys.stderr)
             return 2
         return 0

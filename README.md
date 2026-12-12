@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes fourteen tools: `blackbox_record` (append one step — same
+exposes fifteen tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back),
 `blackbox_query` (filter the session's steps — by type, model,
@@ -423,7 +423,39 @@ integer, a step the session does not have, a negative `before` /
 window, `--last` combined with `--since` / `--until`, or a
 wrongly typed argument is an INVALID_PARAMS error, the tool-call
 analogue of the CLI's exit code 2; read-only, it removes or
-changes nothing), and
+changes nothing),
+`blackbox_watch` (the records recorded after a given `afterSeq`
+as JSON — one poll of `blackbox watch`, through the shared
+`watch_since` from `watch.py` and the same `_matches_filter` the
+tail prints by, so a poll and the command always agree on which
+steps pass — so a client can follow a live session without
+holding a tail open; with no `afterSeq` the whole log is polled
+from the start, at most `limit` records come back (default and
+maximum 100) in log order, and the result carries the match
+count, whether more were left over, the log's latest seq and
+`next_after_seq`, the cursor to poll from next — the last
+returned record's seq when matched records were left over,
+otherwise past every non-summary record scanned, filtered out
+or not, but never past the summary record, whose seq a resumed
+log reuses for its next step, so polling again returns the
+summary until the log resumes and then the step that took its
+place; with `type` (a list of step types, like the repeatable
+`--type`), `model`, `tool`, `errorsOnly`, `minTokens` or
+`minCost` only the steps passing those filters are returned,
+combining with AND, the same match and cost rules as
+`blackbox watch` and `blackbox query` — model and tool match
+case-insensitively, and a plain int token count or an unknown
+model has no cost and never matches `minCost` — and the summary
+is returned only when `type` lists `summary`, or with no filter
+at all, like the tail; a type, model or tool the session does
+not have yet is an empty poll, not an error, since it may be
+recorded later, which is the point of polling, unlike the slice
+tools, which name a step that must already exist; an `afterSeq`
+that is not an integer of -1 or more, a `limit` outside 1 to
+100, an empty or wrongly typed `type` list, or a wrongly typed
+argument is an INVALID_PARAMS error, the tool-call analogue of
+the CLI's exit code 2; works on `.jsonl` logs and `.db` stores,
+read-only, it removes or changes nothing), and
 `blackbox_retention` (the session's retention state as JSON —
 whether an earlier compaction removed records and what the
 checkpoint certifies about them, how many steps are in the log
@@ -3431,11 +3463,43 @@ and `max_records` counts printed steps, not skipped ones.
   INVALID_PARAMS error, the tool-call analogue of the
   CLI's exit code 2. Works on `.jsonl` logs and `.db`
   stores, done (v0.135.0).
-  Next: a `blackbox_watch` MCP tool, so a client can poll
-  for the steps recorded after a given `seq` — the
-  request/response form of `blackbox watch`, with the same
-  `type` / `model` / `tool` / errors-only filters — or
-  the next parity gap the code shows.
+- MCP watch tool: `blackbox_watch` returns the records
+  recorded after a given `afterSeq` as JSON — one poll of
+  `blackbox watch`, through the shared `watch_since` in
+  `watch.py` and the same `_matches_filter` the tail prints
+  by, so a poll and the command always agree on which steps
+  pass, and a client can follow a live session without
+  holding a tail open. With no `afterSeq` the whole log is
+  polled from the start; at most `limit` records come back
+  (default and maximum 100) in log order, with the match
+  count, whether more were left over, the log's latest seq
+  and `next_after_seq`, the cursor to poll from next — the
+  last returned record's seq when matched records were left
+  over, otherwise past every non-summary record scanned,
+  filtered out or not, but never past the summary record,
+  whose seq a resumed log reuses for its next step, so
+  polling again returns the summary until the log resumes
+  and then the step that took its place; a cursor past the
+  end returns nothing and is handed back unchanged. The
+  same `type` (a list, like the repeatable `--type`) /
+  `model` / `tool` / `errorsOnly` / `minTokens` / `minCost`
+  filters as the tail, combining with AND, model and tool
+  matched case-insensitively and a plain int token count or
+  an unknown model never matching `minCost`; the summary is
+  returned only when `type` lists `summary`, or with no
+  filter at all, like the tail. A type, model or tool the
+  session does not have yet is an empty poll, not an error
+  — it may be recorded later, which is the point of polling
+  — unlike the slice tools. An `afterSeq` that is not an
+  integer of -1 or more, a `limit` outside 1 to 100, an
+  empty or wrongly typed `type` list, or a wrongly typed
+  argument is an INVALID_PARAMS error, the tool-call
+  analogue of the CLI's exit code 2. Works on `.jsonl` logs
+  and `.db` stores, done (v0.136.0).
+  Next: `since` / `until` / `last` on the `blackbox_watch`
+  tool, the time-window filters `blackbox watch` already
+  takes, so a poll can be narrowed to a window as well as a
+  cursor — or the next parity gap the code shows.
 
 ## Layout
 
@@ -3447,7 +3511,7 @@ blackbox/
   costs.py        per-model cost tracking: list prices, cost math
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
-                  transcript / show / retention tools, session
+                  transcript / show / watch / retention tools, session
                   resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
@@ -3555,9 +3619,14 @@ blackbox/
                   reported and skipped; --type / --errors-only /
                   --model / --tool / --min-tokens / --min-cost
                   filters (the query's match and cost rules) narrow
-                  the tail, and Ctrl-C stops cleanly
+                  the tail, and Ctrl-C stops cleanly;
+                  `watch_since` is one request/response poll of
+                  the same tail — the records after a given seq
+                  passing the same filters, bounded, with the
+                  cursor for the next poll — for the
+                  blackbox_watch MCP tool
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            962 tests, all passing
+tests/            970 tests, all passing
 ```

@@ -13,6 +13,7 @@ from blackbox.mcp_server import MCPServer
 from blackbox.otel import records_to_spans, session_span, span_window
 from blackbox.replay import load_records, show_window, transcript_window
 from blackbox.verify import verify
+from blackbox.watch import watch_since
 
 
 def _request(msg_id, method, params=None):
@@ -76,7 +77,8 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_errors",
                                  "blackbox_trace", "blackbox_diff",
                                  "blackbox_span", "blackbox_transcript",
-                                 "blackbox_show", "blackbox_retention",
+                                 "blackbox_show", "blackbox_watch",
+                                 "blackbox_retention",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -2088,6 +2090,211 @@ class MCPServerTest(unittest.TestCase):
                           "tool": "search"})
         self.assertIn("cannot be combined",
                       response["error"]["message"])
+
+    def _watch(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_watch", arguments)
+        self.assertNotIn("error", response)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(response["result"]["content"][0]["text"])
+
+    def _watch_seqs(self, result):
+        return [record["seq"] for record in result["records"]]
+
+    def test_watch_tool_polls_after_a_seq(self):
+        self._init()
+        self._seed_aggregates_log()
+        # No afterSeq polls from the start; the cursor handed back
+        # is the last step's seq, and polling from it is empty
+        # until a new step lands — then only that step comes back.
+        result = self._watch(2, {})
+        self.assertEqual(result["after_seq"], -1)
+        self.assertEqual(self._watch_seqs(result), [0, 1, 2, 3, 4, 5])
+        self.assertEqual((result["count"], result["matched"]), (6, 6))
+        self.assertFalse(result["has_more"])
+        self.assertEqual(result["latest_seq"], 5)
+        self.assertEqual(result["next_after_seq"], 5)
+        self.assertEqual(result["records"], load_records(self.path))
+        self.assertEqual(
+            result, watch_since(load_records(self.path)))
+        result = self._watch(3, {"afterSeq": 2})
+        self.assertEqual(self._watch_seqs(result), [3, 4, 5])
+        result = self._watch(4, {"afterSeq": result["next_after_seq"]})
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["next_after_seq"], 5)
+        self.server.recorder.record(
+            "note", {"text": "landed while polling"})
+        result = self._watch(5, {"afterSeq": 5})
+        self.assertEqual(self._watch_seqs(result), [6])
+        self.assertEqual(result["records"][0]["type"], "note")
+        self.assertEqual(result["next_after_seq"], 6)
+        # A cursor past the end returns nothing and is handed back
+        # unchanged; latest_seq shows where the log ends.
+        result = self._watch(6, {"afterSeq": 99})
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["next_after_seq"], 99)
+        self.assertEqual(result["latest_seq"], 6)
+
+    def test_watch_tool_limit_pages_through_matches(self):
+        self._init()
+        self._seed_aggregates_log()
+        # limit bounds one poll; has_more and the cursor say where
+        # the next poll continues, so paging loses nothing and
+        # repeats nothing.
+        result = self._watch(2, {"limit": 2})
+        self.assertEqual(self._watch_seqs(result), [0, 1])
+        self.assertEqual((result["count"], result["matched"]), (2, 6))
+        self.assertTrue(result["has_more"])
+        self.assertEqual(result["next_after_seq"], 1)
+        seen = self._watch_seqs(result)
+        while result["has_more"]:
+            result = self._watch(
+                3, {"afterSeq": result["next_after_seq"], "limit": 2})
+            seen += self._watch_seqs(result)
+        self.assertEqual(seen, [0, 1, 2, 3, 4, 5])
+        self.assertEqual(result["next_after_seq"], 5)
+        # A limit of exactly the match count leaves nothing over.
+        result = self._watch(4, {"afterSeq": 3, "limit": 2})
+        self.assertEqual(self._watch_seqs(result), [4, 5])
+        self.assertFalse(result["has_more"])
+
+    def test_watch_tool_filters_like_the_tail(self):
+        self._init()
+        self._seed_aggregates_log()
+        # The tool advertises the poll and filter arguments.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        watch = next(t for t in response["result"]["tools"]
+                     if t["name"] == "blackbox_watch")
+        properties = watch["inputSchema"]["properties"]
+        self.assertEqual(properties["afterSeq"]["type"], "integer")
+        self.assertEqual(properties["type"]["type"], "array")
+        self.assertEqual(properties["errorsOnly"]["type"], "boolean")
+        self.assertNotIn("required", watch["inputSchema"])
+        # type is a list, like the repeatable --type; model and
+        # tool match case-insensitively, like the tail and the
+        # query tool, not the slice tools' exact match.
+        result = self._watch(
+            3, {"type": ["tool_call", "tool_result"]})
+        self.assertEqual(self._watch_seqs(result), [1, 2, 4, 5])
+        result = self._watch(4, {"model": "GPT-5"})
+        self.assertEqual(self._watch_seqs(result), [0])
+        result = self._watch(5, {"tool": "Search"})
+        self.assertEqual(self._watch_seqs(result), [1, 2])
+        result = self._watch(6, {"errorsOnly": True})
+        self.assertEqual(self._watch_seqs(result), [5])
+        # minTokens / minCost keep the heavy, priced steps: the
+        # gpt-5 call (1540 tokens, priced) and the other-model
+        # call (150 tokens, unpriced, so never a minCost match).
+        result = self._watch(7, {"minTokens": 100})
+        self.assertEqual(self._watch_seqs(result), [0, 3])
+        result = self._watch(8, {"minCost": 0.001})
+        self.assertEqual(self._watch_seqs(result), [0])
+        # Filters combine with AND, and the cursor still advances
+        # past the filtered-out tail, so it is not rescanned.
+        result = self._watch(
+            9, {"type": ["tool_result"], "errorsOnly": True})
+        self.assertEqual(self._watch_seqs(result), [5])
+        self.assertEqual(result["next_after_seq"], 5)
+        result = self._watch(10, {"afterSeq": 0, "tool": "search"})
+        self.assertEqual(self._watch_seqs(result), [1, 2])
+        self.assertEqual(result["next_after_seq"], 5)
+        # A name the session does not have yet is an empty poll,
+        # not an error: it may be recorded later.
+        for arguments in ({"type": ["bogus"]}, {"model": "bogus"},
+                          {"tool": "bogus"}):
+            result = self._watch(11, arguments)
+            self.assertEqual(result["records"], [], arguments)
+            self.assertEqual(result["next_after_seq"], 5)
+
+    def test_watch_tool_summary_does_not_advance_the_cursor(self):
+        self._init()
+        self._seed_aggregates_log()
+        self.server.close()  # writes the summary record, seq 6
+        # Unfiltered, the summary is returned like the tail prints
+        # it, but the cursor stays at the last step: a resumed log
+        # reuses the summary's seq, and a cursor past it would
+        # miss that step.
+        result = self._watch(2, {"afterSeq": 5})
+        self.assertEqual(self._watch_seqs(result), [6])
+        self.assertEqual(result["records"][0]["type"], "summary")
+        self.assertEqual(result["latest_seq"], 6)
+        self.assertEqual(result["next_after_seq"], 5)
+        # Under a filter the summary is kept only when type lists
+        # it explicitly, the tail's rule.
+        result = self._watch(3, {"afterSeq": 5, "errorsOnly": True})
+        self.assertEqual(result["records"], [])
+        result = self._watch(4, {"afterSeq": 5, "type": ["summary"]})
+        self.assertEqual(self._watch_seqs(result), [6])
+        self.assertEqual(result["next_after_seq"], 5)
+        # Resuming drops the summary and the new step takes seq 6;
+        # polling from the handed-back cursor returns that step.
+        with Recorder(self.path, task="resumed") as rec:
+            rec.record("note", {"text": "after the summary"})
+        result = self._watch(5, {"afterSeq": 5})
+        self.assertEqual(self._watch_seqs(result), [6, 7])
+        self.assertEqual([r["type"] for r in result["records"]],
+                         ["note", "summary"])
+        self.assertEqual(result["next_after_seq"], 6)
+
+    def test_watch_tool_works_on_a_db_store_and_is_read_only(self):
+        self._init()
+        self._seed_aggregates_log()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        self._watch(2, {"afterSeq": 2, "limit": 2})
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp watch db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search", "args": {}})
+            server.recorder.record(
+                "tool_result", {"tool": "search", "result": "ok"})
+            result = self._watch(2, {"afterSeq": 0}, server=server)
+            self.assertEqual(self._watch_seqs(result), [1])
+            self.assertEqual(result["next_after_seq"], 1)
+        finally:
+            server.close()
+
+    def test_watch_tool_rejects_bad_arguments(self):
+        self._init()
+        self._seed_aggregates_log()
+        for arguments in (
+                {"afterSeq": "2"},  # must be an integer
+                {"afterSeq": True},  # a bool is not an integer
+                {"afterSeq": 2.0},  # a float is not an integer
+                {"afterSeq": -2},  # -1 is the start, no earlier
+                {"limit": 0},
+                {"limit": -1},
+                {"limit": 101},  # over the 100-record page
+                {"limit": "2"},
+                {"limit": True},
+                {"type": "tool_call"},  # a list, like --type repeated
+                {"type": []},  # an empty list keeps nothing, say so
+                {"type": ["tool_call", 5]},
+                {"type": [None]},
+                {"model": 5},
+                {"tool": ["search"]},
+                {"errorsOnly": "yes"},
+                {"errorsOnly": 1},
+                {"minTokens": "100"},
+                {"minTokens": True},
+                {"minTokens": 1.5},
+                {"minCost": "0.01"},
+                {"minCost": False},
+        ):
+            response = _call(self.server, 2, "blackbox_watch",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        response = _call(self.server, 3, "blackbox_watch",
+                         {"limit": 101})
+        self.assertIn("limit", response["error"]["message"])
+
 
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()

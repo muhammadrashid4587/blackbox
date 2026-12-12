@@ -36,7 +36,7 @@ from unittest import mock
 from blackbox import Recorder
 from blackbox.__main__ import main
 from blackbox.replay import format_record, load_records
-from blackbox.watch import _parse_duration, watch_log
+from blackbox.watch import _parse_duration, watch_log, watch_since
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -1009,6 +1009,39 @@ class WatchTest(unittest.TestCase):
                          "--poll-interval", "0.05"])
         self.assertEqual(code, 1)
         self.assertIn("watch", err.getvalue())
+
+    def test_watch_since_polls_after_a_seq(self):
+        # The setUp log is closed: 3 steps (seq 0-2) + summary (3).
+        records = load_records(self.path)
+        result = watch_since(records)
+        self.assertEqual([r["seq"] for r in result["records"]],
+                         [0, 1, 2, 3])
+        self.assertEqual(result["latest_seq"], 3)
+        # The cursor never advances past the summary, whose seq a
+        # resumed log reuses for its next step.
+        self.assertEqual(result["next_after_seq"], 2)
+        result = watch_since(records, after_seq=0, types=["tool_call"])
+        self.assertEqual([r["seq"] for r in result["records"]], [1])
+        self.assertEqual(result["next_after_seq"], 2)
+        result = watch_since(records, after_seq=2, limit=1)
+        self.assertEqual([r["seq"] for r in result["records"]], [3])
+        self.assertFalse(result["has_more"])
+        # An empty log polls empty, cursor unchanged.
+        result = watch_since([], after_seq=-1)
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["latest_seq"], -1)
+        self.assertEqual(result["next_after_seq"], -1)
+
+    def test_watch_since_rejects_bad_arguments(self):
+        records = load_records(self.path)
+        for kwargs in ({"after_seq": -2}, {"after_seq": "1"},
+                       {"after_seq": True}, {"limit": 0},
+                       {"limit": 101}, {"limit": 1.5},
+                       {"types": "tool_call"}, {"types": []},
+                       {"types": ["tool_call", 5]}):
+            with self.assertRaises(ValueError, msg=repr(kwargs)):
+                watch_since(records, **kwargs)
+
 
     def test_watch_ctrl_c_exits_zero(self):
         # A real Ctrl-C (SIGINT) against the real CLI in a subprocess.

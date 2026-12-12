@@ -7,7 +7,7 @@ append-only log you can verify and replay.
 Pure Python 3 standard library. No dependencies.
 """
 
-__version__ = "0.135.0"
+__version__ = "0.136.0"
 
 from .compact import compact_log
 from .costs import cost_for, price_for, register_pricing
@@ -33,7 +33,7 @@ from .tail_sampling import (DEFAULT_MAX_COST_USD, DEFAULT_SLOW_MS,
 from .trace import (build_trace, link_parents, session_trace,
                     trace_log, trace_subtree)
 from .verify import verify
-from .watch import watch_log
+from .watch import watch_log, watch_since
 
 __all__ = ["DEFAULT_OTLP_ENDPOINT", "DEFAULT_MAX_COST_USD",
            "DEFAULT_SLOW_MS", "LiveExporter", "MCPServer",
@@ -51,4 +51,4 @@ __all__ = ["DEFAULT_OTLP_ENDPOINT", "DEFAULT_MAX_COST_USD",
            "replay", "session_record", "session_span", "session_trace",
            "session_transcript_step", "span_window", "spans_to_records",
            "tail_sample_records", "trace_log", "trace_subtree",
-           "transcript_window", "verify", "watch_log"]
+           "transcript_window", "verify", "watch_log", "watch_since"]

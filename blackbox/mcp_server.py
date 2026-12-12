@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-fourteen tools:
+fifteen tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -56,6 +56,13 @@ fourteen tools:
                       summary and checkpoint records can be
                       shown too, since they are records in the
                       log)
+    blackbox_watch    the records recorded after a given seq, as
+                      JSON — one poll of `blackbox watch`, with
+                      the same type / model / tool / errors-only /
+                      min-tokens / min-cost filters and the
+                      cursor for the next poll, so a client can
+                      follow a live session without holding a
+                      tail open
     blackbox_retention
                       the session's retention state as JSON — what
                       earlier compactions removed, how much history
@@ -442,6 +449,7 @@ from .trace import (_label, _tree_depth, build_trace,
                     filter_trace_records, link_parents,
                     session_trace, trace_subtree)
 from .verify import verify
+from .watch import MAX_WATCH_RECORDS, watch_since
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "blackbox"
@@ -965,6 +973,73 @@ TOOLS = [
                                         "or until"},
             },
             "required": ["seq"],
+        },
+    },
+    {
+        "name": "blackbox_watch",
+        "description": ("The records recorded after a given seq, "
+                        "as JSON — one poll of `blackbox watch`, "
+                        "so a client can follow a live session "
+                        "without holding a tail open: the raw "
+                        "records with a seq greater than "
+                        "'afterSeq' (default -1, the whole log), "
+                        "in log order, at most 'limit' of them "
+                        "(default and maximum 100), with the "
+                        "match count, whether more were left "
+                        "over, the log's latest seq and "
+                        "'next_after_seq', the cursor to poll "
+                        "from next. The cursor advances past "
+                        "filtered-out steps too, but never past "
+                        "the summary record, whose seq a resumed "
+                        "log reuses for its next step. With "
+                        "'type' (a list of step types, like "
+                        "`blackbox watch --type` repeated), "
+                        "'model', 'tool', 'errorsOnly', "
+                        "'minTokens' or 'minCost' only the steps "
+                        "passing those filters are returned — "
+                        "the same match and cost rules as "
+                        "`blackbox watch`, filters combining "
+                        "with AND; the summary is returned only "
+                        "when 'type' lists \"summary\", or with "
+                        "no filter at all. A type, model or tool "
+                        "the session does not have yet is not an "
+                        "error — it may be recorded later, which "
+                        "is the point of polling."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "afterSeq": {"type": "integer",
+                             "description": "Return records with a "
+                                            "seq greater than this "
+                                            "(default -1, the "
+                                            "whole log)"},
+                "limit": {"type": "integer",
+                          "description": "Most records to return, "
+                                         "1 to 100 (default 100)"},
+                "type": {"type": "array",
+                         "items": {"type": "string"},
+                         "description": "Step types to keep, e.g. "
+                                        "[\"tool_call\", "
+                                        "\"tool_result\"]"},
+                "model": {"type": "string",
+                          "description": "model_call steps for this "
+                                         "model (case-insensitive)"},
+                "tool": {"type": "string",
+                         "description": "tool_call / tool_result "
+                                        "steps for this tool "
+                                        "(case-insensitive)"},
+                "errorsOnly": {"type": "boolean",
+                               "description": "Keep only steps that "
+                                              "look like errors"},
+                "minTokens": {"type": "integer",
+                              "description": "Keep steps with at "
+                                             "least this many "
+                                             "tokens"},
+                "minCost": {"type": "number",
+                            "description": "Keep model_call steps "
+                                           "costing at least this "
+                                           "many USD"},
+            },
         },
     },
     {
@@ -2502,6 +2577,8 @@ class MCPServer:
             return self._tool_transcript(msg_id, arguments)
         if name == "blackbox_show":
             return self._tool_show(msg_id, arguments)
+        if name == "blackbox_watch":
+            return self._tool_watch(msg_id, arguments)
         if name == "blackbox_retention":
             return self._tool_retention(msg_id, arguments)
         if name == "blackbox_sample":
@@ -3495,6 +3572,99 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         return self._tool_result(msg_id, json.dumps(
             window, indent=2, sort_keys=True))
+
+    def _tool_watch(self, msg_id, arguments):
+        """The records after a given seq, as one poll of the tail.
+
+        Built by the shared `watch_since` from watch.py — the
+        request/response form of `blackbox watch`, through the
+        same `_matches_filter` the tail prints by, so a poll and
+        the command always agree on which steps pass. With no
+        `afterSeq` the whole log is polled from the start; with
+        one, only the records recorded after it, at most `limit`
+        (default and maximum MAX_WATCH_RECORDS), in log order.
+        The result carries `next_after_seq`, the cursor for the
+        next poll: the last returned record's seq when matched
+        records were left over, otherwise past every non-summary
+        record scanned, filtered out or not — but never past the
+        summary record, whose seq a resumed log reuses for its
+        next step, so polling again returns the summary until
+        the log resumes and then the step that took its place.
+        With `type` (a list, like the repeatable `--type`),
+        `model`, `tool`, `errorsOnly`, `minTokens` or `minCost`
+        only the steps passing those filters are returned,
+        combining with AND, the same match and cost rules as
+        `blackbox watch` and `blackbox query` (model and tool
+        match case-insensitively, a plain int token count or an
+        unknown model has no cost and never matches `minCost`);
+        the summary is returned only when `type` lists
+        "summary", or with no filter at all, like the tail. A
+        type, model or tool the session does not have yet is
+        not an error — it may be recorded later, which is the
+        point of polling — unlike the slice tools, which name a
+        step that must already exist. An `afterSeq` that is not
+        an integer of -1 or more, a `limit` outside 1 to
+        MAX_WATCH_RECORDS, an empty or wrongly typed `type`
+        list, or a wrongly typed argument is an INVALID_PARAMS
+        error, the tool-call analogue of the CLI's exit code 2.
+        Read-only: it removes or changes nothing, and works on
+        `.jsonl` logs and `.db` stores, like the tail.
+        """
+        after_seq = arguments.get("afterSeq", -1)
+        if (isinstance(after_seq, bool)
+                or not isinstance(after_seq, int) or after_seq < -1):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_watch 'afterSeq' must be an "
+                          "integer of -1 or more")
+        limit = arguments.get("limit", MAX_WATCH_RECORDS)
+        if (isinstance(limit, bool) or not isinstance(limit, int)
+                or not 1 <= limit <= MAX_WATCH_RECORDS):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_watch 'limit' must be an integer "
+                          "from 1 to %d" % MAX_WATCH_RECORDS)
+        types = arguments.get("type")
+        if types is not None:
+            if (not isinstance(types, list) or not types
+                    or not all(isinstance(t, str) for t in types)):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_watch 'type' must be a "
+                              "non-empty list of strings")
+        model = arguments.get("model")
+        if model is not None and not isinstance(model, str):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_watch 'model' must be a string")
+        tool = arguments.get("tool")
+        if tool is not None and not isinstance(tool, str):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_watch 'tool' must be a string")
+        errors_only = arguments.get("errorsOnly", False)
+        if not isinstance(errors_only, bool):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_watch 'errorsOnly' must be a "
+                          "boolean")
+        min_tokens = arguments.get("minTokens")
+        if min_tokens is not None and (isinstance(min_tokens, bool)
+                                       or not isinstance(min_tokens,
+                                                         int)):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_watch 'minTokens' must be an "
+                          "integer")
+        min_cost = arguments.get("minCost")
+        if min_cost is not None and (isinstance(min_cost, bool)
+                                     or not isinstance(min_cost,
+                                                       (int, float))):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_watch 'minCost' must be a number")
+        records = load_records(self.log_path)
+        try:
+            result = watch_since(
+                records, after_seq=after_seq, limit=limit,
+                types=types, errors_only=errors_only, model=model,
+                tool=tool, min_tokens=min_tokens, min_cost=min_cost)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        return self._tool_result(msg_id, json.dumps(
+            result, indent=2, sort_keys=True))
 
     def _tool_sample(self, msg_id, arguments):
         messages = arguments.get("messages")

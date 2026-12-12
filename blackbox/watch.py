@@ -51,6 +51,11 @@ log is re-read from the start, which recovers the missed steps, and
 a genuinely malformed line is reported once and skipped, never a
 crash. Ctrl-C stops cleanly with exit code 0.
 
+`watch_since` is the same tail as one request/response poll: the
+records after a given seq that pass the same filters, bounded, with
+the cursor for the next poll — the blackbox_watch MCP tool serves
+it, so a client can follow a session without holding a tail open.
+
 Polling, not inotify: the tool is pure stdlib and must work wherever
 the log lives, including a mount where file-change notifications do
 not fire.
@@ -73,6 +78,9 @@ from .sqlite_store import _row_to_record, is_sqlite_path
 
 DEFAULT_POLL_INTERVAL = 0.2
 _READ_CHUNK = 65536
+
+# The largest page one watch_since poll returns.
+MAX_WATCH_RECORDS = 100
 
 
 def _record_identity(record, line):
@@ -165,6 +173,93 @@ def _matches_filter(record, types, errors_only, model=None, tool=None,
         if until is not None and ts > until:
             return False
     return True
+
+
+def watch_since(records, after_seq=-1, limit=MAX_WATCH_RECORDS,
+                types=None, errors_only=False, model=None, tool=None,
+                min_tokens=None, min_cost=None):
+    """The records after `after_seq`, as one poll of a live tail.
+
+    The request/response form of `blackbox watch`: instead of
+    following the log, return the records with a seq greater than
+    `after_seq` (default -1, the whole log) that pass the watch
+    filters — `types` keeps only steps of a listed type (the
+    summary is kept only when "summary" is listed, and with no
+    filter at all it is returned, like an unfiltered watch),
+    `errors_only` only steps that look like errors by the query's
+    rule, `model` only model_call steps for one model and `tool`
+    only tool_call / tool_result steps for one tool, both matched
+    case-insensitively on the payload, `min_tokens` only records
+    with at least that many tokens and `min_cost` only model_call
+    records costing at least that many USD, by the query's cost
+    rule — through the shared `_matches_filter`, so a poll and the
+    tail always agree. Filters combine with AND. A type, model or
+    tool the session does not have yet is not an error: it may be
+    recorded later, which is the point of polling.
+
+    At most `limit` records are returned (1 to MAX_WATCH_RECORDS,
+    default the maximum), in log order. The result is a dict:
+    `after_seq` (the cursor polled from), `count` (records
+    returned), `matched` (records after the cursor passing the
+    filters, before the limit), `has_more` (matched records were
+    left for the next poll), `latest_seq` (the highest seq in the
+    log, -1 when it is empty), `records` (the raw records, hash
+    chain included) and `next_after_seq`, the cursor for the next
+    poll. When records were left over, the cursor is the last
+    returned record's seq; otherwise it advances past every
+    non-summary record scanned, returned or filtered out, so a
+    filtered tail is not rescanned on every poll. It never
+    advances past the summary record: a Recorder resuming drops
+    the summary and the next step reuses its seq, so a cursor
+    past it would miss that step — polling again from the
+    returned cursor returns the summary again until the log
+    resumes, and then the step that took its place. A cursor
+    past the end of the log returns nothing and is handed back
+    unchanged (`latest_seq` shows where the log actually ends,
+    so a client whose cursor came from a rewritten log can
+    reset it). An `after_seq` below -1, a `limit` outside 1 to
+    MAX_WATCH_RECORDS, or `types` that is not a non-empty list
+    of strings raises ValueError. Read-only: nothing is removed
+    or changed.
+    """
+    if (isinstance(after_seq, bool) or not isinstance(after_seq, int)
+            or after_seq < -1):
+        raise ValueError("after_seq must be an integer of -1 or more")
+    if (isinstance(limit, bool) or not isinstance(limit, int)
+            or not 1 <= limit <= MAX_WATCH_RECORDS):
+        raise ValueError("limit must be an integer from 1 to %d"
+                         % MAX_WATCH_RECORDS)
+    if types is not None:
+        if (not isinstance(types, (list, tuple)) or not types
+                or not all(isinstance(t, str) for t in types)):
+            raise ValueError("types must be a non-empty list of strings")
+    matched = [record for record in records
+               if record["seq"] > after_seq
+               and _matches_filter(record, types, errors_only,
+                                   model=model, tool=tool,
+                                   min_tokens=min_tokens,
+                                   min_cost=min_cost)]
+    returned = matched[:limit]
+    has_more = len(matched) > limit
+    if has_more:
+        next_after_seq = returned[-1]["seq"]
+    else:
+        # Advance past the filtered-out tail too, but never past
+        # the summary: a resumed log reuses its seq for a step.
+        next_after_seq = max(
+            [after_seq] + [record["seq"] for record in records
+                           if record["seq"] > after_seq
+                           and record["type"] != "summary"])
+    return {
+        "after_seq": after_seq,
+        "count": len(returned),
+        "matched": len(matched),
+        "has_more": has_more,
+        "latest_seq": max((record["seq"] for record in records),
+                          default=-1),
+        "next_after_seq": next_after_seq,
+        "records": returned,
+    }
 
 
 def _print_record(record, out):

@@ -540,7 +540,18 @@ The same `--since` / `--until` / `--last` window as
 too, e.g. `blackbox://session/trace/2?since=2026-11-24T01:00:00Z`,
 and narrows the session before the subtree is built; a bad
 bound, a reversed window, or `--last` combined with `--since` /
-`--until` is an error.
+`--until` is an error. With `?type=model_call`, `?model=gpt-5`
+or `?tool=search` only that step type's, model's or tool's
+steps are traced before the subtree is read, so the node is
+the one that filtered trace carries for the step — the same
+exact name match and rebuilt links as the trace resource's
+filters, through the shared `filter_trace_records`, with the
+name checked against the whole session before the window; a
+step the filter drops is not in the session, and a type, model
+or tool the session does not have (the summary record is not
+a step, so its type and its session model do not count), an
+empty `?type=` / `?model=` / `?tool=`, or more than one of the
+three filters is an error.
 Reading it with a step number that is not an integer, or a step
 the session does not have, is an error. Five more resource
 templates name one slice each:
@@ -2985,9 +2996,31 @@ and `max_records` counts printed steps, not skipped ones.
   count), an empty name, or more than one filter exits with
   code 2. Works on `.jsonl` logs and `.db` stores, done
   (v0.124.0).
-  Next: `?type=` / `?model=` / `?tool=` filters on the
-  `blackbox://session/trace/{seq}` template, serving that
-  step's subtree within only that slice's trace.
+- Trace template type/model/tool query filters: `?type=` /
+  `?model=` / `?tool=` on the
+  `blackbox://session/trace/{seq}` template serve that step's
+  subtree within only that step type's, model's or tool's
+  trace — the same exact name match and rebuilt links as the
+  trace resource's `?type=` / `?model=` / `?tool=` filters,
+  through the shared `filter_trace_records` after the window,
+  so the node is the one the filtered
+  `blackbox://session/trace` resource carries for the step and
+  the template and the resource always agree. At most one of
+  the three filters may be given, since each names one slice,
+  the same rule as the trace resource. The name is checked
+  against the whole session before the
+  `since` / `until` / `last` window, like the trace resource,
+  so a window that drops every matching step still leaves a
+  known name; a step the window or the filter drops is not in
+  the session. A type, model or tool the session does not
+  have (the summary record is not a step, so its type and its
+  session model do not count), an empty `?type=` / `?model=`
+  / `?tool=`, or more than one filter is an INVALID_PARAMS
+  error. Works on `.jsonl` logs and `.db` stores, done
+  (v0.125.0).
+  Next: `type` / `model` / `tool` arguments on the
+  `blackbox_trace` tool, serving one step's record within
+  only that slice — or the next parity gap the code shows.
 
 ## Layout
 
@@ -3101,5 +3134,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            891 tests, all passing
+tests/            896 tests, all passing
 ```

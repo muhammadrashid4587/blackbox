@@ -190,7 +190,10 @@ templates, and nine prompts:
                               `blackbox trace` rides in the query
                               string after the step number too, and
                               narrows the session before the
-                              subtree is built
+                              subtree is built; `?type=` / `?model=`
+                              / `?tool=` serves that step's subtree
+                              within only that slice's trace, the
+                              same filters as the trace resource
     blackbox://session/aggregates/model/{model}
                               one model's totals as a resource
                               template: calls, input/output tokens
@@ -1212,7 +1215,26 @@ RESOURCE_TEMPLATES = [
                         "the session before the subtree is built; "
                         "a bad bound, a reversed window, or --last "
                         "combined with --since / --until is an "
-                        "error. Read it by expanding the template "
+                        "error. With ?type=model_call, "
+                        "?model=gpt-5 or ?tool=search only that "
+                        "step type's, model's or tool's steps are "
+                        "traced before the subtree is read — the "
+                        "same exact name match and rebuilt links "
+                        "as the blackbox://session/trace "
+                        "resource's filters, through the shared "
+                        "`filter_trace_records`, so the node is "
+                        "the one that filtered trace carries for "
+                        "the step, and a step the filter drops is "
+                        "not in the session. The name is checked "
+                        "against the whole session before the "
+                        "window, like the trace resource. A type, "
+                        "model or tool the session does not have "
+                        "(the summary record is not a step, so "
+                        "its type and its session model do not "
+                        "count), an empty ?type= / ?model= / "
+                        "?tool=, or more than one of the three "
+                        "filters is an error. Read it by expanding "
+                        "the template "
                         "with a step number, "
                         "e.g. blackbox://session/trace/2."),
         "mimeType": "application/json",
@@ -3746,7 +3768,8 @@ class MCPServer:
              "text": text}]})
 
     def _read_trace_subtree(self, msg_id, uri, seq_text, last=None,
-                            since=None, until=None):
+                            since=None, until=None, step_type=None,
+                            model=None, tool=None):
         """One branch of the session's causal trace, as a resource
         read.
 
@@ -3760,9 +3783,26 @@ class MCPServer:
         through the shared `_window_records` before the subtree is
         built, so a step outside the window cannot change the
         branch; the summary and checkpoint records are kept
-        untouched, like the CLI trace. A step number that is not
+        untouched, like the CLI trace. With step_type, model or
+        tool only that step type's, model's or tool's steps are
+        traced before the subtree is read — the same exact name
+        match and rebuilt links as the trace resource's ?type= /
+        ?model= / ?tool= filters, through the shared
+        `filter_trace_records` after the window, so the node is
+        the one that filtered trace carries for the step and the
+        template and the resource always agree; at most one of
+        the three filters may be given, since each names one
+        slice. The name is validated against the whole session
+        before the window, like the trace resource, so a window
+        that drops every matching step still leaves a known name
+        (the step is then simply not in the session). A type,
+        model or tool the session does not have (the summary
+        record is not a step, so its type and its session model
+        do not count), an empty filter, or more than one filter
+        is an error. A step number that is not
         an integer, or a step the session does not have — including
-        one the window dropped — is an error, and a bad bound, a
+        one the window or the filter dropped — is an error, and a
+        bad bound, a
         reversed window, or --last combined with --since / --until
         raises ValueError in `_window_records` and is an
         INVALID_PARAMS error here — the resource-read analogue of
@@ -3776,11 +3816,32 @@ class MCPServer:
                 "blackbox://session/trace/{seq} needs a step number, "
                 "e.g. blackbox://session/trace/2")
         records = load_records(self.log_path)
+        filters = [(kind, name) for kind, name in
+                   (("type", step_type), ("model", model),
+                    ("tool", tool)) if name is not None]
+        if len(filters) > 1:
+            return _error(
+                msg_id, INVALID_PARAMS,
+                "?type=, ?model= and ?tool= cannot be "
+                "combined on blackbox://session/trace/{seq}")
+        kind = name = None
+        if filters:
+            kind, name = filters[0]
+            known = any(
+                record.get("type") != "summary"
+                for record in filter_trace_records(
+                    records, kind, name))
+            if not name or not known:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no %s %r in this session"
+                              % (kind, name))
         try:
             records = _window_records(
                 records, last=last, since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
+        if kind is not None:
+            records = filter_trace_records(records, kind, name)
         node = trace_subtree(records, seq)
         if node is None:
             return _error(msg_id, INVALID_PARAMS,
@@ -4913,6 +4974,10 @@ class MCPServer:
             # after the step number, e.g.
             # blackbox://session/trace/2?since=2026-11-24T01:00:00Z,
             # so it is split off before the step number is parsed.
+            # With ?type=, ?model= or ?tool= the subtree is read
+            # within only that slice's trace — the same filters
+            # as the trace resource (keep_blank_values, so an
+            # empty ?tool= is seen and rejected, not ignored).
             seq_part, _, query_text = uri.partition("?")
             seq_text = seq_part[len("blackbox://session/trace/"):]
             if not seq_text:
@@ -4920,12 +4985,15 @@ class MCPServer:
                     msg_id, INVALID_PARAMS,
                     "blackbox://session/trace/{seq} needs a step "
                     "number, e.g. blackbox://session/trace/2")
-            query = parse_qs(query_text)
+            query = parse_qs(query_text, keep_blank_values=True)
             return self._read_trace_subtree(
                 msg_id, uri, seq_text,
                 last=query.get("last", [None])[0],
                 since=query.get("since", [None])[0],
-                until=query.get("until", [None])[0])
+                until=query.get("until", [None])[0],
+                step_type=query.get("type", [None])[0],
+                model=query.get("model", [None])[0],
+                tool=query.get("tool", [None])[0])
         if (uri == "blackbox://session/diff"
                 or uri.startswith("blackbox://session/diff?")):
             # A resource read takes no arguments, so the other

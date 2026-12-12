@@ -71,7 +71,7 @@ fifteen tools:
                       compact` would remove next, like the
                       summarize_retention prompt
 
-It also exposes the session as eight resources, eight resource
+It also exposes the session as nine resources, eight resource
 templates, and nine prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -199,6 +199,28 @@ templates, and nine prompts:
                               what changed between this session and
                               another run as JSON, the same diff
                               `blackbox diff` prints
+    blackbox://session/watch  one poll of the session as JSON: the
+                              records recorded after a cursor, the
+                              same poll the blackbox_watch tool
+                              returns and `blackbox watch` tails,
+                              through the shared `watch_since`.
+                              The cursor and filters ride in the
+                              query string: `?after_seq=` (default
+                              -1, the whole log), `?limit=` (1 to
+                              100), repeatable `?type=`, `?model=`,
+                              `?tool=`, `?errors_only=true`,
+                              `?min_tokens=`, `?min_cost=` and the
+                              `?since=` / `?until=` / `?last=`
+                              time window, combining with AND;
+                              the result carries `next_after_seq`,
+                              the cursor to read from next, which
+                              never advances past the summary. A
+                              type, model or tool the session does
+                              not have yet is an empty poll, not an
+                              error. A bad cursor, limit or filter
+                              value, a bad bound, a reversed
+                              window, or `last` combined with
+                              `since` / `until` is an error
     blackbox://session/diff/{other_path}
                               the same diff as a resource template:
                               a client lists it with
@@ -1420,6 +1442,56 @@ RESOURCES = [
                         "both runs before they are compared; a bad "
                         "bound, a reversed window, or --last combined "
                         "with --since / --until is an error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/watch",
+        "name": "session/watch",
+        "description": ("One poll of the recorded session as JSON: "
+                        "the records recorded after a cursor, in "
+                        "log order — the same poll the "
+                        "blackbox_watch tool returns and "
+                        "`blackbox watch` tails, through the "
+                        "shared `watch_since`, so the resource, "
+                        "the tool and the tail always agree. The "
+                        "cursor and filters ride in the query "
+                        "string, e.g. blackbox://session/watch"
+                        "?after_seq=2&limit=10: `?after_seq=` "
+                        "returns only records with a greater seq "
+                        "(default -1, the whole log), `?limit=` "
+                        "bounds one poll (1 to 100, default 100), "
+                        "repeatable `?type=` (like the repeatable "
+                        "--type), `?model=`, `?tool=`, "
+                        "`?errors_only=true`, `?min_tokens=` and "
+                        "`?min_cost=` keep only the steps passing "
+                        "those filters, and `?since=` / `?until=` "
+                        "/ `?last=` keep only the steps in that "
+                        "time window — all combining with AND, "
+                        "model and tool matched "
+                        "case-insensitively, a plain int token "
+                        "count or an unknown model never matching "
+                        "`?min_cost=`. The result carries the "
+                        "match count, whether more were left "
+                        "over, the log's latest seq and "
+                        "`next_after_seq`, the cursor to read "
+                        "from next: it advances past filtered-out "
+                        "steps too, but never past the summary "
+                        "record, whose seq a resumed log reuses. "
+                        "The summary is returned only when "
+                        "`?type=` lists summary, or with no "
+                        "filter at all. A type, model or tool the "
+                        "session does not have yet is an empty "
+                        "poll, not an error — it may be recorded "
+                        "later, which is the point of polling. An "
+                        "`?after_seq=` that is not an integer of "
+                        "-1 or more, a `?limit=` outside 1 to "
+                        "100, an empty `?type=` / `?model=` / "
+                        "`?tool=`, an `?errors_only=` that is not "
+                        "true/false, a `?min_tokens=` that is not "
+                        "an integer, a `?min_cost=` that is not a "
+                        "finite number, a bad bound, a reversed "
+                        "window, or `?last=` combined with "
+                        "`?since=` / `?until=` is an error."),
         "mimeType": "application/json",
     },
 ]
@@ -6017,6 +6089,105 @@ class MCPServer:
                 last=query.get("last", [None])[0],
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0])
+        if (uri == "blackbox://session/watch"
+                or uri.startswith("blackbox://session/watch?")):
+            # One poll of the session: the same dict the
+            # blackbox_watch tool returns, through the shared
+            # watch_since, so the resource, the tool and the
+            # `blackbox watch` tail always agree. A resource read
+            # takes no arguments, so the cursor and filters ride
+            # in the query string with snake_case names, like
+            # ?keep_days= on the retention resource:
+            # ?after_seq= (default -1, the whole log), ?limit=
+            # (1 to MAX_WATCH_RECORDS), repeatable ?type= (like
+            # the repeatable --type), ?model=, ?tool=,
+            # ?errors_only=true/false, ?min_tokens=, ?min_cost=
+            # and the ?since= / ?until= / ?last= time window,
+            # combining with AND. keep_blank_values, so an empty
+            # ?type= / ?model= / ?tool= is seen and rejected, not
+            # ignored; a type, model or tool the session does not
+            # have yet is an empty poll, not an error, like the
+            # tool. A bad cursor, limit or filter value, a bad
+            # bound, a reversed window, or ?last= combined with
+            # ?since= / ?until= is an INVALID_PARAMS error — the
+            # resource-read analogue of the CLI watch's exit
+            # code 2.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            ints = {}
+            for label, default in (("after_seq", -1),
+                                   ("limit", MAX_WATCH_RECORDS),
+                                   ("min_tokens", None)):
+                text = query.get(label, [None])[0]
+                if text is None:
+                    ints[label] = default
+                    continue
+                try:
+                    ints[label] = int(text)
+                except ValueError:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/watch ?%s= must be "
+                        "an integer" % label)
+            min_cost = None
+            min_cost_text = query.get("min_cost", [None])[0]
+            if min_cost_text is not None:
+                try:
+                    min_cost = float(min_cost_text)
+                except ValueError:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/watch ?min_cost= "
+                        "must be a number")
+                if min_cost != min_cost or min_cost in (
+                        float("inf"), float("-inf")):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/watch ?min_cost= "
+                        "must be a finite number")
+            errors_only_text = query.get("errors_only", [None])[0]
+            if errors_only_text is None:
+                errors_only = False
+            elif errors_only_text in ("true", "1"):
+                errors_only = True
+            elif errors_only_text in ("false", "0"):
+                errors_only = False
+            else:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/watch ?errors_only= "
+                    "must be 'true' or 'false'")
+            types = query.get("type")
+            if types is not None and not all(types):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/watch ?type= must not "
+                    "be empty")
+            model = query.get("model", [None])[0]
+            tool = query.get("tool", [None])[0]
+            for label, value in (("model", model), ("tool", tool)):
+                if value is not None and not value:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/watch ?%s= must not "
+                        "be empty" % label)
+            try:
+                result = watch_since(
+                    load_records(self.log_path),
+                    after_seq=ints["after_seq"],
+                    limit=ints["limit"], types=types,
+                    errors_only=errors_only, model=model, tool=tool,
+                    min_tokens=ints["min_tokens"],
+                    min_cost=min_cost,
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0],
+                    last=query.get("last", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            text = json.dumps(result, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
         return _error(msg_id, INVALID_PARAMS,
                       "unknown resource: %r" % (uri,))
 

@@ -487,7 +487,7 @@ an unknown `projection`, or a wrongly typed argument is an
 INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
 removes or changes nothing).
-The session is also readable as eight resources:
+The session is also readable as nine resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -648,6 +648,31 @@ other run's log path — `blackbox://session/diff/data/run-b.jsonl`
 string, and the window rides in the query string after the path
 (`.../run-b.jsonl?since=...`); the template, the `summarize_diff` prompt and the
 resource all read the same diff, so they always agree.
+A ninth resource, `blackbox://session/watch`, serves one poll of
+the session as JSON — the records recorded after a cursor, the
+same poll the `blackbox_watch` tool returns and `blackbox watch`
+tails, through the shared `watch_since`, so the resource, the
+tool and the tail always agree. The cursor and filters ride in
+the query string: `?after_seq=` (default -1, the whole log),
+`?limit=` (1 to 100, default 100), repeatable `?type=` (like the
+repeatable `--type`), `?model=`, `?tool=`, `?errors_only=true`,
+`?min_tokens=`, `?min_cost=` and the `?since=` / `?until=` /
+`?last=` time window, combining with AND, model and tool matched
+case-insensitively; the result carries the match count, whether
+more were left over, the log's latest seq and `next_after_seq`,
+the cursor to read from next, which advances past filtered-out
+steps but never past the summary record, whose seq a resumed log
+reuses, and the summary is returned only when `?type=` lists
+`summary`, or with no filter at all. A type, model or tool the
+session does not have yet is an empty poll, not an error — it may
+be recorded later, which is the point of polling. An
+`?after_seq=` that is not an integer of -1 or more, a `?limit=`
+outside 1 to 100, an empty `?type=` / `?model=` / `?tool=`, an
+`?errors_only=` that is not true/false, a `?min_tokens=` that is
+not an integer, a `?min_cost=` that is not a finite number, a
+bad bound, a reversed window, or `?last=` combined with
+`?since=` / `?until=` is an error. Works on `.jsonl` logs and
+`.db` stores, read-only.
 A second resource template, `blackbox://session/trace/{seq}`,
 exposes one branch of the session's causal trace: the subtree
 rooted at step seq — the same node the
@@ -3522,10 +3547,29 @@ and `max_records` counts printed steps, not skipped ones.
   INVALID_PARAMS error, the tool-call analogue of the CLI's
   exit code 2. Works on `.jsonl` logs and `.db` stores, done
   (v0.137.0).
-  Next: the next parity gap the code shows — e.g. a
-  `blackbox://session/watch` resource serving one poll, or
-  `since` / `until` / `last` parity wherever a tool still
-  lacks it.
+- MCP watch resource: `blackbox://session/watch` serves one
+  poll as JSON — the same dict the `blackbox_watch` tool
+  returns, through the shared `watch_since`, so the resource,
+  the tool and the `blackbox watch` tail always agree. The
+  cursor and filters ride in the query string with snake_case
+  names, like `?keep_days=` on the retention resource:
+  `?after_seq=` (default -1, the whole log), `?limit=` (1 to
+  100), repeatable `?type=`, `?model=`, `?tool=`,
+  `?errors_only=true/false`, `?min_tokens=`, `?min_cost=` and
+  the `?since=` / `?until=` / `?last=` window, combining with
+  AND; `next_after_seq` never advances past the summary, the
+  summary is kept only when `?type=` lists it or with no filter
+  at all, and a type, model or tool not recorded yet is an
+  empty poll, not an error. A bad cursor, limit or filter
+  value, an empty `?type=` / `?model=` / `?tool=`, a
+  non-finite `?min_cost=`, a bad bound, a reversed window, or
+  `?last=` combined with `?since=` / `?until=` is an
+  INVALID_PARAMS error, the resource-read analogue of the
+  CLI's exit code 2. Works on `.jsonl` logs and `.db` stores,
+  done (v0.138.0).
+  Next: the next parity gap the code shows — e.g. `since` /
+  `until` / `last` parity wherever a tool still lacks it, or
+  a `summarize_watch` prompt over one poll.
 
 ## Layout
 

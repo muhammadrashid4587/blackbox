@@ -2350,6 +2350,141 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("limit", response["error"]["message"])
 
 
+    def _read_watch(self, msg_id, uri, server=None):
+        response = (server or self.server).handle_message(
+            _request(msg_id, "resources/read", {"uri": uri}))
+        self.assertNotIn("error", response, uri)
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_watch_resource_polls_like_the_tool(self):
+        self._init()
+        self._seed_aggregates_log()
+        base = "blackbox://session/watch"
+        # No query polls from the start, exactly the tool's dict.
+        result = self._read_watch(2, base)
+        self.assertEqual(self._watch_seqs(result), [0, 1, 2, 3, 4, 5])
+        self.assertEqual(result, self._watch(3, {}))
+        self.assertEqual(result, watch_since(load_records(self.path)))
+        # Cursor + limit page like the tool; the handed-back
+        # cursor continues without repeats or gaps.
+        result = self._read_watch(4, base + "?after_seq=1&limit=2")
+        self.assertEqual(self._watch_seqs(result), [2, 3])
+        self.assertTrue(result["has_more"])
+        self.assertEqual(result["next_after_seq"], 3)
+        result = self._read_watch(
+            5, base + "?after_seq=%d&limit=2"
+            % result["next_after_seq"])
+        self.assertEqual(self._watch_seqs(result), [4, 5])
+        self.assertFalse(result["has_more"])
+        # A cursor past the end is empty and handed back unchanged.
+        result = self._read_watch(6, base + "?after_seq=99")
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["next_after_seq"], 99)
+
+    def test_watch_resource_filters_and_window(self):
+        self._init()
+        rec = self.server.recorder
+        rec.record("model_call", {"model": "gpt-5"},
+                   tokens={"input": 1200, "output": 340},
+                   ts="2026-11-24T10:00:00Z")
+        rec.record("tool_call", {"tool": "search", "args": {}},
+                   ts="2026-11-24T11:00:00Z")
+        rec.record("tool_result",
+                   {"tool": "search", "error": "boom"},
+                   ts="2026-11-24T12:00:00Z")
+        base = "blackbox://session/watch"
+        cases = (
+            ("?type=tool_call&type=tool_result", [1, 2]),
+            ("?model=GPT-5", [0]),
+            ("?tool=Search", [1, 2]),
+            ("?errors_only=true", [2]),
+            ("?errors_only=false", [0, 1, 2]),
+            ("?min_tokens=100", [0]),
+            ("?min_cost=0.001", [0]),
+            ("?since=2026-11-24T11:00:00Z"
+             "&until=2026-11-24T12:00:00Z", [1, 2]),
+            ("?last=36500d", [0, 1, 2]),
+            ("?type=tool_result&errors_only=true", [2]),
+            # A name not recorded yet is an empty poll, not an
+            # error, and the cursor still advances.
+            ("?tool=bogus", []),
+            ("?type=bogus", []),
+        )
+        for i, (query, seqs) in enumerate(cases):
+            result = self._read_watch(10 + i, base + query)
+            self.assertEqual(self._watch_seqs(result), seqs, query)
+            self.assertEqual(result["next_after_seq"], 2, query)
+        # The filtered read agrees with the tool, byte for byte
+        # as data.
+        self.assertEqual(
+            self._read_watch(30, base + "?type=tool_result"
+                             "&errors_only=true"),
+            self._watch(31, {"type": ["tool_result"],
+                             "errorsOnly": True}))
+
+    def test_watch_resource_summary_and_db_store(self):
+        self._init()
+        self._seed_aggregates_log()
+        self.server.close()  # summary at seq 6
+        base = "blackbox://session/watch"
+        result = self._read_watch(2, base + "?after_seq=5")
+        self.assertEqual(self._watch_seqs(result), [6])
+        self.assertEqual(result["next_after_seq"], 5)
+        result = self._read_watch(
+            3, base + "?after_seq=5&errors_only=true")
+        self.assertEqual(result["records"], [])
+        result = self._read_watch(
+            4, base + "?after_seq=5&type=summary")
+        self.assertEqual(self._watch_seqs(result), [6])
+        # Works on a .db store too, and reading changes nothing.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp watch resource db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search", "args": {}})
+            server.recorder.record(
+                "tool_result", {"tool": "search", "result": "ok"})
+            result = self._read_watch(
+                2, base + "?after_seq=0", server=server)
+            self.assertEqual(self._watch_seqs(result), [1])
+        finally:
+            server.close()
+
+    def test_watch_resource_rejects_bad_query(self):
+        self._init()
+        self._seed_aggregates_log()
+        base = "blackbox://session/watch"
+        for query in (
+                "?after_seq=abc", "?after_seq=1.5", "?after_seq=",
+                "?after_seq=-2",
+                "?limit=0", "?limit=101", "?limit=abc", "?limit=",
+                "?type=", "?type=tool_call&type=",
+                "?model=", "?tool=",
+                "?errors_only=yes", "?errors_only=",
+                "?min_tokens=abc", "?min_tokens=1.5",
+                "?min_cost=abc", "?min_cost=nan", "?min_cost=inf",
+                "?since=not-a-time", "?since=2026-11-24T11:00:00",
+                "?since=2026-11-24T12:00:00Z"
+                "&until=2026-11-24T11:00:00Z",
+                "?last=10m&since=2026-11-24T11:00:00Z",
+                "?last=10", "?last=",
+        ):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + query}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             query)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?limit=101"}))
+        self.assertIn("limit", response["error"]["message"])
+
+
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()
         capabilities = response["result"]["capabilities"]
@@ -2371,7 +2506,8 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session/costs",
                                 "blackbox://session/errors",
                                 "blackbox://session/trace",
-                                "blackbox://session/diff"])
+                                "blackbox://session/diff",
+                                "blackbox://session/watch"])
         for resource in response["result"]["resources"]:
             self.assertIn("mimeType", resource)
 

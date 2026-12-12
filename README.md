@@ -635,12 +635,24 @@ breakdown, slowest steps, error steps, parent gaps, and per-tool
 printed so the parent-child shape is visible, not just the
 counts. A parent gap here is a kept span whose causal parent
 would be sampled out by the tail-sample defaults, so a sampled
-export would leave it dangling. It takes optional `since` /
-`until` / `last` arguments that narrow the trace to one window
-— the same window as `blackbox trace` — so a client can
-summarise one window's causal trace; the prompt says it covers
-only the window, and the transcript in it is the window's
-steps. A sixth prompt, `summarize_diff`,
+export would leave it dangling. It takes an optional `type`,
+`model` or `tool` argument summarising only that slice's
+trace — the same exact name match and rebuilt links as the
+trace resource's `?type=` / `?model=` / `?tool=` filters,
+through the shared `filter_trace_records`, so the prompt and
+the resource always agree; the cost lines price only the
+kept steps and the transcript is that slice's steps, at most
+one of the three may be given, the name is checked against
+the whole session before the window, and a type, model or
+tool the session does not have (the summary record is not a
+step, so its type and its session model do not count), an
+empty name, more than one filter, or a wrongly typed
+argument is an INVALID_PARAMS error. It also takes optional
+`since` / `until` / `last` arguments that narrow the trace to
+one window — the same window as `blackbox trace` — so a
+client can summarise one window's causal trace; the prompt
+says it covers only the window, and the transcript in it is
+the window's steps. A sixth prompt, `summarize_diff`,
 hands the client a prompt for what changed between this session
 and another run: changed, added and removed steps (position by
 position, like `blackbox diff`), per-model token and cost deltas,
@@ -2918,8 +2930,27 @@ and `max_records` counts printed steps, not skipped ones.
   empty `?type=` / `?model=` / `?tool=`, or more than one
   filter is an INVALID_PARAMS error. Works on `.jsonl` logs
   and `.db` stores, done (v0.122.0).
-  Next: `type` / `model` / `tool` arguments on the
-  `summarize_trace` prompt, summarising only that slice.
+- `summarize_trace` prompt type/model/tool arguments: `type` /
+  `model` / `tool` on the `summarize_trace` prompt summarise
+  only that step type's, model's or tool's trace — the same
+  exact name match and rebuilt links as the trace resource's
+  `?type=` / `?model=` / `?tool=` filters, through the shared
+  `filter_trace_records`, so the prompt and the resource
+  always agree; the cost lines price only the kept steps and
+  the transcript is that slice's steps. At most one of the
+  three arguments may be given, since each names one slice,
+  the same rule as the trace resource. The name is checked
+  against the whole session before the
+  `since` / `until` / `last` window, like the trace resource,
+  so a window that drops every matching step still leaves a
+  known name with the empty trace. A type, model or tool the
+  session does not have (the summary record is not a step, so
+  its type and its session model do not count), an empty
+  name, more than one filter, or a wrongly typed argument is
+  an INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
+  stores, done (v0.123.0).
+  Next: `--type` / `--model` / `--tool` filters on the
+  `blackbox trace` CLI, printing only that slice's trace.
 
 ## Layout
 

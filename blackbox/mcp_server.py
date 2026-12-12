@@ -301,7 +301,11 @@ templates, and nine prompts:
                               step count, span-type breakdown, the
                               slowest steps, error steps, parent gaps,
                               and per-tool / per-model cost and token
-                              totals
+                              totals — or, with 'type', 'model' or
+                              'tool', only that slice's trace, the
+                              same slice the trace resource's
+                              ?type= / ?model= / ?tool= filter
+                              returns
     summarize_diff            a prompt template for summarising what
                               changed between this session and another
                               run: changed, added and removed steps,
@@ -1670,8 +1674,33 @@ PROMPTS = [
                         "causal trace: step count, span-type breakdown, "
                         "the slowest steps, error steps, parent gaps, "
                         "and per-tool and per-model cost and token "
-                        "totals."),
+                        "totals — or, with type, model or tool, only "
+                        "that step type's, model's or tool's trace."),
         "arguments": [
+            {
+                "name": "type",
+                "description": ("Only this step type's steps are "
+                                "traced, e.g. model_call. Optional; "
+                                "defaults to all types; cannot be "
+                                "combined with model or tool."),
+                "required": False,
+            },
+            {
+                "name": "model",
+                "description": ("Only this model's steps are traced, "
+                                "e.g. gpt-5. Optional; defaults to "
+                                "all models; cannot be combined "
+                                "with type or tool."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's steps are traced, "
+                                "e.g. search. Optional; defaults to "
+                                "all tools; cannot be combined with "
+                                "type or model."),
+                "required": False,
+            },
             {
                 "name": "since",
                 "description": ("Only steps at or after this ISO 8601 "
@@ -2938,7 +2967,7 @@ class MCPServer:
         return self._tool_result(msg_id, result.text)
 
     def _transcript(self, last=None, since=None, until=None, model=None,
-                    tool=None, step_type=None):
+                    tool=None, step_type=None, trace_filter=None):
         """The session as a readable transcript, one step per line.
 
         last / since / until are the same --last / --since /
@@ -2963,10 +2992,26 @@ class MCPServer:
         shows the type in context; the
         summary and checkpoint records are still kept untouched,
         so the transcript still ends with the whole log's totals.
+        With trace_filter, a (kind, name) pair, only the steps
+        `filter_trace_records` keeps for that type / model / tool
+        are kept — the same exact name match the trace resource's
+        ?type= / ?model= / ?tool= filters and the
+        `summarize_trace` prompt's type / model / tool arguments
+        use, unlike the query match above, which is
+        case-insensitive and restricts model / tool to their own
+        step types — with the summary and checkpoint records
+        still kept untouched.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
-        if (model is not None or tool is not None
+        if trace_filter is not None:
+            kind, name = trace_filter
+            kept = set(map(id, filter_trace_records(
+                records, kind, name)))
+            records = [r for r in records
+                       if r["type"] in ("summary", "checkpoint")
+                       or id(r) in kept]
+        elif (model is not None or tool is not None
                 or step_type is not None):
             matched = query_records(
                 records, model=model, tool=tool,
@@ -2988,7 +3033,7 @@ class MCPServer:
         return model_usage(records, default_model)
 
     def _cost_lines(self, last=None, since=None, until=None, model=None,
-                    tool=None):
+                    tool=None, records=None):
         """Per-model token usage and USD cost, as readable lines.
 
         Computed from the recorded model_call records, with the same
@@ -3017,10 +3062,16 @@ class MCPServer:
         `cost_slice` and `format_cost_slice`, so the prompt, the
         template and the command always agree; a tool the session
         does not have raises ValueError, and a tool whose
-        attributed calls are all unpriced prints `unpriced`.
+        attributed calls are all unpriced prints `unpriced`. With
+        records given, those records are totalled as they stand
+        instead of loading and windowing the log — how the
+        filtered `summarize_trace` prompt prices only the steps
+        its trace kept, never the steps the filter dropped.
         """
-        records = _window_records(load_records(self.log_path),
-                                  last=last, since=since, until=until)
+        if records is None:
+            records = _window_records(load_records(self.log_path),
+                                      last=last, since=since,
+                                      until=until)
         if model is not None or tool is not None:
             kind, name = ("model", model) if model is not None \
                 else ("tool", tool)
@@ -3229,7 +3280,8 @@ class MCPServer:
                 lines.append("  %s: %d" % (label, by_label[label]))
         return "\n".join(lines)
 
-    def _trace_lines(self, last=None, since=None, until=None):
+    def _trace_lines(self, last=None, since=None, until=None,
+                     step_type=None, model=None, tool=None):
         """The session's reconstructed causal trace, as readable
         lines.
 
@@ -3251,10 +3303,22 @@ class MCPServer:
         root, the triggers are judged on the windowed steps only,
         and the transcript the prompt prints is the window's steps
         too. A bad bound, a reversed window, or --last combined
-        with --since / --until raises ValueError.
+        with --since / --until raises ValueError. With step_type,
+        model or tool (at most one — the caller checks) only that
+        slice's steps are traced, through the shared
+        `filter_trace_records` after the window — the same exact
+        name match and the same rebuilt links as the trace
+        resource's ?type= / ?model= / ?tool= filters, so the
+        prompt and the resource always agree; the cost lines
+        price only the kept steps too.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
+        filters = [(kind, name) for kind, name in
+                   (("type", step_type), ("model", model),
+                    ("tool", tool)) if name is not None]
+        if filters:
+            records = filter_trace_records(records, *filters[0])
         steps = [r for r in records if r["type"] != "summary"]
         if not steps:
             return "No steps recorded yet."
@@ -3319,8 +3383,7 @@ class MCPServer:
                 lines.append("  step %d: %s (causal parent step %d)"
                              % (record["seq"], _label(record), parent))
         lines.append("Cost and tokens (per model):")
-        lines.append(self._cost_lines(last=last, since=since,
-                                      until=until))
+        lines.append(self._cost_lines(records=records))
         tool_counts = {}
         for record in steps:
             if record["type"] != "tool_call":
@@ -5098,6 +5161,9 @@ class MCPServer:
                               "content": {"type": "text", "text": text}}],
             })
         if name == "summarize_trace":
+            step_type = arguments.get("type")
+            model = arguments.get("model")
+            tool = arguments.get("tool")
             since = arguments.get("since")
             until = arguments.get("until")
             last = arguments.get("last")
@@ -5107,7 +5173,52 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "summarize_trace %r must be a string" % flag)
+            filters = [(kind, name) for kind, name in
+                       (("type", step_type), ("model", model),
+                        ("tool", tool)) if name is not None]
+            for kind, name in filters:
+                if not isinstance(name, str) or not name:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_trace %r must be a non-empty "
+                        "string" % kind)
+            if len(filters) > 1:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_trace 'type', 'model' and 'tool' "
+                    "cannot be combined, like the trace "
+                    "resource's ?type= / ?model= / ?tool= filters")
             window = ""
+            if step_type is not None:
+                window += ("\n\nThis summary covers only %s steps "
+                           "— the same type slice the trace "
+                           "resource's ?type= filter returns — so "
+                           "steps of other types are not in this "
+                           "trace and the links are rebuilt among "
+                           "the kept steps. The transcript below "
+                           "is that type's steps; the summary "
+                           "line at its end still totals the "
+                           "whole log." % step_type)
+            if model is not None:
+                window += ("\n\nThis summary covers only model %s "
+                           "— the same model slice the trace "
+                           "resource's ?model= filter returns — "
+                           "so other models' steps are not in "
+                           "this trace and the links are rebuilt "
+                           "among the kept steps. The transcript "
+                           "below is that model's steps; the "
+                           "summary line at its end still totals "
+                           "the whole log." % model)
+            if tool is not None:
+                window += ("\n\nThis summary covers only tool %s "
+                           "— the same tool slice the trace "
+                           "resource's ?tool= filter returns — "
+                           "so other tools' steps are not in "
+                           "this trace and the links are rebuilt "
+                           "among the kept steps. The transcript "
+                           "below is that tool's steps; the "
+                           "summary line at its end still totals "
+                           "the whole log." % tool)
             if (since is not None or until is not None
                     or last is not None):
                 parts = []
@@ -5117,19 +5228,38 @@ class MCPServer:
                     parts.append("until %s" % until)
                 if last is not None:
                     parts.append("last %s" % last)
-                window = ("\n\nThis summary covers only the steps in "
-                          "the window (%s) — the same window "
-                          "`blackbox trace` takes — so steps outside "
-                          "the window are not in this trace. The "
-                          "transcript below is the window's steps; "
-                          "the summary line at its end still totals "
-                          "the whole log."
-                          % ", ".join(parts))
+                window += ("\n\nThis summary covers only the steps in "
+                           "the window (%s) — the same window "
+                           "`blackbox trace` takes — so steps outside "
+                           "the window are not in this trace. The "
+                           "transcript below is the window's steps; "
+                           "the summary line at its end still totals "
+                           "the whole log."
+                           % ", ".join(parts))
             try:
+                if filters:
+                    # The name is checked against the whole
+                    # session before the window, like the trace
+                    # resource, so a window that drops every
+                    # matching step still leaves a known name
+                    # with the empty trace; the summary record
+                    # is not a step, so its type and its
+                    # session model do not count.
+                    kind, name = filters[0]
+                    known = any(
+                        record.get("type") != "summary"
+                        for record in filter_trace_records(
+                            load_records(self.log_path), kind, name))
+                    if not known:
+                        raise ValueError(
+                            "no %s %r in this session" % (kind, name))
                 trace = self._trace_lines(last=last, since=since,
-                                          until=until)
-                transcript = self._transcript(last=last, since=since,
-                                              until=until)
+                                          until=until,
+                                          step_type=step_type,
+                                          model=model, tool=tool)
+                transcript = self._transcript(
+                    last=last, since=since, until=until,
+                    trace_filter=filters[0] if filters else None)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:

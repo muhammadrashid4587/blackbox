@@ -34,7 +34,8 @@ and the tree — for the `blackbox://session/trace` MCP resource.
 `filter_trace_records` narrows a session to one step type's, one
 model's or one tool's steps before the trace is built, for the
 `?type=` / `?model=` / `?tool=` query filters on the
-`blackbox://session/trace` MCP resource.
+`blackbox://session/trace` MCP resource and the `type` /
+`model` / `tool` arguments on the `summarize_trace` MCP prompt.
 `trace_log` prints it, indented, or as JSON with `--json`, and
 `--since` / `--until` (or `--last`) narrow it to a window, the same
 window as `blackbox query`, applied before the links are rebuilt —

@@ -5012,7 +5012,7 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[3]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[4]["arguments"]],
-            ["since", "until", "last"])
+            ["type", "model", "tool", "since", "until", "last"])
         self.assertFalse(prompts[4]["arguments"][0]["required"])
         self.assertEqual(prompts[5]["arguments"][0]["name"],
                          "other_path")
@@ -5752,6 +5752,98 @@ class MCPServerTest(unittest.TestCase):
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
+
+    def test_prompts_get_summarize_trace_type_model_tool(self):
+        # type / model / tool trace only that slice's steps —
+        # the same exact name match and rebuilt links as the
+        # trace resource's ?type= / ?model= / ?tool= filters —
+        # and the cost lines and transcript cover only the
+        # kept steps too.
+        self._init()
+        self._record_session()
+        text = self._prompt_trace(2, {"type": "model_call"})
+        self.assertIn("Trace: 2 steps, 1 root(s), max depth 2", text)
+        self.assertIn("By type: model_call: 2", text)
+        self.assertIn("covers only model_call steps", text)
+        self.assertIn("gpt-5: 1300 input + 390 output tokens", text)
+        self.assertIn("[0] model_call gpt-5", text)
+        self.assertIn("[3] model_call gpt-5", text)
+        self.assertNotIn("[1] tool_call", text)
+        self.assertNotIn("tool_result search", text)
+        text = self._prompt_trace(3, {"model": "gpt-5"})
+        self.assertIn("Trace: 2 steps, 1 root(s), max depth 2", text)
+        self.assertIn("covers only model gpt-5", text)
+        self.assertIn("gpt-5: 1300 input + 390 output tokens", text)
+        self.assertNotIn("[1] tool_call", text)
+        text = self._prompt_trace(4, {"tool": "search"})
+        self.assertIn("Trace: 2 steps, 1 root(s), max depth 2", text)
+        self.assertIn("tool_call: 1, tool_result: 1", text)
+        self.assertIn("covers only tool search", text)
+        self.assertIn("  search: 1", text)
+        # No model call was kept, so no model cost is priced —
+        # the filtered-out calls do not leak into the totals.
+        self.assertIn("No model calls recorded yet.", text)
+        self.assertNotIn("gpt-5:", text)
+        self.assertIn("[1] tool_call search", text)
+        self.assertIn("[2] tool_result search", text)
+        self.assertNotIn("[0] model_call", text)
+
+    def test_prompts_get_summarize_trace_filter_window(self):
+        # The name is checked against the whole session before
+        # the window, like the trace resource: a window
+        # dropping every matching step leaves the empty trace,
+        # and last=1h keeps the just-recorded steps.
+        self._init()
+        self._record_session()
+        text = self._prompt_trace(
+            2, {"tool": "search", "until": "2020-01-01T00:00:00Z"})
+        self.assertIn("No steps recorded yet.", text)
+        self.assertIn("covers only tool search", text)
+        self.assertIn("covers only the steps in the window", text)
+        text = self._prompt_trace(3, {"model": "gpt-5",
+                                      "last": "1h"})
+        self.assertIn("Trace: 2 steps", text)
+        self.assertIn("covers only model gpt-5", text)
+
+    def test_prompts_get_summarize_trace_filter_rejects(self):
+        # A type, model or tool the session does not have, the
+        # summary record's type, an empty or wrongly typed
+        # name, more than one filter, and a bad window
+        # alongside a known name are INVALID_PARAMS errors
+        # naming the offender.
+        self._init()
+        self._record_session()
+        for arguments in (
+                {"type": "bogus"}, {"type": "summary"},
+                {"type": ""}, {"type": 5},
+                {"model": "bogus"}, {"model": ""},
+                {"model": ["gpt-5"]},
+                {"tool": "bogus"}, {"tool": ""}, {"tool": {}},
+                {"type": "model_call", "model": "gpt-5"},
+                {"model": "gpt-5", "tool": "search"},
+                {"type": "tool_call", "tool": "search"},
+                {"tool": "search", "since": "not-a-time"},
+                {"model": "gpt-5", "last": "1h",
+                 "since": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_trace",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        response = self.server.handle_message(
+            _request(3, "prompts/get",
+                     {"name": "summarize_trace",
+                      "arguments": {"tool": "bogus"}}))
+        self.assertIn("bogus", response["error"]["message"])
+        response = self.server.handle_message(
+            _request(4, "prompts/get",
+                     {"name": "summarize_trace",
+                      "arguments": {"tool": "search",
+                                    "model": "gpt-5"}}))
+        self.assertIn("cannot be combined",
+                      response["error"]["message"])
 
     def _write_other_run(self, path, query="mcp", result="3 results",
                          extra=False, error_result=False):

@@ -288,8 +288,9 @@ same window as `blackbox trace` and the trace resource, so a
 step the window dropped is not in the session; with `type` /
 `model` / `tool` the record and its window are read within
 only that step type's, model's or tool's steps — the same
-exact name match as the `blackbox://session/trace/{seq}`
-template's `?type=` / `?model=` / `?tool=` filters, through
+exact name match as the `blackbox://session/record/{seq}` and
+`trace/{seq}` templates' `?type=` / `?model=` / `?tool=` filters,
+through
 the shared `filter_trace_records` after the window, so
 `before` / `after` count neighbours in that slice, `total`
 is the slice's step count, the result names the slice under
@@ -580,7 +581,18 @@ record — with `?before=` / `?after=` in the query string it returns
 a bounded window of consecutive records around the step instead, the
 same window dict `blackbox show` returns, and with `?since=` /
 `?until=` / `?last=` the session is narrowed first, so a step the
-window dropped is not in the session), `blackbox://session/transcript/{seq}` (one step's
+window dropped is not in the session; with `?type=` / `?model=` /
+`?tool=` the record and its window are read within only that step
+type's, model's or tool's steps — the same exact name match as the
+`blackbox_trace` tool's `type` / `model` / `tool` arguments, through
+the shared `filter_trace_records` after the window, so a filtered
+read returns the same window dict the tool returns, `?before=` /
+`?after=` count neighbours in that slice, `total` is the slice's
+step count, the result names the slice, and a step the filter drops
+is not in the session; at most one filter, the name is checked
+against the whole session before the window, and a type, model or
+tool the session does not have, an empty filter, or more than one
+filter is an error), `blackbox://session/transcript/{seq}` (one step's
 formatted line — with `?before=` / `?after=` in the query string it returns
 a bounded window of consecutive lines around the step instead, the
 same window dict `blackbox transcript` returns, and with `?since=` /
@@ -3053,9 +3065,34 @@ and `max_records` counts printed steps, not skipped ones.
   count), an empty name, more than one filter, or a wrongly
   typed argument is an INVALID_PARAMS error. Works on
   `.jsonl` logs and `.db` stores, done (v0.126.0).
+- Record template type/model/tool query filters: `?type=` /
+  `?model=` / `?tool=` on the
+  `blackbox://session/record/{seq}` template serve one step's
+  record and its `before` / `after` window within only that
+  step type's, model's or tool's steps — the same exact name
+  match as the `blackbox_trace` tool's `type` / `model` /
+  `tool` arguments, through the shared
+  `filter_trace_records` after the window, so a filtered read
+  returns the same window dict the tool returns (even with no
+  `?before=` / `?after=`), `before` / `after` count
+  consecutive steps within that slice, `total` is the
+  slice's step count, and the result names the slice under
+  its filter kind. At most one of the three filters may be
+  given, since each names one slice, the same rule as the
+  tool. The name is checked against the whole session before
+  the `since` / `until` / `last` window, like the tool, so a
+  window that drops every matching step still leaves a known
+  name; a step the window or the filter drops — including
+  the summary and checkpoint records, which a filtered read
+  never serves — is not in the session. A type, model or
+  tool the session does not have (the summary record is not
+  a step, so its type and its session model do not count),
+  an empty `?type=` / `?model=` / `?tool=`, or more than one
+  filter is an INVALID_PARAMS error. Works on `.jsonl` logs
+  and `.db` stores, done (v0.127.0).
   Next: `?type=` / `?model=` / `?tool=` query filters on the
-  `blackbox://session/record/{seq}` template, so the template
-  serves the same slice the `blackbox_trace` tool now does —
+  `blackbox://session/transcript/{seq}` template, so it
+  serves one step's line and window within the same slice —
   or the next parity gap the code shows.
 
 ## Layout
@@ -3170,5 +3207,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            901 tests, all passing
+tests/            906 tests, all passing
 ```

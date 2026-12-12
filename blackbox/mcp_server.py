@@ -27,7 +27,8 @@ thirteen tools:
                       blackbox://session/record/{seq} template;
                       with 'type' / 'model' / 'tool' the window is
                       read within only that slice's steps, the same
-                      filters as the trace/{seq} template
+                      filters as the record/{seq} and trace/{seq}
+                      templates
     blackbox_diff     what changed between this session and another
                       run, like `blackbox diff`
     blackbox_span     one step as a single OTLP span, or a bounded
@@ -251,7 +252,16 @@ templates, and nine prompts:
                               window dict `blackbox show` returns —
                               and with `?since=` / `?until=` / `?last=`
                               the session is narrowed first, so a step
-                              the window dropped is not in the session
+                              the window dropped is not in the session;
+                              with `?type=` / `?model=` / `?tool=` the
+                              record and its window are read within
+                              only that slice's steps — the same
+                              filters as the blackbox_trace tool, so
+                              `?before=` / `?after=` count neighbours
+                              in that slice, `total` is the slice's
+                              step count, the result names the slice,
+                              and a step the filter drops is not in
+                              the session (at most one filter)
     blackbox://session/transcript/{seq}
                               one step's formatted transcript line
                               as a resource template: the line the
@@ -634,7 +644,8 @@ TOOLS = [
                         "record and its window are read within only "
                         "that step type's, model's or tool's steps "
                         "— the same exact name match as the "
-                        "blackbox://session/trace/{seq} template's "
+                        "blackbox://session/record/{seq} and "
+                        "trace/{seq} templates' "
                         "?type= / ?model= / ?tool= filters, so "
                         "'before' / 'after' count neighbours in "
                         "that slice and a step the filter drops is "
@@ -1532,7 +1543,30 @@ RESOURCE_TEMPLATES = [
                         "records, and with `?since=` / `?until=` / "
                         "`?last=` the session is narrowed first, so "
                         "a step the window dropped is not in the "
-                        "session. Read it by expanding the template "
+                        "session. With `?type=model_call`, "
+                        "`?model=gpt-5` or `?tool=search` the "
+                        "record and its window are read within "
+                        "only that step type's, model's or tool's "
+                        "steps — the same exact name match as the "
+                        "`blackbox_trace` tool's `type` / `model` "
+                        "/ `tool` arguments, through the shared "
+                        "`filter_trace_records` after the window, "
+                        "so the filtered read returns the same "
+                        "window dict the tool returns: "
+                        "`?before=` / `?after=` count neighbours "
+                        "in that slice, `total` is the slice's "
+                        "step count, the result names the slice "
+                        "under its filter kind, and a step the "
+                        "filter drops is not in the session. The "
+                        "name is checked against the whole "
+                        "session before the window, like the "
+                        "tool. A type, model or tool the session "
+                        "does not have (the summary record is not "
+                        "a step, so its type and its session "
+                        "model do not count), an empty `?type=` / "
+                        "`?model=` / `?tool=`, or more than one "
+                        "of the three filters is an error. Read "
+                        "it by expanding the template "
                         "with a step number, e.g. "
                         "blackbox://session/record/2."),
         "mimeType": "application/json",
@@ -2719,16 +2753,16 @@ class MCPServer:
         not in the session. With `type`, `model` or `tool` only
         that step type's, model's or tool's steps are kept
         before the record and its window are read — the same
-        exact name match as the trace/{seq} template's ?type= /
-        ?model= / ?tool= filters, through the shared
-        `filter_trace_records` after the window, so `before` /
+        exact name match as the record/{seq} and trace/{seq}
+        templates' ?type= / ?model= / ?tool= filters, through
+        the shared `filter_trace_records` after the window, so `before` /
         `after` count consecutive steps within that slice,
         `total` is the slice's step count, the result names the
         slice under its filter kind, and a step the filter
         drops is not in the session; at most one of the three
         filters may be given, since each names one slice. The
         name is validated against the whole session before the
-        window, like the trace/{seq} template, so a window that
+        window, like the record/{seq} template, so a window that
         drops every matching step still leaves a known name
         (the step is then simply not in the session). A type,
         model or tool the session does not have (the summary
@@ -4110,7 +4144,8 @@ class MCPServer:
              "text": text}]})
 
     def _read_record(self, msg_id, uri, seq_text, before=None,
-                     after=None, since=None, until=None, last=None):
+                     after=None, since=None, until=None, last=None,
+                     step_type=None, model=None, tool=None):
         """One step's raw record, as a resource read.
 
         One implementation for the blackbox://session/record/{seq}
@@ -4126,7 +4161,29 @@ class MCPServer:
         always agree — clamped at the session's ends and at most
         100 records, and with `since` / `until` / `last` the
         session is narrowed first, so a step the window dropped
-        is not in the session. A step number that is not an
+        is not in the session. With `step_type`, `model` or
+        `tool` only that step type's, model's or tool's steps
+        are kept before the record and its window are read —
+        the same exact name match as the `blackbox_trace`
+        tool's `type` / `model` / `tool` arguments, through
+        the shared `filter_trace_records` after the window, so
+        a filtered read returns the same window dict the tool
+        returns (even with no `before` / `after`): `before` /
+        `after` count consecutive steps within that slice,
+        `total` is the slice's step count, the result names
+        the slice under its filter kind, and a step the filter
+        drops — including the summary and checkpoint records,
+        which are bookkeeping, not steps — is not in the
+        session; at most one of the three filters may be
+        given, since each names one slice. The name is
+        validated against the whole session before the window,
+        like the tool, so a window that drops every matching
+        step still leaves a known name (the step is then
+        simply not in the session). A type, model or tool the
+        session does not have (the summary record is not a
+        step, so its type and its session model do not count),
+        an empty filter, or more than one filter is an error.
+        A step number that is not an
         integer, a step the session does not have, a `before` /
         `after` value that is not a non-negative integer (or a
         window over 100 records), a bad bound, a reversed window,
@@ -4161,6 +4218,44 @@ class MCPServer:
                 "blackbox://session/record/{seq} needs a step number, "
                 "e.g. blackbox://session/record/2")
         records = load_records(self.log_path)
+        filters = [(kind, name) for kind, name in
+                   (("type", step_type), ("model", model),
+                    ("tool", tool)) if name is not None]
+        if len(filters) > 1:
+            return _error(
+                msg_id, INVALID_PARAMS,
+                "?type=, ?model= and ?tool= cannot be "
+                "combined on blackbox://session/record/{seq}")
+        if filters:
+            kind, name = filters[0]
+            known = any(
+                record.get("type") != "summary"
+                for record in filter_trace_records(
+                    records, kind, name))
+            if not name or not known:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no %s %r in this session"
+                              % (kind, name))
+            try:
+                records = _window_records(
+                    records, last=last, since=since, until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            steps = [record for record in filter_trace_records(
+                records, kind, name)
+                if record["type"] not in ("summary", "checkpoint")]
+            try:
+                window = show_window(
+                    steps, seq,
+                    before=window_flags.get("before", 0),
+                    after=window_flags.get("after", 0))
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            window[kind] = name
+            text = json.dumps(window, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
         if window_flags:
             try:
                 window = show_window(records, seq, **window_flags)
@@ -4967,7 +5062,11 @@ class MCPServer:
             # around the step instead of the single record — the
             # same window dict the `blackbox show` command returns —
             # so they are split off before the step number is
-            # parsed.
+            # parsed. With ?type=, ?model= or ?tool= the record
+            # and its window are read within only that slice's
+            # steps — the same filters as the blackbox_trace
+            # tool (keep_blank_values, so an empty ?tool= is
+            # seen and rejected, not ignored).
             seq_part, _, query_text = uri.partition("?")
             seq_text = seq_part[len("blackbox://session/record/"):]
             if not seq_text:
@@ -4975,14 +5074,17 @@ class MCPServer:
                     msg_id, INVALID_PARAMS,
                     "blackbox://session/record/{seq} needs a step "
                     "number, e.g. blackbox://session/record/2")
-            query = parse_qs(query_text)
+            query = parse_qs(query_text, keep_blank_values=True)
             return self._read_record(
                 msg_id, uri, seq_text,
                 before=query.get("before", [None])[0],
                 after=query.get("after", [None])[0],
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],
-                last=query.get("last", [None])[0])
+                last=query.get("last", [None])[0],
+                step_type=query.get("type", [None])[0],
+                model=query.get("model", [None])[0],
+                tool=query.get("tool", [None])[0])
         if uri.startswith("blackbox://session/transcript/"):
             # The resource template
             # blackbox://session/transcript/{seq}: one step's

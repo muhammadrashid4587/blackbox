@@ -144,7 +144,8 @@ MAX_TRANSCRIPT_WINDOW = 100
 
 
 def transcript_window(records, seq, before=0, after=0, last=None,
-                      since=None, until=None, now=None):
+                      since=None, until=None, now=None,
+                      type=None, model=None, tool=None):
     """One step's formatted transcript lines, or a bounded window
     of consecutive lines around it.
 
@@ -158,16 +159,33 @@ def transcript_window(records, seq, before=0, after=0, last=None,
     the session is narrowed first through the shared
     `_window_records`, the same window as `blackbox replay` and
     the transcript resource, so a step the window dropped is not
-    in the session. Returns the window as a dict — `seq`,
-    `before`, `after`, `count`, `total` (steps in the session)
-    and `lines` (each a `seq` and its formatted `line`) — the
-    same shape the `blackbox_transcript` MCP tool returns, so
-    the tool and the CLI agree field for field. A negative
-    `before` / `after`, a window over 100 lines, a step the
-    session does not have (including the summary and checkpoint
-    records, which are bookkeeping, not steps), a bad bound, a
-    reversed window, or --last combined with --since / --until
-    raises ValueError.
+    in the session. With `type`, `model` or `tool` only that step
+    type's, model's or tool's steps are kept after the window —
+    the same exact name match as the transcript/{seq} template's
+    `?type=` / `?model=` / `?tool=` filters and the
+    `blackbox_transcript` tool's arguments, through the shared
+    `filter_trace_records`, so `before` / `after` count
+    neighbours in that slice, `total` is the slice's step count,
+    the result names the slice under its filter kind, and a step
+    the filter drops is not in the session; at most one of the
+    three may be given, since each names one slice. The name is
+    checked against the whole session before the window, like the
+    template and the tool, so a window that drops every matching
+    step still leaves a known name. The filter only selects
+    steps: each line is still built by `session_transcript_step`
+    from the windowed session, so it is the unfiltered line, byte
+    for byte. Returns the window as a dict — `seq`, `before`,
+    `after`, `count`, `total` (steps in the session) and `lines`
+    (each a `seq` and its formatted `line`) — the same shape the
+    `blackbox_transcript` MCP tool returns, so the tool and the
+    CLI agree field for field. A negative `before` / `after`, a
+    window over 100 lines, a step the session does not have
+    (including the summary and checkpoint records, which are
+    bookkeeping, not steps), a bad bound, a reversed window,
+    --last combined with --since / --until, a type, model or tool
+    the session does not have (the summary record is not a step,
+    so its type and its session model do not count), an empty
+    filter name, or more than one filter raises ValueError.
     """
     for flag, value in (("before", before), ("after", after)):
         if value < 0:
@@ -175,6 +193,24 @@ def transcript_window(records, seq, before=0, after=0, last=None,
     if before + after + 1 > MAX_TRANSCRIPT_WINDOW:
         raise ValueError("transcript window is at most %d steps "
                          "(before + after + 1)" % MAX_TRANSCRIPT_WINDOW)
+    # Deferred: trace imports load_records from this module, so
+    # importing it at the top would be circular.
+    from .trace import filter_trace_records
+    filters = [(kind, name) for kind, name in
+               (("type", type), ("model", model), ("tool", tool))
+               if name is not None]
+    if len(filters) > 1:
+        raise ValueError(
+            "--type, --model and --tool cannot be combined")
+    kind = name = None
+    if filters:
+        kind, name = filters[0]
+        known = any(
+            record.get("type") != "summary"
+            for record in filter_trace_records(records, kind, name))
+        if not name or not known:
+            raise ValueError("no %s %r in this session"
+                             % (kind, name))
     # Deferred: aggregates imports load_records from this module,
     # so importing it at the top would be circular.
     from .aggregates import _window_records
@@ -182,6 +218,9 @@ def transcript_window(records, seq, before=0, after=0, last=None,
                               until=until, now=now)
     steps = [r for r in records
              if r["type"] not in ("summary", "checkpoint")]
+    if kind is not None:
+        steps = [r for r in filter_trace_records(records, kind, name)
+                 if r["type"] not in ("summary", "checkpoint")]
     index = next((i for i, r in enumerate(steps)
                   if r["seq"] == seq), None)
     if index is None:
@@ -190,12 +229,15 @@ def transcript_window(records, seq, before=0, after=0, last=None,
     lines = [{"seq": r["seq"],
               "line": session_transcript_step(records, r["seq"])}
              for r in window]
-    return {"seq": seq,
-            "before": before,
-            "after": after,
-            "count": len(lines),
-            "total": len(steps),
-            "lines": lines}
+    result = {"seq": seq,
+              "before": before,
+              "after": after,
+              "count": len(lines),
+              "total": len(steps),
+              "lines": lines}
+    if kind is not None:
+        result[kind] = name
+    return result
 
 
 MAX_SHOW_WINDOW = 100

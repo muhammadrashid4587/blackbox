@@ -3298,6 +3298,47 @@ and `max_records` counts printed steps, not skipped ones.
   `blackbox transcript` CLI command, so the command
   serves the same slice the transcript tool and template
   now do — or the next parity gap the code shows.
+- Transcript CLI type/model/tool filters: `--type` /
+  `--model` / `--tool` on the `blackbox transcript` CLI
+  command serve one step's transcript line and its
+  `--before` / `--after` window within only that step
+  type's, model's or tool's steps — the same exact name
+  match as the `blackbox_transcript` tool's `type` /
+  `model` / `tool` arguments and the
+  `blackbox://session/transcript/{seq}` template's
+  `?type=` / `?model=` / `?tool=` filters, through the
+  shared `transcript_window` (now taking the three
+  filters) and `filter_trace_records` after the
+  `--since` / `--until` / `--last` window, so
+  `--before` / `--after` count consecutive steps within
+  that slice, `total` is the slice's step count, and
+  the `--json` window names the slice under its filter
+  kind (a filtered read prints the window dict even
+  with no `--before` / `--after`, like the tool and
+  the template). The filter only selects steps: each
+  line is still built by `session_transcript_step`
+  from the windowed session, so it is the unfiltered
+  line, byte for byte, and the command agrees with
+  the tool and the template. At most one of the three
+  flags may be given, since each names one slice. The
+  name is checked against the whole session before
+  the `--since` / `--until` / `--last` window, like
+  the tool and the template, so a window that drops
+  every matching step still leaves a known name; a
+  step the window or the filter drops — including
+  the summary and checkpoint records, which a
+  filtered read never serves — is not in the
+  session. A type, model or tool the session does
+  not have (the summary record is not a step, so
+  its type and its session model do not count), an
+  empty name, or more than one filter is an error,
+  exit code 2. Works on `.jsonl` logs and `.db`
+  stores, done (v0.133.0).
+  Next: `--type` / `--model` / `--tool` flags on the
+  `blackbox show` CLI command, so the command serves
+  the same slice the record template and the
+  `blackbox_trace` tool now do — or the next parity
+  gap the code shows.
 
 ## Layout
 
@@ -3387,7 +3428,13 @@ blackbox/
   replay.py       transcript printer + run diff (`diff_records`,
                   `session_diff` as JSON, per-model token usage;
                   `session_transcript_step` renders one step's line
-                  for the transcript template and tool;
+                  for the transcript template and tool, and
+                  `transcript_window` builds a bounded window of
+                  lines around one step, shared by the
+                  `blackbox transcript` command, the
+                  blackbox_transcript MCP tool and the
+                  blackbox://session/transcript/{seq} template,
+                  with --type / --model / --tool slice filters;
                   `session_record` finds one step's raw record for
                   the record template and the `blackbox show`
                   command; `show_window` builds a bounded window
@@ -3412,5 +3459,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            933 tests, all passing
+tests/            941 tests, all passing
 ```

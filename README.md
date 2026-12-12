@@ -445,17 +445,24 @@ place; with `type` (a list of step types, like the repeatable
 combining with AND, the same match and cost rules as
 `blackbox watch` and `blackbox query` — model and tool match
 case-insensitively, and a plain int token count or an unknown
-model has no cost and never matches `minCost` — and the summary
-is returned only when `type` lists `summary`, or with no filter
-at all, like the tail; a type, model or tool the session does
-not have yet is an empty poll, not an error, since it may be
-recorded later, which is the point of polling, unlike the slice
-tools, which name a step that must already exist; an `afterSeq`
-that is not an integer of -1 or more, a `limit` outside 1 to
-100, an empty or wrongly typed `type` list, or a wrongly typed
-argument is an INVALID_PARAMS error, the tool-call analogue of
-the CLI's exit code 2; works on `.jsonl` logs and `.db` stores,
-read-only, it removes or changes nothing), and
+model has no cost and never matches `minCost` — and with
+`since` / `until` / `last` only the steps in that time window,
+the same window as `blackbox watch`: `since` / `until` ISO 8601
+timestamps with a timezone keeping the closed window
+[since, until], `last` a duration like `10m` keeping the steps
+from the last that long, a lower bound fixed when the poll
+runs; the summary is returned only when `type` lists `summary`,
+or with no filter at all, like the tail; a type, model or tool
+the session does not have yet is an empty poll, not an error,
+since it may be recorded later, which is the point of polling,
+unlike the slice tools, which name a step that must already
+exist; an `afterSeq` that is not an integer of -1 or more, a
+`limit` outside 1 to 100, an empty or wrongly typed `type`
+list, a bad bound, a reversed window, `last` combined with
+`since` / `until`, or a wrongly typed argument is an
+INVALID_PARAMS error, the tool-call analogue of the CLI's exit
+code 2; works on `.jsonl` logs and `.db` stores, read-only, it
+removes or changes nothing), and
 `blackbox_retention` (the session's retention state as JSON —
 whether an earlier compaction removed records and what the
 checkpoint certifies about them, how many steps are in the log
@@ -3496,10 +3503,29 @@ and `max_records` counts printed steps, not skipped ones.
   argument is an INVALID_PARAMS error, the tool-call
   analogue of the CLI's exit code 2. Works on `.jsonl` logs
   and `.db` stores, done (v0.136.0).
-  Next: `since` / `until` / `last` on the `blackbox_watch`
-  tool, the time-window filters `blackbox watch` already
-  takes, so a poll can be narrowed to a window as well as a
-  cursor — or the next parity gap the code shows.
+- MCP watch time window: `since` / `until` / `last` on the
+  `blackbox_watch` tool, the time-window filters `blackbox
+  watch` already takes, through the shared `watch_since` —
+  `since` / `until` ISO 8601 timestamps with a timezone
+  keeping the closed window [since, until], parsed the way
+  `blackbox record --ts` parses one and normalised to UTC,
+  `last` a duration like `10m` keeping the steps from the
+  last that long, a lower bound fixed when the poll runs —
+  so a poll can be narrowed to a window as well as a cursor,
+  combining with `afterSeq`, `limit` and the other filters
+  with AND, the cursor still advancing past the filtered-out
+  tail and never past the summary, which under a window is
+  kept only when `type` lists `summary` and its timestamp
+  falls in the window, like the tail. A bad bound, a reversed
+  window, `last` combined with `since` / `until`, a `last`
+  that is not a duration, or a wrongly typed argument is an
+  INVALID_PARAMS error, the tool-call analogue of the CLI's
+  exit code 2. Works on `.jsonl` logs and `.db` stores, done
+  (v0.137.0).
+  Next: the next parity gap the code shows — e.g. a
+  `blackbox://session/watch` resource serving one poll, or
+  `since` / `until` / `last` parity wherever a tool still
+  lacks it.
 
 ## Layout
 
@@ -3624,9 +3650,10 @@ blackbox/
                   the same tail — the records after a given seq
                   passing the same filters, bounded, with the
                   cursor for the next poll — for the
-                  blackbox_watch MCP tool
+                  blackbox_watch MCP tool, with the same
+                  --since / --until / --last window
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            970 tests, all passing
+tests/            973 tests, all passing
 ```

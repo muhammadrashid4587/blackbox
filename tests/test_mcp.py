@@ -2207,6 +2207,48 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(result["records"], [], arguments)
             self.assertEqual(result["next_after_seq"], 5)
 
+    def test_watch_tool_time_window(self):
+        self._init()
+        # Steps stamped at fixed times, so the window is exact.
+        rec = self.server.recorder
+        rec.record("model_call", {"model": "gpt-5"},
+                   ts="2026-11-24T10:00:00Z")
+        rec.record("tool_call", {"tool": "search", "args": {}},
+                   ts="2026-11-24T11:00:00Z")
+        rec.record("tool_result", {"tool": "search", "result": "ok"},
+                   ts="2026-11-24T12:00:00Z")
+        # The tool advertises the window arguments.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        watch = next(t for t in response["result"]["tools"]
+                     if t["name"] == "blackbox_watch")
+        properties = watch["inputSchema"]["properties"]
+        for name in ("since", "until", "last"):
+            self.assertEqual(properties[name]["type"], "string", name)
+        # since/until keep the closed window, like the tail, and
+        # agree with the shared watch_since.
+        arguments = {"since": "2026-11-24T11:00:00Z",
+                     "until": "2026-11-24T12:00:00Z"}
+        result = self._watch(3, arguments)
+        self.assertEqual(self._watch_seqs(result), [1, 2])
+        self.assertEqual(result, watch_since(
+            load_records(self.path), since=arguments["since"],
+            until=arguments["until"]))
+        # The window combines with afterSeq and the other filters.
+        result = self._watch(4, {"afterSeq": 1,
+                                 "since": "2026-11-24T10:00:00Z"})
+        self.assertEqual(self._watch_seqs(result), [2])
+        result = self._watch(5, {"type": ["tool_call"],
+                                 "until": "2026-11-24T11:00:00Z"})
+        self.assertEqual(self._watch_seqs(result), [1])
+        # last keeps the recent steps; a window before every step
+        # is an empty poll and the cursor still advances.
+        result = self._watch(6, {"last": "36500d"})
+        self.assertEqual(self._watch_seqs(result), [0, 1, 2])
+        result = self._watch(7, {"until": "2026-11-24T09:00:00Z"})
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["next_after_seq"], 2)
+
     def test_watch_tool_summary_does_not_advance_the_cursor(self):
         self._init()
         self._seed_aggregates_log()
@@ -2286,6 +2328,18 @@ class MCPServerTest(unittest.TestCase):
                 {"minTokens": 1.5},
                 {"minCost": "0.01"},
                 {"minCost": False},
+                {"since": 5},
+                {"until": True},
+                {"last": 10},
+                {"since": "not-a-time"},
+                {"since": "2026-11-24T11:00:00"},  # no timezone
+                {"until": "2026-11-24"},
+                {"since": "2026-11-24T12:00:00Z",
+                 "until": "2026-11-24T11:00:00Z"},  # reversed
+                {"last": "10m", "since": "2026-11-24T11:00:00Z"},
+                {"last": "10m", "until": "2026-11-24T11:00:00Z"},
+                {"last": "10"},  # a bare number has no unit
+                {"last": "0m"},
         ):
             response = _call(self.server, 2, "blackbox_watch",
                              arguments)

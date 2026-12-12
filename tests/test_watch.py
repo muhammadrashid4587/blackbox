@@ -1032,6 +1032,59 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(result["latest_seq"], -1)
         self.assertEqual(result["next_after_seq"], -1)
 
+    def test_watch_since_time_window(self):
+        # Steps at 10:00, 11:00, 12:00 plus the summary (stamped
+        # with the real now). A since/until window keeps only the
+        # steps in the closed window and drops the summary, like
+        # the tail; the cursor still advances past the filtered
+        # tail, and a window combined with after_seq/limit pages
+        # within the window.
+        records = load_records(self._timed_log())
+        result = watch_since(records, since="2026-11-24T11:00:00Z",
+                             until="2026-11-24T12:00:00Z")
+        self.assertEqual([r["seq"] for r in result["records"]], [1, 2])
+        self.assertEqual(result["next_after_seq"], 2)
+        result = watch_since(records, since="2026-11-24T11:00:00Z",
+                             until="2026-11-24T11:00:00Z")
+        self.assertEqual([r["seq"] for r in result["records"]], [1])
+        # An offset bound is normalised to UTC, like the tail.
+        result = watch_since(records, since="2026-11-24T13:00:00+02:00")
+        self.assertEqual([r["seq"] for r in result["records"]], [1, 2])
+        # last is the relative window, fixed by the injected now:
+        # 90 minutes before 12:30 keeps the 11:00 and 12:00 steps.
+        result = watch_since(
+            records, last="90m",
+            now=datetime(2026, 11, 24, 12, 30, tzinfo=timezone.utc))
+        self.assertEqual([r["seq"] for r in result["records"]], [1, 2])
+        # The window combines with the other filters and the
+        # cursor: after seq 0, in-window tool steps, one at a time.
+        result = watch_since(records, after_seq=0, limit=1,
+                             types=["tool_call", "tool_result"],
+                             since="2026-11-24T10:00:00Z",
+                             until="2026-11-24T12:00:00Z")
+        self.assertEqual([r["seq"] for r in result["records"]], [1])
+        self.assertTrue(result["has_more"])
+        self.assertEqual(result["next_after_seq"], 1)
+        # A window before every step is an empty poll, not an
+        # error, and the cursor advances past the scanned tail.
+        result = watch_since(records, until="2026-11-24T09:00:00Z")
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["next_after_seq"], 2)
+
+    def test_watch_since_rejects_bad_time_window(self):
+        records = load_records(self.path)
+        for kwargs in ({"since": "not-a-time"},
+                       {"since": "2026-11-24T11:00:00"},  # no timezone
+                       {"until": "2026-11-24"},
+                       {"since": 5}, {"until": True}, {"last": 10},
+                       {"since": "2026-11-24T12:00:00Z",
+                        "until": "2026-11-24T11:00:00Z"},  # reversed
+                       {"last": "10m", "since": "2026-11-24T11:00:00Z"},
+                       {"last": "10m", "until": "2026-11-24T11:00:00Z"},
+                       {"last": "10"}, {"last": "0m"}, {"last": ""}):
+            with self.assertRaises(ValueError, msg=repr(kwargs)):
+                watch_since(records, **kwargs)
+
     def test_watch_since_rejects_bad_arguments(self):
         records = load_records(self.path)
         for kwargs in ({"after_seq": -2}, {"after_seq": "1"},

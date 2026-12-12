@@ -59,7 +59,8 @@ fifteen tools:
     blackbox_watch    the records recorded after a given seq, as
                       JSON — one poll of `blackbox watch`, with
                       the same type / model / tool / errors-only /
-                      min-tokens / min-cost filters and the
+                      min-tokens / min-cost filters, the same
+                      since / until / last time window, and the
                       cursor for the next poll, so a client can
                       follow a live session without holding a
                       tail open
@@ -999,12 +1000,18 @@ TOOLS = [
                         "passing those filters are returned — "
                         "the same match and cost rules as "
                         "`blackbox watch`, filters combining "
-                        "with AND; the summary is returned only "
+                        "with AND; with 'since' / 'until' / "
+                        "'last' only the steps in that time "
+                        "window, the same window as `blackbox "
+                        "watch`. The summary is returned only "
                         "when 'type' lists \"summary\", or with "
                         "no filter at all. A type, model or tool "
                         "the session does not have yet is not an "
                         "error — it may be recorded later, which "
-                        "is the point of polling."),
+                        "is the point of polling. A bad bound, a "
+                        "reversed window, 'last' combined with "
+                        "'since' / 'until', or a wrongly typed "
+                        "argument is an INVALID_PARAMS error."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1039,6 +1046,19 @@ TOOLS = [
                             "description": "Keep model_call steps "
                                            "costing at least this "
                                            "many USD"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or after this "
+                                         "ISO 8601 timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or before this "
+                                         "ISO 8601 timestamp with a "
+                                         "timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the last this "
+                                        "long, a duration like 10m — "
+                                        "cannot be combined with since "
+                                        "or until"},
             },
         },
     },
@@ -3596,7 +3616,13 @@ class MCPServer:
         combining with AND, the same match and cost rules as
         `blackbox watch` and `blackbox query` (model and tool
         match case-insensitively, a plain int token count or an
-        unknown model has no cost and never matches `minCost`);
+        unknown model has no cost and never matches `minCost`),
+        and with `since` / `until` / `last` only the steps in
+        that time window, the same window as `blackbox watch`
+        — `since` / `until` ISO 8601 timestamps with a timezone
+        keeping the closed window [since, until], `last` a
+        duration like "10m" keeping the steps from the last
+        that long, a lower bound fixed when the poll runs;
         the summary is returned only when `type` lists
         "summary", or with no filter at all, like the tail. A
         type, model or tool the session does not have yet is
@@ -3605,8 +3631,10 @@ class MCPServer:
         step that must already exist. An `afterSeq` that is not
         an integer of -1 or more, a `limit` outside 1 to
         MAX_WATCH_RECORDS, an empty or wrongly typed `type`
-        list, or a wrongly typed argument is an INVALID_PARAMS
-        error, the tool-call analogue of the CLI's exit code 2.
+        list, a bad bound, a reversed window, `last` combined
+        with `since` / `until`, or a wrongly typed argument is
+        an INVALID_PARAMS error, the tool-call analogue of the
+        CLI's exit code 2.
         Read-only: it removes or changes nothing, and works on
         `.jsonl` logs and `.db` stores, like the tail.
         """
@@ -3655,12 +3683,22 @@ class MCPServer:
                                                        (int, float))):
             return _error(msg_id, INVALID_PARAMS,
                           "blackbox_watch 'minCost' must be a number")
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since), ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_watch %r must be a string"
+                              % flag)
         records = load_records(self.log_path)
         try:
             result = watch_since(
                 records, after_seq=after_seq, limit=limit,
                 types=types, errors_only=errors_only, model=model,
-                tool=tool, min_tokens=min_tokens, min_cost=min_cost)
+                tool=tool, min_tokens=min_tokens, min_cost=min_cost,
+                since=since, until=until, last=last)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         return self._tool_result(msg_id, json.dumps(

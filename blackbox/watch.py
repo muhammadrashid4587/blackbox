@@ -177,7 +177,8 @@ def _matches_filter(record, types, errors_only, model=None, tool=None,
 
 def watch_since(records, after_seq=-1, limit=MAX_WATCH_RECORDS,
                 types=None, errors_only=False, model=None, tool=None,
-                min_tokens=None, min_cost=None):
+                min_tokens=None, min_cost=None, since=None, until=None,
+                last=None, now=None):
     """The records after `after_seq`, as one poll of a live tail.
 
     The request/response form of `blackbox watch`: instead of
@@ -192,10 +193,21 @@ def watch_since(records, after_seq=-1, limit=MAX_WATCH_RECORDS,
     case-insensitively on the payload, `min_tokens` only records
     with at least that many tokens and `min_cost` only model_call
     records costing at least that many USD, by the query's cost
-    rule — through the shared `_matches_filter`, so a poll and the
-    tail always agree. Filters combine with AND. A type, model or
-    tool the session does not have yet is not an error: it may be
-    recorded later, which is the point of polling.
+    rule, and `since` / `until` only records whose timestamp falls
+    in the closed window [since, until] — ISO 8601 timestamps with
+    a timezone, parsed the way `blackbox record --ts` parses one,
+    the same window as `blackbox watch --since` / `--until`.
+    `last` is the relative form, e.g. "10m": only records from the
+    last that long, as a lower bound of now minus the duration
+    (`now` defaults to the current UTC time, and is a parameter
+    so tests can fix it), the same window as `blackbox watch
+    --last` — through the shared `_matches_filter`, so a poll and
+    the tail always agree, summary included: under a time window
+    the summary is kept only when "summary" is listed in `types`
+    and its timestamp falls in the window. Filters combine with
+    AND. A type, model or tool the session does not have yet is
+    not an error: it may be recorded later, which is the point of
+    polling.
 
     At most `limit` records are returned (1 to MAX_WATCH_RECORDS,
     default the maximum), in log order. The result is a dict:
@@ -218,9 +230,12 @@ def watch_since(records, after_seq=-1, limit=MAX_WATCH_RECORDS,
     unchanged (`latest_seq` shows where the log actually ends,
     so a client whose cursor came from a rewritten log can
     reset it). An `after_seq` below -1, a `limit` outside 1 to
-    MAX_WATCH_RECORDS, or `types` that is not a non-empty list
-    of strings raises ValueError. Read-only: nothing is removed
-    or changed.
+    MAX_WATCH_RECORDS, `types` that is not a non-empty list of
+    strings, a `since` / `until` that does not parse or carries
+    no timezone, a reversed window, `last` combined with `since`
+    or `until` (it sets the lower bound itself), or a `last` that
+    is not a duration raises ValueError, the same errors as
+    `blackbox watch`. Read-only: nothing is removed or changed.
     """
     if (isinstance(after_seq, bool) or not isinstance(after_seq, int)
             or after_seq < -1):
@@ -233,12 +248,28 @@ def watch_since(records, after_seq=-1, limit=MAX_WATCH_RECORDS,
         if (not isinstance(types, (list, tuple)) or not types
                 or not all(isinstance(t, str) for t in types)):
             raise ValueError("types must be a non-empty list of strings")
+    for flag, value in (("--since", since), ("--until", until),
+                        ("--last", last)):
+        if value is not None and not isinstance(value, str):
+            raise ValueError("%s must be a string" % flag)
+    if last is not None and (since is not None or until is not None):
+        raise ValueError("--last cannot be combined with --since or "
+                         "--until — it sets the lower bound itself")
+    since_dt = _parse_bound(since, "--since") if since is not None else None
+    until_dt = _parse_bound(until, "--until") if until is not None else None
+    if last is not None:
+        moment = now if now is not None else datetime.now(timezone.utc)
+        since_dt = moment - _parse_duration(last)
+    if (since_dt is not None and until_dt is not None
+            and since_dt > until_dt):
+        raise ValueError("--since must be at or before --until")
     matched = [record for record in records
                if record["seq"] > after_seq
                and _matches_filter(record, types, errors_only,
                                    model=model, tool=tool,
                                    min_tokens=min_tokens,
-                                   min_cost=min_cost)]
+                                   min_cost=min_cost,
+                                   since=since_dt, until=until_dt)]
     returned = matched[:limit]
     has_more = len(matched) > limit
     if has_more:

@@ -1813,6 +1813,121 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              suffix)
 
+    def test_resources_read_session_costs_model_query(self):
+        # ?model= returns only that model's totals — the same
+        # entry the costs/model template serves: 2 calls,
+        # 1300 in + 390 out = $0.005525.
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(6, "resources/read",
+                     {"uri": "blackbox://session/costs"
+                            "?model=gpt-5"}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"],
+                         "blackbox://session/costs?model=gpt-5")
+        self.assertEqual(content["mimeType"], "application/json")
+        entry = json.loads(content["text"])
+        self.assertEqual(entry["model"], "gpt-5")
+        self.assertEqual(entry["calls"], 2)
+        self.assertEqual(entry["input_tokens"], 1300)
+        self.assertEqual(entry["output_tokens"], 390)
+        self.assertEqual(entry["tokens"], 0)
+        self.assertEqual(entry["cost_usd"], 0.005525)
+
+    def test_resources_read_session_costs_tool_query(self):
+        # ?tool= returns only that tool's totals — the same entry
+        # the costs/tool template serves: 1 call, charged with
+        # the 1200 in + 340 out of the model call that invoked
+        # it = $0.0049.
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(6, "resources/read",
+                     {"uri": "blackbox://session/costs"
+                            "?tool=search"}))
+        entry = json.loads(
+            response["result"]["contents"][0]["text"])
+        self.assertEqual(entry["tool"], "search")
+        self.assertEqual(entry["calls"], 1)
+        self.assertEqual(entry["input_tokens"], 1200)
+        self.assertEqual(entry["output_tokens"], 340)
+        self.assertEqual(entry["tokens"], 0)
+        self.assertEqual(entry["cost_usd"], 0.0049)
+        self.assertEqual(entry["unpriced_calls"], 0)
+
+    def test_resources_read_costs_query_agrees_with_surfaces(self):
+        # The query, the costs template, the aggregates query
+        # and the blackbox_cost tool all read the shared
+        # cost_slice over cost_totals, so they agree field for
+        # field.
+        self._init()
+        self._record_session()
+        for msg_id, kind, name in ((2, "model", "gpt-5"),
+                                   (3, "tool", "search")):
+            response = self.server.handle_message(_request(
+                msg_id, "resources/read",
+                {"uri": "blackbox://session/costs?%s=%s"
+                        % (kind, name)}))
+            entry = json.loads(
+                response["result"]["contents"][0]["text"])
+            for namespace in ("costs", "aggregates"):
+                response = self.server.handle_message(_request(
+                    msg_id + 10, "resources/read",
+                    {"uri": "blackbox://session/%s/%s/%s"
+                            % (namespace, kind, name)}))
+                template = json.loads(
+                    response["result"]["contents"][0]["text"])
+                self.assertEqual(entry, template, namespace)
+            self.assertEqual(
+                entry,
+                self._cost(msg_id + 20, {kind: name})[kind])
+
+    def test_resources_read_costs_query_window_narrows(self):
+        # The window is applied before the slice is read, like
+        # the templates: last=1h keeps the just-recorded steps,
+        # a window after every step leaves the model/tool not
+        # in the session.
+        self._init()
+        self._record_session()
+        for suffix in ("?model=gpt-5&last=1h",
+                       "?tool=search&last=1h"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": "blackbox://session/costs"
+                                 + suffix}))
+            entry = json.loads(
+                response["result"]["contents"][0]["text"])
+            self.assertEqual(entry["calls"],
+                             2 if "model" in suffix else 1, suffix)
+        for suffix in ("?model=gpt-5"
+                       "&since=2999-01-01T00:00:00Z",
+                       "?tool=search"
+                       "&since=2999-01-01T00:00:00Z"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": "blackbox://session/costs"
+                                 + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
+    def test_resources_read_costs_query_rejects_bad_filters(self):
+        # Both filters, an empty filter, and a model/tool the
+        # session does not have are INVALID_PARAMS errors.
+        self._init()
+        self._record_session()
+        base = "blackbox://session/costs"
+        for suffix in ("?model=gpt-5&tool=search",
+                       "?model=",
+                       "?tool=",
+                       "?model=claude-sonnet-4",
+                       "?tool=browse"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+
     def test_resources_read_session_retention(self):
         self._init()
         self._record_session()

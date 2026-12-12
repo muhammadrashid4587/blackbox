@@ -441,8 +441,17 @@ the prompt and the CLI always agree. The same `--since` /
 query string too, e.g.
 `blackbox://session/costs?since=2026-11-24T01:00:00Z
 &until=2026-11-24T02:00:00Z`, and narrows the session before
-the totals are computed; a bad bound, a reversed window, or
-`--last` combined with `--since` / `--until` is an error),
+the totals are computed; `?model=` / `?tool=` returns only
+that model's or tool's totals, the same slice the matching
+costs template serves, the `blackbox_cost` tool's `model` /
+`tool` argument returns and the `summarize_costs` prompt
+summarises, through the shared `cost_slice` over
+`cost_totals`, with the window applied before the slice is
+read, so a model or tool with no steps in the window is not
+in the session; a model or tool the session does not have,
+an empty `?model=` / `?tool=`, both filters, a bad bound, a
+reversed window, or `--last` combined with `--since` /
+`--until` is an error),
 `blackbox://session/errors` (the session's error steps as JSON —
 the error count, the error steps grouped by type, tool and model
 with counts and step numbers, groups newest first and step
@@ -2853,8 +2862,29 @@ and `max_records` counts printed steps, not skipped ones.
   or tool the session does not have, an empty `?model=` /
   `?tool=`, or both filters is an INVALID_PARAMS error.
   Works on `.jsonl` logs and `.db` stores, done (v0.120.0).
-  Next: `?model=` / `?tool=` on the
-  `blackbox://session/costs` resource.
+- Costs resource model/tool query filters: `?model=` /
+  `?tool=` on the `blackbox://session/costs` resource return
+  only that model's or tool's totals — the same slice the
+  `blackbox://session/costs/model/{model}` /
+  `.../tool/{tool}` template serves, the `blackbox_cost`
+  tool's `model` / `tool` argument returns, the
+  `summarize_costs` prompt's `model` / `tool` argument
+  summarises and `blackbox costs --model` / `--tool --json`
+  prints, through the shared `cost_slice` over `cost_totals`
+  from `aggregates.py`, so the resource, the templates, the
+  tool, the prompt and the command always agree and an
+  unpriced call costs `None`, never a guessed number; at
+  most one of the two filters may be given, since each names
+  one slice, the same rule as the aggregates resource and
+  the prompt. It takes the same `since` / `until` /
+  `last` window as the full resource, applied before the
+  slice is read like the costs templates, so a model or tool
+  with no steps in the window is not in the session. A model
+  or tool the session does not have, an empty `?model=` /
+  `?tool=`, or both filters is an INVALID_PARAMS error.
+  Works on `.jsonl` logs and `.db` stores, done (v0.121.0).
+  Next: `?type=` / `?model=` / `?tool=` query filters on the
+  `blackbox://session/trace` resource.
 
 ## Layout
 

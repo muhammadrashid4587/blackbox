@@ -490,8 +490,22 @@ steps, parent gaps, and the parent-child tree, the same trace
 `--last` window as `blackbox trace` rides in the query string
 too, e.g. `blackbox://session/trace?since=2026-11-24T01:00:00Z
 &until=2026-11-24T02:00:00Z`, and narrows the session before
-the trace is built; a bad bound, a reversed window, or `--last`
-combined with `--since` / `--until` is an error — all read from
+the trace is built. With `?type=model_call`, `?model=gpt-5` or
+`?tool=search` only that step type's, model's or tool's steps
+are traced — the same exact name match the errors resource's
+filters use, through the shared `filter_trace_records` over
+`session_trace`, with the links rebuilt among the kept steps, so
+a kept step whose parent was filtered out falls back to the
+previous kept step or becomes a root, exactly as a windowed
+trace behaves; the name is checked against the whole session
+before the window, like the errors resource, so a window that
+drops every matching step still leaves a known name with the
+empty trace. A type, model or tool the session does not have
+(the summary record is not a step, so its type and its session
+model do not count), an empty `?type=` / `?model=` / `?tool=`,
+more than one of the three filters, a bad bound, a reversed
+window, or `--last` combined with `--since` / `--until` is an
+error — all read from
 the same log the tools write to, so a client always sees the
 current session. An eighth resource, `blackbox://session/diff`, exposes
 what changed between this session and another run as JSON —
@@ -2883,8 +2897,29 @@ and `max_records` counts printed steps, not skipped ones.
   or tool the session does not have, an empty `?model=` /
   `?tool=`, or both filters is an INVALID_PARAMS error.
   Works on `.jsonl` logs and `.db` stores, done (v0.121.0).
-  Next: `?type=` / `?model=` / `?tool=` query filters on the
-  `blackbox://session/trace` resource.
+- Trace resource type/model/tool query filters: `?type=` /
+  `?model=` / `?tool=` on the `blackbox://session/trace`
+  resource trace only that step type's, model's or tool's
+  steps — the same exact name match the errors resource's
+  filters use, through the shared `filter_trace_records` over
+  `session_trace` from `trace.py`, so the filtered trace is
+  the same computation over fewer steps, with the links
+  rebuilt among the kept steps: a kept step whose parent was
+  filtered out falls back to the previous kept step or
+  becomes a root, exactly as a windowed trace behaves. At most
+  one of the three filters may be given, since each names one
+  slice, the same rule as the errors resource. The name is
+  checked against the whole session before the
+  `since` / `until` / `last` window, like the errors
+  resource, so a window that drops every matching step still
+  leaves a known name with the empty trace. A type, model or
+  tool the session does not have (the summary record is not a
+  step, so its type and its session model do not count), an
+  empty `?type=` / `?model=` / `?tool=`, or more than one
+  filter is an INVALID_PARAMS error. Works on `.jsonl` logs
+  and `.db` stores, done (v0.122.0).
+  Next: `type` / `model` / `tool` arguments on the
+  `summarize_trace` prompt, summarising only that slice.
 
 ## Layout
 

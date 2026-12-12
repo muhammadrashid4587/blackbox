@@ -161,7 +161,11 @@ templates, and nine prompts:
                               errors template serves
     blackbox://session/trace  the session's reconstructed causal
                               trace as JSON, the same trace
-                              `blackbox trace` prints
+                              `blackbox trace` prints;
+                              `?type=` / `?model=` / `?tool=`
+                              narrows it to that step type's,
+                              model's or tool's steps before the
+                              trace is built
     blackbox://session/diff?other_path=<path>
                               what changed between this session and
                               another run as JSON, the same diff
@@ -375,7 +379,8 @@ from .sampling import (Sampler, SamplingDeclinedError, SamplingError,
                        SamplingNotSupportedError, StdioTransport)
 from .tail_sampling import (_is_error, _span_durations_ms,
                             tail_sample_records)
-from .trace import (_label, _tree_depth, build_trace, link_parents,
+from .trace import (_label, _tree_depth, build_trace,
+                    filter_trace_records, link_parents,
                     session_trace, trace_subtree)
 from .verify import verify
 
@@ -1075,10 +1080,27 @@ RESOURCES = [
                         "string too, e.g. blackbox://session/trace"
                         "?since=2026-11-24T01:00:00Z"
                         "&until=2026-11-24T02:00:00Z, and narrows "
-                        "the session before the trace is built; a "
-                        "bad bound, a reversed window, or --last "
-                        "combined with --since / --until is an "
-                        "error."),
+                        "the session before the trace is built. "
+                        "With `?type=`, `?model=` or `?tool=` only "
+                        "that step type's, model's or tool's steps "
+                        "are traced — the same exact name match "
+                        "the errors resource's filters use, "
+                        "through the shared `filter_trace_records` "
+                        "over `session_trace`, with the links "
+                        "rebuilt among the kept steps; at most one "
+                        "of the three filters may be given, and "
+                        "the name is checked against the whole "
+                        "session before the window, like the "
+                        "errors resource, so a window that drops "
+                        "every matching step still leaves a known "
+                        "name with the empty trace. A type, model "
+                        "or tool the session does not have (the "
+                        "summary record is not a step, so its type "
+                        "and its session model do not count), an "
+                        "empty `?type=` / `?model=` / `?tool=`, "
+                        "more than one filter, a bad bound, a "
+                        "reversed window, or --last combined with "
+                        "--since / --until is an error."),
         "mimeType": "application/json",
     },
     {
@@ -4633,9 +4655,50 @@ class MCPServer:
             # reversed window, or --last combined with --since /
             # --until is an INVALID_PARAMS error — the
             # resource-read analogue of the CLI trace's exit
-            # code 2.
+            # code 2. With ?type=, ?model= or ?tool= only that
+            # step type's, model's or tool's steps are traced —
+            # the same exact name match the errors resource's
+            # filters use, through the shared
+            # filter_trace_records over session_trace, so the
+            # filtered trace is the same computation over fewer
+            # steps and the links are rebuilt among the kept
+            # steps, a kept step whose parent was filtered out
+            # falling back to the previous kept step or becoming
+            # a root, exactly as a windowed trace behaves. At
+            # most one of the three filters may be given, since
+            # each names one slice. The name is validated
+            # against the whole session before the window
+            # (keep_blank_values, so an empty ?tool= is seen and
+            # rejected, not ignored), like the errors resource,
+            # so a window that drops every matching step still
+            # leaves a known name with the empty trace. A type,
+            # model or tool the session does not have (the
+            # summary record is not a step, so its type and its
+            # session model do not count), an empty filter, or
+            # more than one filter is an INVALID_PARAMS error
+            # too.
             records = load_records(self.log_path)
-            query = parse_qs(urlparse(uri).query)
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            filters = [(kind, query[kind][0])
+                       for kind in ("type", "model", "tool")
+                       if kind in query]
+            if len(filters) > 1:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "?type=, ?model= and ?tool= cannot be "
+                    "combined on blackbox://session/trace")
+            kind = name = None
+            if filters:
+                kind, name = filters[0]
+                known = any(
+                    record.get("type") != "summary"
+                    for record in filter_trace_records(
+                        records, kind, name))
+                if not name or not known:
+                    return _error(msg_id, INVALID_PARAMS,
+                                  "no %s %r in this session"
+                                  % (kind, name))
             try:
                 records = _window_records(
                     records,
@@ -4644,6 +4707,8 @@ class MCPServer:
                     until=query.get("until", [None])[0])
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
+            if kind is not None:
+                records = filter_trace_records(records, kind, name)
             trace = session_trace(records)
             text = json.dumps(trace, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [

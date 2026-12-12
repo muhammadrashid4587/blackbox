@@ -31,6 +31,10 @@ with `seq`, `type`, a short `label` (model or tool name), and
 `children`. `session_trace` is the same trace as a JSON-able dict —
 step count, per-type counts, slowest and error steps, parent gaps,
 and the tree — for the `blackbox://session/trace` MCP resource.
+`filter_trace_records` narrows a session to one step type's, one
+model's or one tool's steps before the trace is built, for the
+`?type=` / `?model=` / `?tool=` query filters on the
+`blackbox://session/trace` MCP resource.
 `trace_log` prints it, indented, or as JSON with `--json`, and
 `--since` / `--until` (or `--last`) narrow it to a window, the same
 window as `blackbox query`, applied before the links are rebuilt —
@@ -152,6 +156,38 @@ def trace_subtree(records, seq):
         return None
 
     return _find(build_trace(records))
+
+
+def filter_trace_records(records, kind, name):
+    """The records of one step type, model or tool, in log order.
+
+    kind is "type", "model" or "tool": a step matches when its
+    type is name, or when its payload's model / tool is name —
+    the same exact match the errors resource's ?type= / ?tool= /
+    ?model= filters use, so the two resources agree on what a
+    name means. The summary record is kept untouched (it is not
+    a step and never a trace node, so its type and its session
+    model never match), like the time window keeps it, so
+    `session_trace` over the filtered records is the same
+    computation as the unfiltered trace, over fewer steps: the
+    links are rebuilt among the kept steps, so a kept step whose
+    parent was filtered out falls back to the previous kept step
+    or becomes a root, exactly as a windowed trace behaves.
+    Returns just the summary record (or nothing) when no step
+    matches, so a caller can tell an unknown name from a known
+    one whose steps a window dropped.
+    """
+    kept = []
+    for record in records:
+        if record["type"] == "summary":
+            kept.append(record)
+        elif kind == "type":
+            if record["type"] == name:
+                kept.append(record)
+        elif str((record.get("payload") or {}).get(kind, "")
+                 or "") == name:
+            kept.append(record)
+    return kept
 
 
 def session_trace(records):

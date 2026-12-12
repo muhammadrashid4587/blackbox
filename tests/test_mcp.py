@@ -3650,6 +3650,124 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              suffix)
 
+    def _trace_resource(self, uri):
+        response = self.server.handle_message(
+            _request(2, "resources/read", {"uri": uri}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_resources_read_session_trace_type_query_filter(self):
+        # ?type= traces only that step type's steps, links
+        # rebuilt among the kept steps: the two model_calls
+        # chain directly, the filtered-out tool steps gone.
+        self._init()
+        self._record_session()
+        trace = self._trace_resource(
+            "blackbox://session/trace?type=model_call")
+        self.assertEqual(trace["steps"], 2)
+        self.assertEqual(trace["roots"], 1)
+        self.assertEqual(trace["max_depth"], 2)
+        self.assertEqual(trace["by_type"], {"model_call": 2})
+        self.assertEqual(trace["errors"], 0)
+        self.assertEqual(trace["tree"][0]["seq"], 0)
+        self.assertEqual(trace["tree"][0]["label"],
+                         "model_call gpt-5")
+        self.assertEqual(
+            trace["tree"][0]["children"][0]["seq"], 3)
+        from blackbox.trace import (filter_trace_records,
+                                    session_trace)
+        self.assertEqual(trace, session_trace(
+            filter_trace_records(load_records(self.path),
+                                 "type", "model_call")))
+
+    def test_resources_read_session_trace_model_tool_query_filters(self):
+        # ?model= / ?tool= trace only that model's or tool's
+        # steps — the same exact name match the errors
+        # resource's filters use.
+        self._init()
+        self._record_session()
+        trace = self._trace_resource(
+            "blackbox://session/trace?model=gpt-5")
+        self.assertEqual(trace["steps"], 2)
+        self.assertEqual(trace["by_type"], {"model_call": 2})
+        self.assertEqual(trace["tree"][0]["seq"], 0)
+        self.assertEqual(
+            trace["tree"][0]["children"][0]["seq"], 3)
+        trace = self._trace_resource(
+            "blackbox://session/trace?tool=search")
+        self.assertEqual(trace["steps"], 2)
+        self.assertEqual(trace["roots"], 1)
+        self.assertEqual(trace["max_depth"], 2)
+        self.assertEqual(trace["by_type"],
+                         {"tool_call": 1, "tool_result": 1})
+        self.assertEqual(trace["tree"][0]["seq"], 1)
+        self.assertEqual(trace["tree"][0]["label"],
+                         "tool_call search")
+        self.assertEqual(
+            trace["tree"][0]["children"][0]["seq"], 2)
+        self.assertEqual(
+            trace["tree"][0]["children"][0]["label"],
+            "tool_result search")
+        from blackbox.trace import (filter_trace_records,
+                                    session_trace)
+        self.assertEqual(trace, session_trace(
+            filter_trace_records(load_records(self.path),
+                                 "tool", "search")))
+
+    def test_resources_read_session_trace_filter_window(self):
+        # The name is checked against the whole session before
+        # the window, like the errors resource: a window
+        # dropping every matching step leaves the empty trace,
+        # and last=1h keeps the just-recorded steps.
+        self._init()
+        self._record_session()
+        trace = self._trace_resource(
+            "blackbox://session/trace?tool=search"
+            "&until=2020-01-01T00:00:00Z")
+        self.assertEqual(trace["steps"], 0)
+        self.assertEqual(trace["roots"], 0)
+        self.assertEqual(trace["max_depth"], 0)
+        self.assertEqual(trace["by_type"], {})
+        self.assertEqual(trace["tree"], [])
+        trace = self._trace_resource(
+            "blackbox://session/trace?model=gpt-5&last=1h")
+        self.assertEqual(trace["steps"], 2)
+        self.assertEqual(trace["by_type"], {"model_call": 2})
+
+    def test_resources_read_session_trace_filter_rejects(self):
+        # A type, model or tool the session does not have, the
+        # summary record's type, an empty filter, more than one
+        # filter, and a bad window alongside a known name are
+        # INVALID_PARAMS errors naming the offender.
+        self._init()
+        self._record_session()
+        base = "blackbox://session/trace"
+        for suffix in ("?type=bogus", "?type=summary", "?type=",
+                       "?model=bogus", "?model=",
+                       "?tool=bogus", "?tool=",
+                       "?type=model_call&model=gpt-5",
+                       "?model=gpt-5&tool=search",
+                       "?type=tool_call&tool=search",
+                       "?tool=search&since=not-a-time",
+                       "?model=gpt-5&last=1h"
+                       "&since=2026-11-24T01:00:00Z"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?tool=bogus"}))
+        self.assertIn("bogus", response["error"]["message"])
+        response = self.server.handle_message(
+            _request(4, "resources/read",
+                     {"uri": base + "?tool=search&model=gpt-5"}))
+        self.assertIn("cannot be combined",
+                      response["error"]["message"])
+
     def test_resources_read_session_diff(self):
         self._init()
         self._record_session()

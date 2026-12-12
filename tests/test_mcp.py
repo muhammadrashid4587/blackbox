@@ -1469,6 +1469,158 @@ class MCPServerTest(unittest.TestCase):
         with open(self.path, "rb") as f:
             self.assertEqual(f.read(), before)
 
+    def test_transcript_tool_type_filter_window_within_slice(self):
+        self._init()
+        self._seed_aggregates_log()
+        # The tool advertises the three filter arguments.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        transcript = next(t for t in response["result"]["tools"]
+                          if t["name"] == "blackbox_transcript")
+        properties = transcript["inputSchema"]["properties"]
+        for kind in ("type", "model", "tool"):
+            self.assertEqual(properties[kind]["type"], "string")
+        # With type=model_call only steps 0 and 3 are in the
+        # session, so before/after count neighbours within that
+        # slice: the tool steps between them are skipped, and
+        # total is the slice's step count — the same window the
+        # transcript/{seq} template's ?type= filter serves.
+        result = self._transcript(
+            3, {"seq": 3, "type": "model_call",
+                "before": 1, "after": 1})
+        self.assertEqual(result["type"], "model_call")
+        self.assertEqual(self._transcript_tool_seqs(result), [0, 3])
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["total"], 2)
+        result = self._transcript(
+            4, {"seq": 1, "type": "tool_call", "after": 1})
+        self.assertEqual(self._transcript_tool_seqs(result), [1, 4])
+        self.assertEqual(result["total"], 2)
+        template = self._transcript_template(
+            "blackbox://session/transcript/3"
+            "?type=model_call&before=1")
+        self.assertEqual(
+            self._transcript(5, {"seq": 3, "type": "model_call",
+                                 "before": 1}),
+            template)
+
+    def test_transcript_tool_model_and_tool_filters(self):
+        self._init()
+        self._seed_aggregates_log()
+        # model=gpt-5 keeps only step 0, the same line the
+        # unfiltered tool returns for it.
+        result = self._transcript(2, {"seq": 0, "model": "gpt-5"})
+        self.assertEqual(result["model"], "gpt-5")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["lines"],
+                         self._transcript(3, {"seq": 0})["lines"])
+        # Clamped at the slice's ends, like the session's.
+        result = self._transcript(
+            4, {"seq": 3, "model": "other-model",
+                "before": 5, "after": 5})
+        self.assertEqual(self._transcript_tool_seqs(result), [3])
+        self.assertEqual(result["total"], 1)
+        # tool=search keeps the call and its result; tool=fetch
+        # the fetch pair.
+        result = self._transcript(
+            5, {"seq": 2, "tool": "search", "before": 1})
+        self.assertEqual(result["tool"], "search")
+        self.assertEqual(self._transcript_tool_seqs(result), [1, 2])
+        self.assertEqual(result["total"], 2)
+        self.assertIn("search()", result["lines"][0]["line"])
+        result = self._transcript(
+            6, {"seq": 4, "tool": "fetch", "after": 1})
+        self.assertEqual(self._transcript_tool_seqs(result), [4, 5])
+
+    def test_transcript_tool_filter_drops_step(self):
+        self._init()
+        self._seed_aggregates_log()
+        # A step the filter drops is not in the session, like
+        # one the time window dropped — and so is the summary
+        # record, which a filtered read never serves.
+        for arguments in ({"seq": 1, "type": "model_call"},
+                          {"seq": 0, "tool": "search"},
+                          {"seq": 2, "model": "gpt-5"},
+                          {"seq": 3, "tool": "fetch"}):
+            response = _call(self.server, 2, "blackbox_transcript",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+            self.assertIn("no step %d" % arguments["seq"],
+                          response["error"]["message"])
+        self.server.close()  # writes the summary record, seq 6
+        response = _call(self.server, 3, "blackbox_transcript",
+                         {"seq": 6, "type": "model_call"})
+        self.assertEqual(response["error"]["code"], -32602)
+
+    def test_transcript_tool_filter_window(self):
+        self._init()
+        self._seed_aggregates_log()
+        # The name is checked against the whole session before
+        # the window, like the transcript/{seq} template: a
+        # window dropping every matching step leaves a known
+        # name (the step is then not in the session, not an
+        # unknown tool), and last=1h keeps the just-recorded
+        # steps.
+        response = _call(self.server, 2, "blackbox_transcript",
+                         {"seq": 1, "tool": "search",
+                          "until": "2020-01-01T00:00:00Z"})
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("no step 1", response["error"]["message"])
+        result = self._transcript(
+            3, {"seq": 1, "tool": "search", "after": 1,
+                "last": "1h"})
+        self.assertEqual(self._transcript_tool_seqs(result), [1, 2])
+        result = self._transcript(
+            4, {"seq": 3, "type": "model_call", "before": 1,
+                "since": "2020-01-01T00:00:00Z"})
+        self.assertEqual(self._transcript_tool_seqs(result), [0, 3])
+
+    def test_transcript_tool_filter_rejects_bad_arguments(self):
+        self._init()
+        self._seed_aggregates_log()
+        # Closing writes the summary record: its type is not a
+        # step type the session has, so type=summary is unknown.
+        self.server.close()
+        for arguments in (
+                {"seq": 0, "type": "model_call",
+                 "model": "gpt-5"},  # one slice only
+                {"seq": 0, "type": "tool_call", "tool": "search"},
+                {"seq": 0, "model": "gpt-5", "tool": "search"},
+                {"seq": 0, "type": ""},  # empty name
+                {"seq": 0, "model": ""},
+                {"seq": 0, "tool": ""},
+                {"seq": 0, "type": 5},  # must be a string
+                {"seq": 0, "model": ["gpt-5"]},
+                {"seq": 0, "tool": True},
+                {"seq": 0, "type": "bogus"},  # no such type
+                {"seq": 0, "type": "summary"},
+                {"seq": 0, "model": "bogus"},  # no such model
+                {"seq": 0, "tool": "bogus"},  # no such tool
+                # The match is exact, like the transcript
+                # template's filters, not the query tool's
+                # case-insensitive one.
+                {"seq": 0, "type": "Model_Call"},
+                {"seq": 0, "model": "GPT-5"},
+                {"seq": 1, "tool": "Search"},
+                {"seq": 1, "tool": "search",
+                 "since": "not-a-time"},  # bad window, known name
+                {"seq": 1, "tool": "search", "last": "1h",
+                 "since": "2026-11-24T01:00:00Z"},
+        ):
+            response = _call(self.server, 2, "blackbox_transcript",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        response = _call(self.server, 3, "blackbox_transcript",
+                         {"seq": 0, "tool": "bogus"})
+        self.assertIn("bogus", response["error"]["message"])
+        response = _call(self.server, 4, "blackbox_transcript",
+                         {"seq": 0, "model": "gpt-5",
+                          "tool": "search"})
+        self.assertIn("cannot be combined",
+                      response["error"]["message"])
+
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()
         capabilities = response["result"]["capabilities"]

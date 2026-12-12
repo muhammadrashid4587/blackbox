@@ -633,7 +633,20 @@ the span carries a `blackbox.causal_parent` attribute — and with
 window of consecutive spans around the step instead, the same
 window dict the `blackbox_span` tool returns, clamped at the
 session's ends and at most 100 spans, so the template, the tool
-and the `blackbox span` command always agree). Each
+and the `blackbox span` command always agree; with `?type=` /
+`?model=` / `?tool=` the span and its window are read within
+only that step type's, model's or tool's steps — the same exact
+name match as the record template's filters, through the shared
+`filter_trace_records`, so a filtered read returns the window
+dict (even with no `?before=` / `?after=`), `?before=` /
+`?after=` count neighbours in that slice, `total` is the
+slice's step count, the result names the slice, and a step the
+filter drops is not in the session; the filter only selects
+steps, so each span is still built from the whole session and
+its trace id, end time and causal parent are the unfiltered
+span's; at most one filter, and a type, model or tool the
+session does not have, an empty filter, or more than one filter
+is an error). Each
 reuses the same computation as the resource or report it mirrors,
 so the template and the original always agree; a step number that
 is not an integer, or a step the session does not have, is an
@@ -3163,11 +3176,36 @@ and `max_records` counts printed steps, not skipped ones.
   one filter, or a wrongly typed argument is an
   INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
   stores, done (v0.129.0).
-  Next: `?type=` / `?model=` / `?tool=` query filters on the
-  `blackbox://session/span/{seq}` template, so a span and its
-  window can be read within the same slice the record and
-  transcript templates now serve — or the next parity gap
-  the code shows.
+- Span template type/model/tool query filters: `?type=` /
+  `?model=` / `?tool=` on the
+  `blackbox://session/span/{seq}` template serve one step's
+  span and its `before` / `after` window within only that
+  step type's, model's or tool's steps — the same exact name
+  match as the record/{seq} and transcript/{seq} templates'
+  filters, through the shared `filter_trace_records`, so a
+  filtered read returns the window dict (even with no
+  `?before=` / `?after=`), `before` / `after` count
+  consecutive steps within that slice, `total` is the
+  slice's step count, and the result names the slice under
+  its filter kind; `?causal=true` combines the same way.
+  The filter only selects steps: each span is still built
+  by `session_span` from the whole session, so its trace
+  id, end time (the next step in the log, not the next
+  step in the slice) and causal parent are the unfiltered
+  span's, byte for byte. At most one of the three filters
+  may be given, since each names one slice; a step the
+  filter drops — including the summary and checkpoint
+  records, which a filtered read never serves — is not in
+  the session. A type, model or tool the session does not
+  have (the summary record is not a step, so its type and
+  its session model do not count), an empty `?type=` /
+  `?model=` / `?tool=`, or more than one filter is an
+  INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
+  stores, done (v0.130.0).
+  Next: `type` / `model` / `tool` arguments on the
+  `blackbox_span` tool, so the tool serves the same slice
+  the span/{seq} template now does — or the next parity
+  gap the code shows.
 
 ## Layout
 
@@ -3281,5 +3319,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            916 tests, all passing
+tests/            920 tests, all passing
 ```

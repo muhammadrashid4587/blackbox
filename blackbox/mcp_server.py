@@ -310,7 +310,18 @@ templates, and nine prompts:
                               bounded window of consecutive spans
                               around the step instead — the same
                               window dict the blackbox_span tool
-                              returns
+                              returns; with `?type=` / `?model=` /
+                              `?tool=` the span and its window are
+                              read within only that slice's steps
+                              — the same filters as the record/{seq}
+                              template, so `?before=` / `?after=`
+                              count neighbours in that slice,
+                              `total` is the slice's step count,
+                              the result names the slice, and a
+                              step the filter drops is not in the
+                              session (at most one filter); the
+                              spans themselves are unchanged, built
+                              from the whole session
     analyze_session           a prompt template for analysing the
                               session (optional focus argument)
     summarize_costs           a prompt template for summarising the
@@ -400,7 +411,7 @@ from .compact import (compact_log, format_retention,
                       format_retention_projection, retention_slice,
                       session_retention)
 from .costs import cost_for
-from .otel import session_span, span_window
+from .otel import MAX_SPAN_WINDOW, session_span, span_window
 from .query import _parse_bound, _record_cost, query_records
 from .recorder import Recorder, _tokens_total
 from .redact import REDACTED
@@ -1681,7 +1692,34 @@ RESOURCE_TEMPLATES = [
                         "spans around the step instead — the same "
                         "window dict the `blackbox_span` tool "
                         "returns — clamped at the session's ends "
-                        "and at most 100 spans. Read it by "
+                        "and at most 100 spans. With "
+                        "`?type=model_call`, `?model=gpt-5` or "
+                        "`?tool=search` the span and its window "
+                        "are read within only that step type's, "
+                        "model's or tool's steps — the same "
+                        "exact name match as the record/{seq} "
+                        "and transcript/{seq} templates' "
+                        "filters, through the shared "
+                        "`filter_trace_records`, so a filtered "
+                        "read returns the window dict (even "
+                        "with no `?before=` / `?after=`): "
+                        "`?before=` / `?after=` count "
+                        "neighbours in that slice, `total` is "
+                        "the slice's step count, the result "
+                        "names the slice under its filter "
+                        "kind, and a step the filter drops is "
+                        "not in the session. The filter only "
+                        "selects steps: each span is still "
+                        "built from the whole session, so its "
+                        "trace id, end time and causal parent "
+                        "are the unfiltered span's. A type, "
+                        "model or tool the session does not "
+                        "have (the summary record is not a "
+                        "step, so its type and its session "
+                        "model do not count), an empty "
+                        "`?type=` / `?model=` / `?tool=`, or "
+                        "more than one of the three filters "
+                        "is an error. Read it by "
                         "expanding the template with a step number, "
                         "e.g. blackbox://session/span/2."),
         "mimeType": "application/json",
@@ -4528,7 +4566,8 @@ class MCPServer:
              "text": text}]})
 
     def _read_span(self, msg_id, uri, seq_text, causal=None,
-                   before=None, after=None):
+                   before=None, after=None, step_type=None,
+                   model=None, tool=None):
         """One step as a single OTLP span, as a resource read.
 
         One implementation for the blackbox://session/span/{seq}
@@ -4553,7 +4592,29 @@ class MCPServer:
         `blackbox span` CLI command and the `blackbox_span`
         tool, so the template, the tool and the command always
         agree — clamped at the session's ends and at most 100
-        spans. A step number that is not an integer, a step the
+        spans. With `step_type`, `model` or `tool` only that
+        step type's, model's or tool's steps are kept before
+        the span and its window are read — the same exact name
+        match as the record/{seq} template's `?type=` /
+        `?model=` / `?tool=` filters, through the shared
+        `filter_trace_records`, so a filtered read returns the
+        window dict (even with no `before` / `after`):
+        `before` / `after` count consecutive steps within
+        that slice, `total` is the slice's step count, the
+        result names the slice under its filter kind, and a
+        step the filter drops — including the summary and
+        checkpoint records, which are bookkeeping, not steps —
+        is not in the session; at most one of the three
+        filters may be given, since each names one slice. The
+        filter only selects steps: each span is still built
+        by `session_span` from the whole session, so its trace
+        id, end time (the next step in the log, not the next
+        step in the slice) and causal parent are the
+        unfiltered span's, byte for byte. A type, model or
+        tool the session does not have (the summary record is
+        not a step, so its type and its session model do not
+        count), an empty filter, or more than one filter is
+        an error. A step number that is not an integer, a step the
         session does not have, a step with no usable timestamp,
         a `causal` value that is not true/false, or a `before` /
         `after` value that is not a non-negative integer (or a
@@ -4595,6 +4656,57 @@ class MCPServer:
                 "blackbox://session/span/{seq} needs a step number, "
                 "e.g. blackbox://session/span/2")
         records = load_records(self.log_path)
+        filters = [(kind, name) for kind, name in
+                   (("type", step_type), ("model", model),
+                    ("tool", tool)) if name is not None]
+        if len(filters) > 1:
+            return _error(
+                msg_id, INVALID_PARAMS,
+                "?type=, ?model= and ?tool= cannot be "
+                "combined on blackbox://session/span/{seq}")
+        if filters:
+            kind, name = filters[0]
+            known = any(
+                record.get("type") != "summary"
+                for record in filter_trace_records(
+                    records, kind, name))
+            if not name or not known:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no %s %r in this session"
+                              % (kind, name))
+            before = window_flags.get("before", 0)
+            after = window_flags.get("after", 0)
+            if before + after + 1 > MAX_SPAN_WINDOW:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "span window is at most %d steps "
+                    "(before + after + 1)" % MAX_SPAN_WINDOW)
+            steps = [record for record in filter_trace_records(
+                records, kind, name)
+                if record["type"] not in ("summary", "checkpoint")]
+            index = next((i for i, record in enumerate(steps)
+                          if record["seq"] == seq), None)
+            if index is None:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no step %d in this session" % seq)
+            window_steps = steps[max(0, index - before):
+                                 index + after + 1]
+            parents = (link_parents(records)
+                       if causal_flag else None)
+            try:
+                spans = [session_span(
+                    records, record["seq"], causal=causal_flag,
+                    parents=parents) for record in window_steps]
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            window = {"seq": seq, "before": before,
+                      "after": after, "causal": causal_flag,
+                      "count": len(spans), "total": len(steps),
+                      "spans": spans, kind: name}
+            text = json.dumps(window, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
         if window_flags:
             try:
                 window = span_window(
@@ -5315,7 +5427,11 @@ class MCPServer:
             # around the step instead of the single span — the
             # same window dict the blackbox_span tool returns —
             # so they are split off before the step number is
-            # parsed.
+            # parsed. With ?type=, ?model= or ?tool= the span
+            # and its window are read within only that slice's
+            # steps — the same filters as the record/{seq}
+            # template (keep_blank_values, so an empty ?tool=
+            # is seen and rejected, not ignored).
             seq_part, _, query_text = uri.partition("?")
             seq_text = seq_part[len("blackbox://session/span/"):]
             if not seq_text:
@@ -5323,12 +5439,15 @@ class MCPServer:
                     msg_id, INVALID_PARAMS,
                     "blackbox://session/span/{seq} needs a step "
                     "number, e.g. blackbox://session/span/2")
-            query = parse_qs(query_text)
+            query = parse_qs(query_text, keep_blank_values=True)
             return self._read_span(
                 msg_id, uri, seq_text,
                 causal=query.get("causal", [None])[0],
                 before=query.get("before", [None])[0],
-                after=query.get("after", [None])[0])
+                after=query.get("after", [None])[0],
+                step_type=query.get("type", [None])[0],
+                model=query.get("model", [None])[0],
+                tool=query.get("tool", [None])[0])
         if uri.startswith("blackbox://session/trace/"):
             # The resource template blackbox://session/trace/{seq}:
             # the subtree rooted at step seq, the same node the

@@ -5697,6 +5697,154 @@ class MCPServerTest(unittest.TestCase):
                      {"uri": "blackbox://session/span/99?before=1"}))
         self.assertEqual(response["error"]["code"], -32602)
 
+    def _span_template(self, uri):
+        response = self.server.handle_message(
+            _request(6, "resources/read", {"uri": uri}))
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_resources_read_session_span_template_type_filter(self):
+        # ?type= reads the span and its window within only that
+        # type's steps: the two model_calls are neighbours in
+        # the slice, the tool steps between them skipped, and
+        # total is the slice's step count. The spans themselves
+        # are unchanged — built from the whole session, so
+        # seq 0 still ends at seq 1, not at the next model_call.
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(2, "resources/templates/list"))
+        template = next(
+            t for t in response["result"]["resourceTemplates"]
+            if t["uriTemplate"] == "blackbox://session/span/{seq}")
+        for flag in ("?type=", "?model=", "?tool="):
+            self.assertIn(flag, template["description"])
+        window = self._span_template(
+            "blackbox://session/span/3"
+            "?type=model_call&before=1&after=1")
+        self.assertEqual(window["type"], "model_call")
+        self.assertEqual(
+            [int(span["spanId"], 16) for span in window["spans"]],
+            [0, 3])
+        self.assertEqual(window["count"], 2)
+        self.assertEqual(window["total"], 2)
+        records = load_records(self.path)
+        self.assertEqual(window["spans"][0],
+                         session_span(records, 0))
+        self.assertEqual(window["spans"][1],
+                         session_span(records, 3))
+        self.assertEqual(window["spans"][0]["endTimeUnixNano"],
+                         _nanos(records[1]["ts"]))
+        # A filter with no window flags still returns the
+        # window dict, like the record template, not the
+        # bare span.
+        window = self._span_template(
+            "blackbox://session/span/0?type=model_call")
+        self.assertEqual((window["count"], window["total"]),
+                         (1, 2))
+        self.assertEqual(window["spans"][0],
+                         session_span(records, 0))
+
+    def test_resources_read_session_span_template_model_tool_filters(self):
+        # ?model= / ?tool= read within only that model's or
+        # tool's steps — the same exact name match the
+        # record/{seq} template's filters use — and combine
+        # with ?causal=true, whose parent still comes from the
+        # whole session, even when it is outside the slice.
+        self._init()
+        self._record_session()
+        window = self._span_template(
+            "blackbox://session/span/3?model=gpt-5&before=1")
+        self.assertEqual(window["model"], "gpt-5")
+        self.assertEqual(
+            [int(span["spanId"], 16) for span in window["spans"]],
+            [0, 3])
+        self.assertEqual(window["total"], 2)
+        window = self._span_template(
+            "blackbox://session/span/2?tool=search&before=1")
+        self.assertEqual(window["tool"], "search")
+        self.assertEqual(
+            [int(span["spanId"], 16) for span in window["spans"]],
+            [1, 2])
+        self.assertEqual(window["total"], 2)
+        # Clamped at the slice's ends, like the session's.
+        window = self._span_template(
+            "blackbox://session/span/1"
+            "?tool=search&before=5&after=5")
+        self.assertEqual(
+            [int(span["spanId"], 16) for span in window["spans"]],
+            [1, 2])
+        # Causal parent outside the slice: the tool_call hangs
+        # off the model_call that decided it, exactly as the
+        # unfiltered causal span does.
+        window = self._span_template(
+            "blackbox://session/span/1"
+            "?tool=search&causal=true")
+        self.assertTrue(window["causal"])
+        span = window["spans"][0]
+        self.assertEqual(span["parentSpanId"], "%016x" % 0)
+        records = load_records(self.path)
+        self.assertEqual(span,
+                         session_span(records, 1, causal=True))
+
+    def test_resources_read_session_span_template_filter_drops_step(self):
+        # A step the filter drops is not in the session — and
+        # so is the summary record, which a filtered read
+        # never serves.
+        self._init()
+        self._record_session()
+        for uri in ("blackbox://session/span/1?type=model_call",
+                    "blackbox://session/span/0?tool=search",
+                    "blackbox://session/span/2?model=gpt-5"):
+            response = self.server.handle_message(
+                _request(2, "resources/read", {"uri": uri}))
+            self.assertEqual(response["error"]["code"], -32602, uri)
+            self.assertIn("no step", response["error"]["message"])
+        self.server.close()  # writes the summary record, seq 4
+        response = self.server.handle_message(
+            _request(2, "resources/read",
+                     {"uri": "blackbox://session/span/4"
+                             "?type=model_call"}))
+        self.assertEqual(response["error"]["code"], -32602)
+
+    def test_resources_read_session_span_template_filter_rejects(self):
+        # A type, model or tool the session does not have, the
+        # summary record's type, an empty filter, more than one
+        # filter, a case-mismatched name, and a window over 100
+        # spans alongside a known name are INVALID_PARAMS
+        # errors naming the offender.
+        self._init()
+        self._record_session()
+        self.server.close()  # summary record: not a step
+        base = "blackbox://session/span/1"
+        for suffix in ("?type=bogus", "?type=summary", "?type=",
+                       "?model=bogus", "?model=",
+                       "?tool=bogus", "?tool=",
+                       "?type=tool_call&tool=search",
+                       "?model=gpt-5&tool=search",
+                       "?type=tool_call&model=gpt-5",
+                       "?type=Tool_Call",  # exact match only
+                       "?model=GPT-5",
+                       "?tool=Search",
+                       "?tool=search&before=60&after=60",
+                       "?tool=search&causal=maybe"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + suffix}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             suffix)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?tool=bogus"}))
+        self.assertIn("bogus", response["error"]["message"])
+        response = self.server.handle_message(
+            _request(4, "resources/read",
+                     {"uri": base + "?tool=search&model=gpt-5"}))
+        self.assertIn("cannot be combined",
+                      response["error"]["message"])
+
     def test_resources_read_unknown_uri_is_an_error(self):
         self._init()
         response = self.server.handle_message(

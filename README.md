@@ -969,6 +969,27 @@ summary record, whose seq a resumed log reuses. A bad cursor
 or limit, an empty or wrongly typed filter, a non-finite
 `min_cost`, a bad bound, a reversed window, or `last`
 combined with `since` / `until` is an INVALID_PARAMS error.
+An eleventh prompt, `summarize_query`, hands the client a prompt
+for the steps matching a query: the records passing the filter,
+in log order, with the match count, token total, priced cost
+total and unpriced count — the same filter the `blackbox_query`
+tool returns and `blackbox query` prints, through the shared
+`query_records`, so the prompt, the tool and the command always
+agree. It takes the same optional filters as the tool, combining
+with AND: `type` (one step type name, or a list of them, like
+the tool's list; the summary record is included only when
+`summary` is listed), `model`, `tool`, `errors_only`,
+`min_tokens` and `min_cost` (an unpriced call — a plain int
+token count or an unknown model — has no cost, never a guessed
+number, so it never matches), and optional `since` / `until` /
+`last` arguments that narrow the query to one window — the same
+window as `blackbox query`. The prompt says it covers only the
+matching steps, not the whole session, and that an empty match
+means no step passed the filter — a type, model or tool the
+session does not have is an empty match, not an error. An empty
+or wrongly typed filter, a non-finite `min_cost`, a bad bound,
+a reversed window, or `last` combined with `since` / `until`
+is an INVALID_PARAMS error.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -3607,9 +3628,27 @@ and `max_records` counts printed steps, not skipped ones.
   or wrongly typed filter, a non-finite `min_cost`, a bad
   bound, a reversed window, or `last` combined with `since`
   / `until` is an INVALID_PARAMS error. Done (v0.139.0).
+- MCP summarize_query prompt: an eleventh prompt template over
+  the steps matching a query — the same filter the
+  `blackbox_query` tool returns and `blackbox query` prints,
+  through the shared `query_records`, so the prompt, the tool
+  and the command always agree on the matches and on the
+  footer (match count, token total, priced cost total,
+  unpriced count). The same filters as the tool ride as prompt
+  arguments, combining with AND: `type` (one name or a list;
+  the summary is included only when `summary` is listed),
+  `model`, `tool`, `errors_only`, `min_tokens`, `min_cost`
+  (an unpriced call never matches), and the `since` / `until`
+  / `last` window. The prompt says it covers only the matching
+  steps, and an empty match — including a type, model or tool
+  the session does not have — is not an error. An empty or
+  wrongly typed filter, a non-finite `min_cost`, a bad bound,
+  a reversed window, or `last` combined with `since` /
+  `until` is an INVALID_PARAMS error. Done (v0.140.0).
   Next: the next parity gap the code shows — e.g. `since` /
   `until` / `last` parity wherever a tool still lacks it, or
-  a prompt over the remaining report with no prompt yet.
+  a prompt over the remaining report with no prompt yet
+  (verify, replay/transcript, span, show).
 
 ## Layout
 
@@ -3634,7 +3673,8 @@ blackbox/
                   summarize_costs, summarize_anomalies,
                   summarize_sampling, summarize_trace,
                   summarize_diff, summarize_retention,
-                  summarize_aggregates and summarize_errors prompts,
+                  summarize_aggregates, summarize_errors,
+                  summarize_watch and summarize_query prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined
@@ -3739,5 +3779,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            973 tests, all passing
+tests/            985 tests, all passing
 ```

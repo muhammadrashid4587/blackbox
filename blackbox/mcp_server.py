@@ -2474,6 +2474,82 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_query",
+        "description": ("Summarise the steps of the recorded "
+                        "session matching a query: the same "
+                        "filter blackbox_query and `blackbox "
+                        "query` apply."),
+        "arguments": [
+            {
+                "name": "type",
+                "description": ("Only these step types are "
+                                "summarised: one type name, or a "
+                                "list of them, like the "
+                                "blackbox_query tool's type list. "
+                                "Optional; defaults to all types; "
+                                "the summary record is included "
+                                "only when summary is listed."),
+                "required": False,
+            },
+            {
+                "name": "model",
+                "description": ("Only this model's model_call steps "
+                                "are summarised (case-insensitive). "
+                                "Optional; defaults to all models."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's tool_call / "
+                                "tool_result steps are summarised "
+                                "(case-insensitive). Optional; "
+                                "defaults to all tools."),
+                "required": False,
+            },
+            {
+                "name": "errors_only",
+                "description": ("Only steps that look like errors "
+                                "are summarised (true/false)."),
+                "required": False,
+            },
+            {
+                "name": "min_tokens",
+                "description": ("Only steps with at least this many "
+                                "tokens are summarised."),
+                "required": False,
+            },
+            {
+                "name": "min_cost",
+                "description": ("Only model_call steps costing at "
+                                "least this many USD are "
+                                "summarised; an unpriced call "
+                                "never matches."),
+                "required": False,
+            },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -2657,6 +2733,29 @@ SUMMARIZE_WATCH_PROMPT = (
     "summary until the log resumes. Asking for this prompt "
     "changes nothing.{scope}\n\n"
     "Poll:\n{poll}"
+)
+
+
+SUMMARIZE_QUERY_PROMPT = (
+    "Summarise the steps below from this blackbox session: the "
+    "records matching the query, in log order, through the shared "
+    "`query_records` — the same filter the blackbox_query tool "
+    "returns and `blackbox query` prints, so the prompt, the tool "
+    "and the command always agree on which steps pass, and on the "
+    "match count, token total, priced cost total and unpriced "
+    "count in the footer. Say what the agent did in these steps, "
+    "call out errors, retries and anything surprising, and relate "
+    "the totals to the whole session. This covers only the "
+    "matching steps, not the whole session: steps the filter "
+    "dropped are not in it, so do not claim the session was clean "
+    "or cheap from the matches alone. An empty match means no "
+    "step passed the filter — a type, model or tool the session "
+    "does not have is an empty match, not an error. The summary "
+    "record is excluded unless type lists summary, and a "
+    "model_call with a plain int token count or an unknown model "
+    "has no cost, never a guessed number, so it never matches "
+    "min_cost. Asking for this prompt changes nothing.{scope}\n\n"
+    "Query matches:\n{matches}"
 )
 
 
@@ -4725,6 +4824,62 @@ class MCPServer:
             lines.append("No new records matched this poll yet.")
         lines.extend(format_record(record)
                      for record in result["records"])
+        return "\n".join(lines)
+
+    def _query_lines(self, types=None, errors_only=False, model=None,
+                     tool=None, min_tokens=None, min_cost=None,
+                     since=None, until=None, last=None):
+        """The steps matching a query, as readable lines.
+
+        The same filter the blackbox_query tool returns and
+        `blackbox query` prints, through the shared
+        `query_records` from query.py — so the summarize_query
+        prompt, the tool and the command always agree on which
+        steps pass the type / model / tool / errors-only /
+        min-tokens / min-cost filters and the since / until /
+        last window, combining with AND, model and tool matched
+        case-insensitively. The matched records are the same
+        formatted lines `blackbox query` prints, and the footer
+        carries its match count, token total, priced cost total
+        and unpriced count — the same totals the tool returns.
+        The summary record is excluded unless types lists
+        summary, and a type, model or tool the session does not
+        have is an empty match, not an error. Read-only — asking
+        for the summary removes nothing. A bad bound, a reversed
+        window, or last combined with since / until raises
+        ValueError.
+        """
+        since_dt = (_parse_bound(since, "--since")
+                    if since is not None else None)
+        until_dt = (_parse_bound(until, "--until")
+                    if until is not None else None)
+        if (since_dt is not None and until_dt is not None
+                and since_dt > until_dt):
+            raise ValueError("--since must not be after --until")
+        records = load_records(self.log_path)
+        matched = query_records(
+            records, types=types, model=model, tool=tool,
+            min_tokens=min_tokens, min_cost=min_cost,
+            errors_only=errors_only, since=since, until=until,
+            last=last)
+        steps = [r for r in records if r["type"] != "summary"]
+        total_tokens = sum(_tokens_total(r.get("tokens"))
+                           for r in matched)
+        costs = [_record_cost(r) for r in matched]
+        priced = [c for c in costs if c is not None]
+        unpriced = sum(1 for r, c in zip(matched, costs)
+                       if r["type"] == "model_call" and c is None)
+        lines = []
+        if not matched:
+            lines.append("No steps matched this query.")
+        lines.extend(format_record(record) for record in matched)
+        footer = "matched: %d of %d records, %d tokens" % (
+            len(matched), len(steps), total_tokens)
+        if priced:
+            footer += ", $%.6f cost" % sum(priced)
+        if unpriced:
+            footer += " (%d unpriced)" % unpriced
+        lines.append(footer)
         return "\n".join(lines)
 
     def _read_diff(self, msg_id, uri, other_path, last=None, since=None,
@@ -7161,6 +7316,120 @@ class MCPServer:
                               "cannot read session: %s" % exc)
             text = SUMMARIZE_WATCH_PROMPT.format(scope=scope,
                                                  poll=poll)
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_query":
+            types = arguments.get("type")
+            if isinstance(types, str):
+                types = [types] if types else None
+                if types is None:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_query 'type' must be a "
+                        "non-empty string or list of strings")
+            elif types is not None and (
+                    not isinstance(types, list) or not types
+                    or not all(isinstance(t, str) and t
+                               for t in types)):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_query 'type' must be a non-empty "
+                    "string or list of strings")
+            model = arguments.get("model")
+            tool = arguments.get("tool")
+            for flag, value in (("model", model), ("tool", tool)):
+                if value is not None and (not isinstance(value, str)
+                                          or not value):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_query %r must be a non-empty "
+                        "string" % flag)
+            errors_only = arguments.get("errors_only", False)
+            if not isinstance(errors_only, bool):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_query 'errors_only' must be a "
+                    "boolean")
+            min_tokens = arguments.get("min_tokens")
+            if min_tokens is not None and (
+                    isinstance(min_tokens, bool)
+                    or not isinstance(min_tokens, int)):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_query 'min_tokens' must be an "
+                    "integer")
+            min_cost = arguments.get("min_cost")
+            if min_cost is not None and (
+                    isinstance(min_cost, bool)
+                    or not isinstance(min_cost, (int, float))
+                    or min_cost != min_cost
+                    or min_cost in (float("inf"), float("-inf"))):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_query 'min_cost' must be a finite "
+                    "number")
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_query %r must be a string" % flag)
+            scope = ("\n\nThis summary covers only the steps "
+                     "matching the query — the same filter the "
+                     "blackbox_query tool returns — so steps "
+                     "the filter dropped are not in it.")
+            filters = []
+            if types is not None:
+                filters.append("type %s" % ", ".join(types))
+            if model is not None:
+                filters.append("model %s" % model)
+            if tool is not None:
+                filters.append("tool %s" % tool)
+            if errors_only:
+                filters.append("errors only")
+            if min_tokens is not None:
+                filters.append("at least %d tokens" % min_tokens)
+            if min_cost is not None:
+                filters.append("at least $%s cost"
+                               % _usd(min_cost))
+            if filters:
+                scope += (" Only steps passing the filters (%s) "
+                          "are summarised, combining with AND, "
+                          "like `blackbox query`."
+                          % ", ".join(filters))
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                scope += (" Only the steps in the window (%s) "
+                          "are summarised — the same window "
+                          "`blackbox query` takes."
+                          % ", ".join(parts))
+            try:
+                matches = self._query_lines(
+                    types=types, errors_only=errors_only,
+                    model=model, tool=tool,
+                    min_tokens=min_tokens, min_cost=min_cost,
+                    since=since, until=until, last=last)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_QUERY_PROMPT.format(scope=scope,
+                                                 matches=matches)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

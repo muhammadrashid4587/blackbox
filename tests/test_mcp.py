@@ -6728,7 +6728,7 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_trace", "summarize_diff",
                           "summarize_retention",
                           "summarize_aggregates", "summarize_errors",
-                          "summarize_watch"])
+                          "summarize_watch", "summarize_query"])
         self.assertEqual(prompts[0]["arguments"][0]["name"], "focus")
         self.assertFalse(prompts[0]["arguments"][0]["required"])
         self.assertEqual(
@@ -6765,6 +6765,11 @@ class MCPServerTest(unittest.TestCase):
              "errors_only", "min_tokens", "min_cost", "since",
              "until", "last"])
         self.assertFalse(prompts[9]["arguments"][0]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[10]["arguments"]],
+            ["type", "model", "tool", "errors_only", "min_tokens",
+             "min_cost", "since", "until", "last"])
+        self.assertFalse(prompts[10]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -8853,6 +8858,113 @@ class MCPServerTest(unittest.TestCase):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_watch",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def _prompt_query(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_query",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_query(self):
+        self._init()
+        self._seed_query_log()
+        # No filter: every step, footer agreeing with the tool.
+        text = self._prompt_query(2, {})
+        self.assertIn("covers only the steps matching the query",
+                      text)
+        self.assertIn("matched: 3 of 3 records, 1590 tokens, "
+                      "$0.004900 cost (1 unpriced)", text)
+        self.assertIn("gpt-5", text)
+        self.assertIn("error: timeout", text)
+        result = self._query(3, {})
+        self.assertEqual(result["matched"], 3)
+        self.assertEqual(result["tokens"], 1590)
+        self.assertEqual(result["unpriced"], 1)
+        # One type name, like the watch prompt's type argument.
+        text = self._prompt_query(4, {"type": "tool_result"})
+        self.assertIn("matched: 1 of 3 records, 0 tokens", text)
+        self.assertIn("type tool_result", text)
+        self.assertNotIn("gpt-5", text)
+
+    def test_prompts_get_summarize_query_filters_and_window(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_query(2, {"model": "GPT-5"})
+        self.assertIn("matched: 1 of 3 records, 1540 tokens, "
+                      "$0.004900 cost", text)
+        self.assertIn("model GPT-5", text)
+        self.assertNotIn("other-model", text)
+        text = self._prompt_query(
+            3, {"type": ["model_call", "tool_result"],
+                "errors_only": True})
+        self.assertIn("matched: 1 of 3 records", text)
+        self.assertIn("errors only", text)
+        text = self._prompt_query(4, {"tool": "search",
+                                      "min_tokens": 0})
+        self.assertIn("matched: 1 of 3 records", text)
+        # min_cost never matches the unpriced other-model call.
+        text = self._prompt_query(5, {"min_cost": 0.001})
+        self.assertIn("matched: 1 of 3 records", text)
+        self.assertIn("gpt-5", text)
+        self.assertNotIn("other-model", text)
+        # A name the session does not have is an empty match.
+        text = self._prompt_query(6, {"tool": "no-such-tool"})
+        self.assertIn("No steps matched this query.", text)
+        self.assertIn("matched: 0 of 3 records, 0 tokens", text)
+        self.assertIn("empty match", text)
+        # Window: from t1 keeps seqs 1-2; last 30m keeps none
+        # (steps are an hour old), last 2h keeps all.
+        text = self._prompt_query(7, {"since": self._t1})
+        self.assertIn("matched: 2 of 3 records", text)
+        self.assertIn("since %s" % self._t1, text)
+        self.assertNotIn("gpt-5", text)
+        text = self._prompt_query(8, {"last": "30m"})
+        self.assertIn("No steps matched this query.", text)
+        text = self._prompt_query(9, {"last": "2h"})
+        self.assertIn("matched: 3 of 3 records", text)
+
+    def test_prompts_get_summarize_query_summary_only_when_asked(self):
+        self._init()
+        self._seed_query_log()
+        self.server.close()  # summary record at the end
+        text = self._prompt_query(2, {})
+        self.assertIn("matched: 3 of 3 records", text)
+        self.assertIn("excluded unless type lists summary", text)
+        text = self._prompt_query(3, {"type": ["summary"]})
+        self.assertIn("matched: 1 of 3 records", text)
+        result = self._query(4, {"type": ["summary"]})
+        self.assertEqual(result["matched"], 1)
+
+    def test_prompts_get_summarize_query_rejects_bad_arguments(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"type": ""}, {"type": []}, {"type": [5]},
+                {"type": [""]}, {"type": 5},
+                {"model": ""}, {"model": 5},
+                {"tool": ""}, {"tool": ["search"]},
+                {"errors_only": "true"}, {"errors_only": 1},
+                {"min_tokens": "10"}, {"min_tokens": True},
+                {"min_cost": "0.01"}, {"min_cost": True},
+                {"min_cost": float("nan")},
+                {"min_cost": float("inf")},
+                {"since": 5}, {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10}, {"since": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},
+                {"since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"last": "10m", "since": "2026-11-24T01:00:00Z"},
+                {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_query",
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)

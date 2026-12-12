@@ -285,7 +285,21 @@ bounded window of consecutive steps around it, in log order,
 clamped at the session's ends and at most 100 steps; with
 `since` / `until` / `last` only the steps in that window, the
 same window as `blackbox trace` and the trace resource, so a
-step the window dropped is not in the session; a missing `seq`,
+step the window dropped is not in the session; with `type` /
+`model` / `tool` the record and its window are read within
+only that step type's, model's or tool's steps — the same
+exact name match as the `blackbox://session/trace/{seq}`
+template's `?type=` / `?model=` / `?tool=` filters, through
+the shared `filter_trace_records` after the window, so
+`before` / `after` count neighbours in that slice, `total`
+is the slice's step count, the result names the slice under
+its filter kind, and a step the filter drops is not in the
+session; at most one of the three filters may be given, the
+name is checked against the whole session before the window
+like the template, and a type, model or tool the session
+does not have (the summary record is not a step, so its type
+and its session model do not count), an empty filter, or
+more than one filter is an error; a missing `seq`,
 a `seq` that is not an integer, a step the session does not
 have — including the summary record, which is bookkeeping, not
 a step — a negative `before` / `after`, a window over 100
@@ -3018,9 +3032,31 @@ and `max_records` counts printed steps, not skipped ones.
   / `?tool=`, or more than one filter is an INVALID_PARAMS
   error. Works on `.jsonl` logs and `.db` stores, done
   (v0.125.0).
-  Next: `type` / `model` / `tool` arguments on the
-  `blackbox_trace` tool, serving one step's record within
-  only that slice — or the next parity gap the code shows.
+- MCP trace tool type/model/tool arguments: `type` / `model`
+  / `tool` on the `blackbox_trace` tool serve one step's
+  record and its `before` / `after` window within only that
+  step type's, model's or tool's steps — the same exact name
+  match as the `blackbox://session/trace/{seq}` template's
+  `?type=` / `?model=` / `?tool=` filters, through the
+  shared `filter_trace_records` after the window, so
+  `before` / `after` count consecutive steps within that
+  slice, `total` is the slice's step count, and the result
+  names the slice under its filter kind. At most one of the
+  three arguments may be given, since each names one slice,
+  the same rule as the template. The name is checked against
+  the whole session before the `since` / `until` / `last`
+  window, like the template, so a window that drops every
+  matching step still leaves a known name; a step the window
+  or the filter drops is not in the session. A type, model
+  or tool the session does not have (the summary record is
+  not a step, so its type and its session model do not
+  count), an empty name, more than one filter, or a wrongly
+  typed argument is an INVALID_PARAMS error. Works on
+  `.jsonl` logs and `.db` stores, done (v0.126.0).
+  Next: `?type=` / `?model=` / `?tool=` query filters on the
+  `blackbox://session/record/{seq}` template, so the template
+  serves the same slice the `blackbox_trace` tool now does —
+  or the next parity gap the code shows.
 
 ## Layout
 
@@ -3134,5 +3170,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            896 tests, all passing
+tests/            901 tests, all passing
 ```

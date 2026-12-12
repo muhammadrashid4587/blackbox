@@ -24,7 +24,10 @@ thirteen tools:
                       resource
     blackbox_trace    one step's full record, or a bounded window of
                       consecutive steps around it, like the
-                      blackbox://session/record/{seq} template
+                      blackbox://session/record/{seq} template;
+                      with 'type' / 'model' / 'tool' the window is
+                      read within only that slice's steps, the same
+                      filters as the trace/{seq} template
     blackbox_diff     what changed between this session and another
                       run, like `blackbox diff`
     blackbox_span     one step as a single OTLP span, or a bounded
@@ -627,7 +630,16 @@ TOOLS = [
                         "/ 'after' a bounded window of consecutive "
                         "steps around it, in log order. With 'since' "
                         "/ 'until' / 'last' only the steps in that "
-                        "window."),
+                        "window. With 'type', 'model' or 'tool' the "
+                        "record and its window are read within only "
+                        "that step type's, model's or tool's steps "
+                        "— the same exact name match as the "
+                        "blackbox://session/trace/{seq} template's "
+                        "?type= / ?model= / ?tool= filters, so "
+                        "'before' / 'after' count neighbours in "
+                        "that slice and a step the filter drops is "
+                        "not in the session (at most one of 'type' "
+                        "/ 'model' / 'tool')."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -639,6 +651,21 @@ TOOLS = [
                 "after": {"type": "integer",
                           "description": "Consecutive steps after "
                                          "seq to include (default 0)"},
+                "type": {"type": "string",
+                         "description": "Only this step type's "
+                                        "steps, e.g. model_call — "
+                                        "cannot be combined with "
+                                        "model or tool"},
+                "model": {"type": "string",
+                          "description": "Only this model's steps, "
+                                         "e.g. gpt-5 — cannot be "
+                                         "combined with type or "
+                                         "tool"},
+                "tool": {"type": "string",
+                         "description": "Only this tool's steps, "
+                                        "e.g. search — cannot be "
+                                        "combined with type or "
+                                        "model"},
                 "since": {"type": "string",
                           "description": "Keep steps at or after this "
                                          "ISO 8601 timestamp with a "
@@ -2689,7 +2716,25 @@ class MCPServer:
         the session is narrowed first through the shared
         `_window_records`, the same window as `blackbox trace`
         and the trace resource, so a step the window dropped is
-        not in the session. A missing `seq`, a `seq` that is
+        not in the session. With `type`, `model` or `tool` only
+        that step type's, model's or tool's steps are kept
+        before the record and its window are read — the same
+        exact name match as the trace/{seq} template's ?type= /
+        ?model= / ?tool= filters, through the shared
+        `filter_trace_records` after the window, so `before` /
+        `after` count consecutive steps within that slice,
+        `total` is the slice's step count, the result names the
+        slice under its filter kind, and a step the filter
+        drops is not in the session; at most one of the three
+        filters may be given, since each names one slice. The
+        name is validated against the whole session before the
+        window, like the trace/{seq} template, so a window that
+        drops every matching step still leaves a known name
+        (the step is then simply not in the session). A type,
+        model or tool the session does not have (the summary
+        record is not a step, so its type and its session model
+        do not count), an empty filter, or more than one
+        filter is an error. A missing `seq`, a `seq` that is
         not an integer, a step the session does not have
         (including the summary record, which is bookkeeping,
         not a step), a negative `before` / `after`, a window
@@ -2716,6 +2761,18 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS,
                           "blackbox_trace window is at most %d steps "
                           "(before + after + 1)" % MAX_TRACE_WINDOW)
+        filters = [(kind, arguments.get(kind))
+                   for kind in ("type", "model", "tool")
+                   if arguments.get(kind) is not None]
+        for kind, name in filters:
+            if not isinstance(name, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_trace %r must be a string"
+                              % kind)
+        if len(filters) > 1:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_trace 'type', 'model' and "
+                          "'tool' cannot be combined")
         since = arguments.get("since")
         until = arguments.get("until")
         last = arguments.get("last")
@@ -2725,12 +2782,25 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS,
                               "blackbox_trace %r must be a string"
                               % flag)
+        records = load_records(self.log_path)
+        kind = name = None
+        if filters:
+            kind, name = filters[0]
+            known = any(
+                record.get("type") != "summary"
+                for record in filter_trace_records(
+                    records, kind, name))
+            if not name or not known:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no %s %r in this session"
+                              % (kind, name))
         try:
             records = _window_records(
-                load_records(self.log_path),
-                last=last, since=since, until=until)
+                records, last=last, since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
+        if kind is not None:
+            records = filter_trace_records(records, kind, name)
         steps = [r for r in records
                  if r["type"] not in ("summary", "checkpoint")]
         index = next((i for i, r in enumerate(steps)
@@ -2739,14 +2809,18 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS,
                           "no step %d in this session" % seq)
         window = steps[max(0, index - before):index + after + 1]
-        return self._tool_result(msg_id, json.dumps({
+        result = {
             "seq": seq,
             "before": before,
             "after": after,
             "count": len(window),
             "total": len(steps),
             "records": window,
-        }, indent=2, sort_keys=True))
+        }
+        if kind is not None:
+            result[kind] = name
+        return self._tool_result(msg_id, json.dumps(
+            result, indent=2, sort_keys=True))
 
     def _diff_data(self, other_path, last=None, since=None, until=None):
         """The session-vs-other-run diff, as JSON-able data.

@@ -33,7 +33,10 @@ thirteen tools:
                       run, like `blackbox diff`
     blackbox_span     one step as a single OTLP span, or a bounded
                       window of consecutive spans around it, like
-                      the blackbox://session/span/{seq} template
+                      the blackbox://session/span/{seq} template;
+                      with 'type' / 'model' / 'tool' the window is
+                      read within only that slice's steps, the same
+                      filters as the span/{seq} template
     blackbox_transcript
                       one step's formatted transcript line, or a
                       bounded window of consecutive lines around
@@ -757,10 +760,20 @@ TOOLS = [
                         "/ 'after' a bounded window of consecutive "
                         "spans around it, in log order. With 'since' "
                         "/ 'until' / 'last' only the steps in that "
-                        "window. With 'causal' true each span's "
-                        "parent comes from the causal trace "
-                        "reconstruction instead of the hash chain, "
-                        "the same tree blackbox trace prints."),
+                        "window. With 'type', 'model' or 'tool' the "
+                        "span and its window are read within only "
+                        "that step type's, model's or tool's steps "
+                        "— the same exact name match as the "
+                        "blackbox://session/span/{seq} template's "
+                        "?type= / ?model= / ?tool= filters, so "
+                        "'before' / 'after' count neighbours in "
+                        "that slice and a step the filter drops is "
+                        "not in the session (at most one of 'type' "
+                        "/ 'model' / 'tool'). With 'causal' true "
+                        "each span's parent comes from the causal "
+                        "trace reconstruction instead of the hash "
+                        "chain, the same tree blackbox trace "
+                        "prints."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -772,6 +785,21 @@ TOOLS = [
                 "after": {"type": "integer",
                           "description": "Consecutive steps after "
                                          "seq to include (default 0)"},
+                "type": {"type": "string",
+                         "description": "Only this step type's "
+                                        "steps, e.g. model_call — "
+                                        "cannot be combined with "
+                                        "model or tool"},
+                "model": {"type": "string",
+                          "description": "Only this model's steps, "
+                                         "e.g. gpt-5 — cannot be "
+                                         "combined with type or "
+                                         "tool"},
+                "tool": {"type": "string",
+                         "description": "Only this tool's steps, "
+                                        "e.g. search — cannot be "
+                                        "combined with type or "
+                                        "model"},
                 "since": {"type": "string",
                           "description": "Keep steps at or after this "
                                          "ISO 8601 timestamp with a "
@@ -3037,8 +3065,32 @@ class MCPServer:
         / `until` / `last` the session is narrowed first through
         the shared `_window_records`, the same window as `blackbox
         trace` and the trace resource, so a step the window dropped
-        is not in the session. With `causal` true each span's
-        parent comes from the causal trace reconstruction
+        is not in the session. With `type`, `model` or `tool`
+        only that step type's, model's or tool's steps are kept
+        before the span and its window are read — the same exact
+        name match as the span/{seq} template's `?type=` /
+        `?model=` / `?tool=` filters, through the shared
+        `filter_trace_records` after the window, so `before` /
+        `after` count consecutive steps within that slice,
+        `total` is the slice's step count, the result names the
+        slice under its filter kind, and a step the filter
+        drops — including the summary and checkpoint records,
+        which are bookkeeping, not steps — is not in the
+        session; at most one of the three filters may be given,
+        since each names one slice. The name is validated
+        against the whole session before the window, like the
+        span/{seq} template, so a window that drops every
+        matching step still leaves a known name (the step is
+        then simply not in the session). The filter only selects
+        steps: each span is still built by `session_span` from
+        the windowed session, so its trace id, end time (the
+        next step in the log, not the next step in the slice)
+        and causal parent are the unfiltered span's, byte for
+        byte. A type, model or tool the session does not have
+        (the summary record is not a step, so its type and its
+        session model do not count), an empty filter, or more
+        than one filter is an error. With `causal` true each
+        span's parent comes from the causal trace reconstruction
         (`trace.link_parents`, computed on the windowed session)
         instead of the hash chain — the same parent-child tree
         `blackbox trace` prints for the window — and each span
@@ -3070,6 +3122,18 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS,
                           "blackbox_span window is at most %d steps "
                           "(before + after + 1)" % MAX_TRACE_WINDOW)
+        filters = [(kind, arguments.get(kind))
+                   for kind in ("type", "model", "tool")
+                   if arguments.get(kind) is not None]
+        for kind, name in filters:
+            if not isinstance(name, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_span %r must be a string"
+                              % kind)
+        if len(filters) > 1:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_span 'type', 'model' and "
+                          "'tool' cannot be combined")
         since = arguments.get("since")
         until = arguments.get("until")
         last = arguments.get("last")
@@ -3083,9 +3147,48 @@ class MCPServer:
         if not isinstance(causal, bool):
             return _error(msg_id, INVALID_PARAMS,
                           "blackbox_span 'causal' must be a boolean")
+        records = load_records(self.log_path)
+        if filters:
+            kind, name = filters[0]
+            known = any(
+                record.get("type") != "summary"
+                for record in filter_trace_records(
+                    records, kind, name))
+            if not name or not known:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no %s %r in this session"
+                              % (kind, name))
+            try:
+                records = _window_records(
+                    records, last=last, since=since, until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            steps = [record for record in filter_trace_records(
+                records, kind, name)
+                if record["type"] not in ("summary", "checkpoint")]
+            index = next((i for i, record in enumerate(steps)
+                          if record["seq"] == seq), None)
+            if index is None:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no step %d in this session" % seq)
+            window_steps = steps[max(0, index - before):
+                                 index + after + 1]
+            parents = link_parents(records) if causal else None
+            try:
+                spans = [session_span(
+                    records, record["seq"], causal=causal,
+                    parents=parents) for record in window_steps]
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            window = {"seq": seq, "before": before,
+                      "after": after, "causal": causal,
+                      "count": len(spans), "total": len(steps),
+                      "spans": spans, kind: name}
+            return self._tool_result(msg_id, json.dumps(
+                window, indent=2, sort_keys=True))
         try:
             window = span_window(
-                load_records(self.log_path), seq,
+                records, seq,
                 before=before, after=after,
                 last=last, since=since, until=until,
                 causal=causal)

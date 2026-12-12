@@ -331,10 +331,26 @@ window of consecutive spans around it, in log order, clamped at
 the session's ends and at most 100 spans; with `since` / `until` /
 `last` only the steps in that window, the same window as
 `blackbox trace` and the trace resource, so a step the window
-dropped is not in the session; with `causal` true each span's
-parent comes from the causal trace reconstruction instead of the
-hash chain, the same tree `blackbox trace` prints, and each span
-carries a `blackbox.causal_parent` attribute; a missing `seq`, a
+dropped is not in the session; with `type` / `model` / `tool`
+the span and its window are read within only that step type's,
+model's or tool's steps — the same exact name match as the
+`blackbox://session/span/{seq}` template's `?type=` / `?model=`
+/ `?tool=` filters, through the shared `filter_trace_records`
+after the window, so `before` / `after` count neighbours in
+that slice, `total` is the slice's step count, the result names
+the slice under its filter kind, and a step the filter drops is
+not in the session; at most one of the three filters may be
+given, the name is checked against the whole session before the
+window like the template, the filter only selects steps (each
+span is still built from the windowed session, so its end time
+and causal parent are the unfiltered span's), and a type, model
+or tool the session does not have (the summary record is not a
+step, so its type and its session model do not count), an empty
+filter, or more than one filter is an error; with `causal` true
+each span's parent comes from the causal trace reconstruction
+instead of the hash chain, the same tree `blackbox trace`
+prints, and each span carries a `blackbox.causal_parent`
+attribute; a missing `seq`, a
 `seq` that is not an integer, a step the session does not have —
 including the summary record, which is bookkeeping, not a step —
 a negative `before` / `after`, a window over 100 spans, a bad
@@ -3206,6 +3222,40 @@ and `max_records` counts printed steps, not skipped ones.
   `blackbox_span` tool, so the tool serves the same slice
   the span/{seq} template now does — or the next parity
   gap the code shows.
+- MCP span tool type/model/tool arguments: `type` /
+  `model` / `tool` on the `blackbox_span` tool serve one
+  step's span and its `before` / `after` window within
+  only that step type's, model's or tool's steps — the
+  same exact name match as the
+  `blackbox://session/span/{seq}` template's `?type=` /
+  `?model=` / `?tool=` filters, through the shared
+  `filter_trace_records` after the `since` / `until` /
+  `last` window, so `before` / `after` count consecutive
+  steps within that slice, `total` is the slice's step
+  count, and the result names the slice under its filter
+  kind; `causal` combines the same way. The filter only
+  selects steps: each span is still built by
+  `session_span` from the windowed session, so its trace
+  id, end time (the next step in the log, not the next
+  step in the slice) and causal parent are the unfiltered
+  span's, byte for byte, and the tool agrees with the
+  template. At most one of the three arguments may be
+  given, since each names one slice. The name is checked
+  against the whole session before the `since` / `until` /
+  `last` window, like the template, so a window that drops
+  every matching step still leaves a known name; a step
+  the window or the filter drops — including the summary
+  and checkpoint records, which a filtered read never
+  serves — is not in the session. A type, model or tool
+  the session does not have (the summary record is not a
+  step, so its type and its session model do not count),
+  an empty name, more than one filter, or a wrongly typed
+  argument is an INVALID_PARAMS error. Works on `.jsonl`
+  logs and `.db` stores, done (v0.131.0).
+  Next: `--type` / `--model` / `--tool` flags on the
+  `blackbox span` CLI command, so the command serves the
+  same slice the span tool and template now do — or the
+  next parity gap the code shows.
 
 ## Layout
 
@@ -3319,5 +3369,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            920 tests, all passing
+tests/            925 tests, all passing
 ```

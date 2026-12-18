@@ -1177,6 +1177,28 @@ means no model or tool calls are in scope, not an error. A
 bad bound, a reversed window, `last` combined with `since` /
 `until`, or a wrongly typed argument is an INVALID_PARAMS
 error. Works on `.jsonl` logs and `.db` stores.
+An eighteenth prompt, `summarize_otel`, hands the client a
+prompt for the session as an OpenTelemetry trace — one span
+per step in a single trace, with model/tool/token
+attributes — from the same dict `blackbox otel` exports,
+through the shared `export_otlp`, so the prompt and the
+command always agree. It takes optional `since` / `until` /
+`last` for the same time window as `blackbox otel`, and
+optional `causal` for parents from the causal trace
+reconstruction instead of the hash chain. The prompt says
+a span id is its record's hash prefix (blackbox.seq is the
+step number), a chain parent is not causation, causal
+links are inferred from step order, a span's duration is
+the gap to the next recorded step, not a measured
+execution time, each span carries its step's full payload
+redacted before recording, and the summary and checkpoint
+records are not spans; it carries the span export only, no
+transcript and no verification result. An empty spans list
+means no steps are in scope, not an error. A bad bound, a
+reversed window, `last` combined with `since` / `until`,
+or a wrongly typed argument (including a non-boolean
+`causal`) is an INVALID_PARAMS error. Works on `.jsonl`
+logs and `.db` stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -4033,8 +4055,34 @@ and `max_records` counts printed steps, not skipped ones.
   typed argument is an INVALID_PARAMS error, the
   prompt-call analogue of the CLI's exit code 2. Works on
   `.jsonl` logs and `.db` stores, done (v0.149.0).
+- MCP summarize_otel prompt: an eighteenth prompt
+  template over the session's OTLP span export — one span
+  per step in a single trace, with model/tool/token
+  attributes — the same dict `blackbox otel` exports,
+  through the shared `export_otlp`, so the prompt and the
+  command always agree. Optional `since` / `until` /
+  `last`, the same window as `blackbox otel`: closed
+  [since, until] bounds or a duration like `10m`, the last
+  kept step still running to the summary timestamp, and an
+  empty window is an empty spans list, not an error;
+  optional `causal` takes span parents from the causal
+  trace reconstruction instead of the hash chain. The
+  prompt says a span id is its record's hash prefix
+  (blackbox.seq is the step number), a chain parent is not
+  causation, causal links are inferred from step order, a
+  span's duration is the gap to the next recorded step,
+  not a measured execution time, each span carries its
+  step's full payload redacted before recording, and the
+  summary and checkpoint records are not spans; it carries
+  the span export only, no transcript and no verification
+  result. A bad bound, a reversed window, `last` combined
+  with `since` / `until`, or a wrongly typed argument
+  (including a non-boolean `causal`) is an INVALID_PARAMS
+  error, the prompt-call analogue of the CLI's exit code
+  2. Works on `.jsonl` logs and `.db` stores, done
+  (v0.150.0).
   Next: the next parity gap the code shows — e.g. a prompt
-  over the remaining otel / tail-sample reports, or
+  over the remaining tail-sample report, or
   `since` / `until` / `last` parity wherever a surface
   still lacks it.
 
@@ -4065,7 +4113,8 @@ blackbox/
                   summarize_watch, summarize_query,
                   summarize_verify, summarize_replay,
                   summarize_span, summarize_show,
-                  summarize_transcript and summarize_metrics
+                  summarize_transcript, summarize_metrics and
+                  summarize_otel
                   prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,

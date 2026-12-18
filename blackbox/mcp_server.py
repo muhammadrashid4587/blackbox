@@ -74,7 +74,7 @@ fifteen tools:
                       summarize_retention prompt
 
 It also exposes the session as nine resources, eight resource
-templates, and seventeen prompts:
+templates, and eighteen prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -466,6 +466,12 @@ templates, and seventeen prompts:
                               per-tool calls, like
                               `blackbox metrics`, with the same
                               since / until / last window
+    summarize_otel            a prompt template for summarising the
+                              session as OTLP spans: one span per
+                              step in a single trace, like
+                              `blackbox otel`, with the same
+                              since / until / last window and
+                              causal-parent option
 
 Start it from the CLI:
 
@@ -501,8 +507,8 @@ from .compact import (compact_log, format_retention,
                       format_retention_projection, retention_slice,
                       session_retention)
 from .costs import cost_for
-from .otel import (MAX_SPAN_WINDOW, export_otlp_metrics,
-                   session_span, span_window)
+from .otel import (MAX_SPAN_WINDOW, export_otlp,
+                   export_otlp_metrics, session_span, span_window)
 from .query import _parse_bound, _record_cost, query_records
 from .recorder import Recorder, _tokens_total
 from .redact import REDACTED
@@ -2975,6 +2981,50 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_otel",
+        "description": ("Summarise the recorded session as OTLP "
+                        "spans: one span per step in a single "
+                        "trace, with model/tool/token attributes "
+                        "— the same export `blackbox otel` "
+                        "prints. With 'since' / 'until' / 'last' "
+                        "only the steps in that window, the "
+                        "same window as `blackbox otel`; with "
+                        "'causal' true each span's parent comes "
+                        "from the causal trace reconstruction "
+                        "instead of the hash chain."),
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+            {
+                "name": "causal",
+                "description": ("Take each span's parent from the "
+                                "causal trace reconstruction "
+                                "instead of the hash chain "
+                                "(true/false, default false)."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -3371,6 +3421,40 @@ SUMMARIZE_METRICS_PROMPT = (
     "steps and summarize_verify to check the hash chain. "
     "Asking for this prompt changes nothing.{window}\n\n"
     "Session metrics:\n{metrics}"
+)
+
+SUMMARIZE_OTEL_PROMPT = (
+    "Summarise this blackbox session as an OpenTelemetry "
+    "trace: what the agent did step by step, which model and "
+    "tool spans dominate, where the time went, and any span "
+    "that looks like an error. The OTLP export below is the "
+    "same dict `blackbox otel` prints — through the shared "
+    "`export_otlp`, so the prompt and the command always "
+    "agree. One span per step, all in a single trace whose "
+    "id comes from the first record's hash; a span's id is "
+    "its record's hash prefix, so do not read ids as "
+    "sequence numbers — blackbox.seq is the step number. "
+    "By default a span's parentSpanId is the hash chain, "
+    "the previous record, so do not read a chain parent as "
+    "causation; only spans carrying blackbox.causal_parent "
+    "have reconstructed causal parents, and those links "
+    "are inferred from step order, not recorded. A span's "
+    "end is the next recorded step's timestamp (the "
+    "summary's for the last step), so its duration is the "
+    "gap to the next recorded step, not a measured "
+    "execution time, so say so where it matters. Each "
+    "span carries its step's full payload as the "
+    "blackbox.payload attribute, redacted before it was "
+    "recorded like every record; a redacted value is gone, "
+    "so do not guess what was cut. The summary and "
+    "checkpoint records are bookkeeping, not steps, so "
+    "they are not spans. An empty spans list means no "
+    "steps are in scope, not an error. This prompt "
+    "carries the span export only, no transcript and no "
+    "verification result — use summarize_replay for the "
+    "steps and summarize_verify to check the hash chain. "
+    "Asking for this prompt changes nothing.{scope}\n\n"
+    "Session spans:\n{spans}"
 )
 
 
@@ -8534,6 +8618,62 @@ class MCPServer:
                 window=window,
                 metrics=json.dumps(metrics, indent=2,
                                    sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_otel":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_otel %r must be a string" % flag)
+            causal = arguments.get("causal", False)
+            if not isinstance(causal, bool):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_otel 'causal' must be a "
+                              "boolean")
+            scope = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                scope = ("\n\nThis summary covers only the steps in "
+                         "the window (%s) — the same window "
+                         "`blackbox otel` takes — so steps "
+                         "outside the window are not spans "
+                         "below; the last kept step still runs "
+                         "to the summary timestamp."
+                         % ", ".join(parts))
+            if causal:
+                scope += ("\n\nParents are causal: each span's "
+                          "parentSpanId comes from the causal "
+                          "trace reconstruction, not the hash "
+                          "chain, the same tree `blackbox "
+                          "trace` prints.")
+            try:
+                spans = export_otlp(
+                    self.log_path, causal=causal, last=last,
+                    since=since, until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_OTEL_PROMPT.format(
+                scope=scope,
+                spans=json.dumps(spans, indent=2, sort_keys=True))
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

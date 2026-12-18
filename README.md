@@ -1205,9 +1205,17 @@ client a prompt for the session's tail-sampled OTLP export
 decision recorded alongside — from the same dict
 `blackbox tail-sample` exports, through the shared
 `export_tail_sampled_otlp`, so the prompt and the command
-always agree, at keep rate 0.5 with seed 0 (like
-`summarize_sampling`) so the choice is reproducible
-rather than the CLI's random default seed. It takes
+always agree. It takes the command's decision
+parameters as optional `keep_rate` / `seed` /
+`slow_ms` / `max_cost_usd` arguments (the CLI's
+`--keep-rate` / `--seed` / `--slow-ms` /
+`--max-cost-usd`), defaulting to keep rate 0.5 with
+seed 0 (like `summarize_sampling`) so the choice is
+reproducible rather than the CLI's random default
+seed, a 5000 ms slow-span threshold and a $1 cost
+threshold; the prompt names the effective parameters,
+since the decision dict records the keep rate but not
+the seed or thresholds. It takes
 optional `since` / `until` / `last` for the same time
 window as `blackbox tail-sample` (triggers judged on the
 windowed steps only), and optional `causal` to pull in a
@@ -1232,9 +1240,10 @@ list means no steps are in scope or every step was
 sampled out, not an error — the `tail_sampling` counts
 say which. A bad bound, a reversed window, `last`
 combined with `since` / `until`, or a wrongly typed
-argument (including a non-boolean `causal`) is an
-INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
-stores.
+argument (including a non-boolean `causal`, a
+`keep_rate` outside (0, 1], a non-integer `seed`, or a
+non-finite threshold) is an INVALID_PARAMS error.
+Works on `.jsonl` logs and `.db` stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -4154,9 +4163,28 @@ and `max_records` counts printed steps, not skipped ones.
   non-boolean `causal`) is an INVALID_PARAMS error, the
   prompt-call analogue of the CLI's exit code 2. Works on
   `.jsonl` logs and `.db` stores, done (v0.151.0).
-  Next: the next parity gap the code shows — e.g.
-  `since` / `until` / `last` parity wherever a surface
-  still lacks it, or a prompt over a remaining report.
+- MCP summarize_tail_sample decision parameters: the
+  prompt takes optional `keep_rate` / `seed` /
+  `slow_ms` / `max_cost_usd` arguments — the same
+  decision parameters as `blackbox tail-sample
+  --keep-rate / --seed / --slow-ms / --max-cost-usd`,
+  through the shared `export_tail_sampled_otlp` —
+  instead of hardcoding keep rate 0.5 / seed 0 and the
+  default thresholds. Defaults are unchanged (keep
+  rate 0.5, seed 0 so the choice is reproducible
+  rather than the CLI's random default, slow_ms 5000,
+  max_cost_usd 1.0), and the prompt names the
+  effective parameters, since the decision dict
+  records the keep rate but not the seed or
+  thresholds. A `keep_rate` outside (0, 1], a
+  non-integer `seed`, or a wrongly typed or
+  non-finite parameter is an INVALID_PARAMS error,
+  the prompt-call analogue of the CLI's exit code 2.
+  Works on `.jsonl` logs and `.db` stores, done
+  (v0.152.0). Next: the next parity gap the code
+  shows — e.g. the same decision parameters on
+  `summarize_sampling`, `service_name` parity on the
+  OTLP prompts, or a prompt over a remaining report.
 
 ## Layout
 

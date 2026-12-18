@@ -6971,9 +6971,11 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[17]["arguments"][3]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[18]["arguments"]],
-            ["since", "until", "last", "causal"])
+            ["since", "until", "last", "keep_rate", "seed",
+             "slow_ms", "max_cost_usd", "causal"])
         self.assertFalse(prompts[18]["arguments"][0]["required"])
         self.assertFalse(prompts[18]["arguments"][3]["required"])
+        self.assertFalse(prompts[18]["arguments"][7]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -9698,6 +9700,54 @@ class MCPServerTest(unittest.TestCase):
                       "(last 10m)", text)
         self.assertIn('"spans": []', text)
 
+    def test_prompts_get_summarize_tail_sample_decision_params(self):
+        self._init()
+        # A boring trace (no trigger at the defaults): the
+        # decision parameters are the CLI's --keep-rate /
+        # --seed / --slow-ms / --max-cost-usd, not hardcoded.
+        rec = self.server.recorder
+        for i in range(8):
+            rec.record("model_call", {"model": "gpt-5"},
+                       tokens={"input": 10, "output": 5})
+            rec.record("tool_call", {"tool": "search"})
+            rec.record("tool_result",
+                       {"tool": "search", "result": "ok"})
+        # Defaults are named, so a quoted summary says which
+        # decision it summarises.
+        text = self._prompt_tail_sample(2, {})
+        self.assertIn("Tail decision parameters: keep_rate 0.5, "
+                      "seed 0, slow_ms 5000, max_cost_usd 1.0",
+                      text)
+        self.assertIn('"decision": "sampled"', text)
+        # keep_rate 1 keeps every span of the sampled trace,
+        # and the export agrees with the shared export at
+        # the same parameters.
+        text = self._prompt_tail_sample(
+            3, {"keep_rate": 1, "seed": 7,
+                "slow_ms": 1000000000, "max_cost_usd": 100})
+        self.assertIn("keep_rate 1, seed 7, "
+                      "slow_ms 1000000000, max_cost_usd 100",
+                      text)
+        self.assertIn('"decision": "sampled"', text)
+        self.assertIn('"kept_spans": 24', text)
+        self.assertIn('"dropped_spans": 0', text)
+        from blackbox.tail_sampling import export_tail_sampled_otlp
+        import json as _json
+        expected = _json.dumps(
+            export_tail_sampled_otlp(
+                self.path, keep_rate=1, seed=7,
+                slow_ms=1000000000, max_cost_usd=100),
+            indent=2, sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Tail-sampled session spans:\n" + expected))
+        # A max_cost_usd under the priced total fires the
+        # high-cost trigger and keeps the trace whole.
+        text = self._prompt_tail_sample(
+            4, {"max_cost_usd": 0})
+        self.assertIn('"decision": "kept_all"', text)
+        self.assertIn('"high_cost"', text)
+        self.assertIn('"kept_spans": 24', text)
+
     def test_prompts_get_summarize_tail_sample_rejects_bad_args(self):
         self._init()
         self._seed_query_log()
@@ -9708,7 +9758,17 @@ class MCPServerTest(unittest.TestCase):
                           {"last": "soon"},
                           {"since": 123}, {"until": True},
                           {"last": 10}, {"causal": "yes"},
-                          {"causal": 1}):
+                          {"causal": 1},
+                          {"keep_rate": 0}, {"keep_rate": 1.5},
+                          {"keep_rate": "0.5"},
+                          {"keep_rate": True},
+                          {"keep_rate": float("nan")},
+                          {"seed": "0"}, {"seed": 1.5},
+                          {"seed": True},
+                          {"slow_ms": "5000"},
+                          {"slow_ms": float("inf")},
+                          {"max_cost_usd": float("nan")},
+                          {"max_cost_usd": False}):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_tail_sample",

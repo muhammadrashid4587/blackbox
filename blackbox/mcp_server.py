@@ -476,7 +476,9 @@ templates, and nineteen prompts:
                               session's tail-sampled OTLP export:
                               only the spans the tail decision
                               keeps, like `blackbox tail-sample`,
-                              with the same since / until / last
+                              with the same keep_rate / seed /
+                              slow_ms / max_cost_usd decision
+                              parameters, since / until / last
                               window and causal option
 
 Start it from the CLI:
@@ -526,7 +528,8 @@ from .replay import (MAX_SHOW_WINDOW, MAX_TRANSCRIPT_WINDOW, _short,
                     transcript_window)
 from .sampling import (Sampler, SamplingDeclinedError, SamplingError,
                        SamplingNotSupportedError, StdioTransport)
-from .tail_sampling import (_is_error, _span_durations_ms,
+from .tail_sampling import (DEFAULT_MAX_COST_USD, DEFAULT_SLOW_MS,
+                            _is_error, _span_durations_ms,
                             export_tail_sampled_otlp,
                             tail_sample_records)
 from .trace import (_label, _tree_depth, build_trace,
@@ -3039,9 +3042,16 @@ PROMPTS = [
                         "spans the tail decision keeps, with "
                         "the decision recorded alongside "
                         "— the same export `blackbox "
-                        "tail-sample` prints, at keep rate "
-                        "0.5 with seed 0 so it is "
-                        "reproducible. With 'since' / 'until' "
+                        "tail-sample` prints. 'keep_rate' "
+                        "(default 0.5), 'seed' (default 0, "
+                        "so the choice is reproducible "
+                        "rather than the CLI's random "
+                        "default), 'slow_ms' (default 5000) "
+                        "and 'max_cost_usd' (default 1.0) "
+                        "are the same decision parameters "
+                        "as the command's --keep-rate / "
+                        "--seed / --slow-ms / "
+                        "--max-cost-usd. With 'since' / 'until' "
                         "/ 'last' only the steps in that "
                         "window, the same window as "
                         "`blackbox tail-sample`; with "
@@ -3070,6 +3080,42 @@ PROMPTS = [
                 "description": ("Only steps from the last duration "
                                 "(e.g. 10m, 2h, 1d) are summarised; "
                                 "cannot be combined with since/until."),
+                "required": False,
+            },
+            {
+                "name": "keep_rate",
+                "description": ("Probability of keeping a span "
+                                "of a boring trace, in (0, 1] "
+                                "(default 0.5), like "
+                                "`blackbox tail-sample "
+                                "--keep-rate`."),
+                "required": False,
+            },
+            {
+                "name": "seed",
+                "description": ("Seed the keep/drop choice "
+                                "(integer, default 0 so the "
+                                "decision is reproducible), "
+                                "like `blackbox tail-sample "
+                                "--seed`."),
+                "required": False,
+            },
+            {
+                "name": "slow_ms",
+                "description": ("A span slower than this many "
+                                "milliseconds keeps the whole "
+                                "trace (default 5000), like "
+                                "`blackbox tail-sample "
+                                "--slow-ms`."),
+                "required": False,
+            },
+            {
+                "name": "max_cost_usd",
+                "description": ("A trace costing more than this "
+                                "many USD keeps the whole "
+                                "trace (default 1.0), like "
+                                "`blackbox tail-sample "
+                                "--max-cost-usd`."),
                 "required": False,
             },
             {
@@ -3523,11 +3569,13 @@ SUMMARIZE_TAIL_SAMPLE_PROMPT = (
     "surviving spans say the agent did. The OTLP export below "
     "is the same dict `blackbox tail-sample` prints — "
     "through the shared `export_tail_sampled_otlp`, so the "
-    "prompt and the command always agree — at the "
-    "tail-sample defaults with a fixed seed (keep rate 0.5, "
-    "seed 0, so the choice is reproducible; a trace with an "
-    "error step, a span slower than 5 s or a cost over $1 "
-    "keeps every span). The tail_sampling key records the "
+    "prompt and the command always agree — at the decision "
+    "parameters named below (keep_rate, seed, slow_ms and "
+    "max_cost_usd, defaulting to keep rate 0.5, seed 0 so "
+    "the choice is reproducible, a span slower than 5 s and "
+    "a cost over $1; a trace with an error step, a span "
+    "slower than slow_ms or a cost over max_cost_usd keeps "
+    "every span). The tail_sampling key records the "
     "decision: kept_all or sampled, the reasons, and how "
     "many spans were kept, dropped and — with causal "
     "closure — pulled in as ancestors, plus any parent "
@@ -8807,7 +8855,38 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS,
                               "summarize_tail_sample 'causal' "
                               "must be a boolean")
-            scope = ""
+            keep_rate = arguments.get("keep_rate", 0.5)
+            seed = arguments.get("seed", 0)
+            slow_ms = arguments.get("slow_ms", DEFAULT_SLOW_MS)
+            max_cost_usd = arguments.get("max_cost_usd",
+                                         DEFAULT_MAX_COST_USD)
+            if isinstance(seed, bool) or not isinstance(seed, int):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_tail_sample 'seed' "
+                              "must be an integer")
+            for flag, value in (("keep_rate", keep_rate),
+                                ("slow_ms", slow_ms),
+                                ("max_cost_usd", max_cost_usd)):
+                if (isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or value != value
+                        or value in (float("inf"),
+                                     float("-inf"))):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_tail_sample %r must be a "
+                        "finite number" % flag)
+            # The decision dict records keep_rate but not the
+            # seed or thresholds, so name every effective
+            # parameter: a quoted summary must say which
+            # decision it summarises.
+            scope = ("\n\nTail decision parameters: "
+                     "keep_rate %s, seed %s, slow_ms %s, "
+                     "max_cost_usd %s — the same parameters "
+                     "`blackbox tail-sample --keep-rate / "
+                     "--seed / --slow-ms / --max-cost-usd` "
+                     "takes."
+                     % (keep_rate, seed, slow_ms, max_cost_usd))
             if (since is not None or until is not None
                     or last is not None):
                 parts = []
@@ -8817,15 +8896,15 @@ class MCPServer:
                     parts.append("until %s" % until)
                 if last is not None:
                     parts.append("last %s" % last)
-                scope = ("\n\nThis summary covers only the steps in "
-                         "the window (%s) — the same window "
-                         "`blackbox tail-sample` takes — so "
-                         "steps outside the window are not "
-                         "spans below and the tail triggers "
-                         "are judged on the windowed steps "
-                         "only; the last kept step still runs "
-                         "to the summary timestamp."
-                         % ", ".join(parts))
+                scope += ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox tail-sample` takes — so "
+                          "steps outside the window are not "
+                          "spans below and the tail triggers "
+                          "are judged on the windowed steps "
+                          "only; the last kept step still runs "
+                          "to the summary timestamp."
+                          % ", ".join(parts))
             if causal:
                 scope += ("\n\nSampling is causal: a kept span "
                           "pulls in its causal ancestors, "
@@ -8838,12 +8917,16 @@ class MCPServer:
                           "non-root kept span's parent is a "
                           "span in the export.")
             try:
-                # Keep rate 0.5, seed 0, like summarize_sampling:
-                # the CLI's default seed is random, and a prompt
-                # that changed on every ask could not be quoted
-                # or checked against the command's seeded run.
+                # Defaults keep rate 0.5, seed 0, like
+                # summarize_sampling: the CLI's default seed
+                # is random, and a prompt that changed on
+                # every ask could not be quoted or checked
+                # against the command's seeded run. Explicit
+                # parameters override them, as on the CLI.
                 spans = export_tail_sampled_otlp(
-                    self.log_path, keep_rate=0.5, seed=0,
+                    self.log_path, keep_rate=keep_rate,
+                    seed=seed, slow_ms=slow_ms,
+                    max_cost_usd=max_cost_usd,
                     causal=causal, last=last, since=since,
                     until=until)
             except ValueError as exc:

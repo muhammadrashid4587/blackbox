@@ -6729,7 +6729,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_retention",
                           "summarize_aggregates", "summarize_errors",
                           "summarize_watch", "summarize_query",
-                          "summarize_verify", "summarize_replay"])
+                          "summarize_verify", "summarize_replay",
+                          "summarize_span"])
         self.assertEqual(prompts[0]["arguments"][0]["name"], "focus")
         self.assertFalse(prompts[0]["arguments"][0]["required"])
         self.assertEqual(
@@ -6776,6 +6777,12 @@ class MCPServerTest(unittest.TestCase):
             [a["name"] for a in prompts[12]["arguments"]],
             ["since", "until", "last"])
         self.assertFalse(prompts[12]["arguments"][0]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[13]["arguments"]],
+            ["seq", "before", "after", "type", "model", "tool",
+             "since", "until", "last", "causal"])
+        self.assertTrue(prompts[13]["arguments"][0]["required"])
+        self.assertFalse(prompts[13]["arguments"][1]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -9151,6 +9158,125 @@ class MCPServerTest(unittest.TestCase):
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
+
+    def _prompt_span(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_span",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_span_single_step(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_span(2, {"seq": 0})
+        self.assertIn("This summary covers step 0", text)
+        self.assertIn('"spanId": "0000000000000000"', text)
+        self.assertIn('"name": "model_call"', text)
+        self.assertIn("blackbox.cost_usd", text)
+        self.assertIn('"count": 1', text)
+        self.assertIn('"total": 3', text)
+        self.assertIn("gap to the next recorded step, not a "
+                      "measured execution time", text)
+        self.assertIn("do not read a chain parent as causation",
+                      text)
+        # Agrees with the blackbox_span tool, byte for byte.
+        response = _call(self.server, 3, "blackbox_span",
+                         {"seq": 0})
+        tool_text = response["result"]["content"][0]["text"]
+        self.assertTrue(text.endswith(
+            "Span window:\n" + tool_text))
+        # The unpriced call carries no cost attribute.
+        text = self._prompt_span(4, {"seq": 1})
+        self.assertIn("other-model", text)
+        self.assertNotIn("blackbox.cost_usd", text)
+        self.assertIn("never a guessed number", text)
+
+    def test_prompts_get_summarize_span_window_slice_causal(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_span(2, {"seq": 1, "before": 1,
+                                     "after": 1})
+        self.assertIn("with 1 step(s) before and 1 after it",
+                      text)
+        self.assertIn('"count": 3', text)
+        # A type slice counts neighbours within the slice.
+        text = self._prompt_span(3, {"seq": 1, "before": 5,
+                                     "type": "model_call"})
+        self.assertIn("Only type model_call steps", text)
+        self.assertIn('"count": 2', text)
+        self.assertIn('"total": 2', text)
+        self.assertIn('"type": "model_call"', text)
+        self.assertNotIn("search", text)
+        # Model and tool slices name themselves too.
+        text = self._prompt_span(4, {"seq": 0, "model": "gpt-5"})
+        self.assertIn('"total": 1', text)
+        self.assertIn('"model": "gpt-5"', text)
+        text = self._prompt_span(5, {"seq": 2, "tool": "search"})
+        self.assertIn('"tool": "search"', text)
+        # Causal parents come from the trace reconstruction.
+        self._record_session()
+        text = self._prompt_span(6, {"seq": 5, "causal": True})
+        self.assertIn("Parents are causal", text)
+        self.assertIn("blackbox.causal_parent", text)
+        self.assertIn('"causal": true', text)
+
+    def test_prompts_get_summarize_span_time_window(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_span(2, {"seq": 1, "since": self._t1})
+        self.assertIn("Only the steps in the window (since %s)"
+                      % self._t1, text)
+        self.assertIn('"total": 2', text)
+        self.assertNotIn("gpt-5", text)
+        # A step the window dropped is not in the session, and
+        # steps an hour old are outside a 10m last window.
+        for arguments in ({"seq": 0, "since": self._t1},
+                          {"seq": 0, "last": "10m"},
+                          {"seq": 2, "until": self._t1}):
+            response = self.server.handle_message(
+                _request(3, "prompts/get",
+                         {"name": "summarize_span",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_prompts_get_summarize_span_rejects_bad_arguments(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {}, {"seq": "0"}, {"seq": True}, {"seq": 0.5},
+                {"seq": 99},
+                {"seq": 1, "before": -1}, {"seq": 1, "after": True},
+                {"seq": 1, "before": 60, "after": 60},
+                {"seq": 1, "type": "model_call", "model": "gpt-5"},
+                {"seq": 1, "type": "bogus"},
+                {"seq": 1, "type": "summary"},
+                {"seq": 1, "type": ""},
+                {"seq": 0, "model": "GPT-5"},  # exact match only
+                {"seq": 2, "tool": "Search"},
+                {"seq": 1, "since": "not-a-time"},
+                {"seq": 1, "since": "2026-01-01T00:00:00"},
+                {"seq": 1, "since": self._t2, "until": self._t0},
+                {"seq": 1, "last": "10m", "since": self._t0},
+                {"seq": 1, "last": "soon"},
+                {"seq": 1, "since": 123},
+                {"seq": 1, "causal": "yes"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_span",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        # The summary record is bookkeeping, not a step.
+        self.server.close()
+        response = self.server.handle_message(
+            _request(3, "prompts/get",
+                     {"name": "summarize_span",
+                      "arguments": {"seq": 3}}))
+        self.assertEqual(response["error"]["code"], -32602)
 
     def test_resources_read_before_initialize_is_rejected(self):
         response = self.server.handle_message(

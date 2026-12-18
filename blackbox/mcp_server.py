@@ -72,7 +72,7 @@ fifteen tools:
                       summarize_retention prompt
 
 It also exposes the session as nine resources, eight resource
-templates, and ten prompts:
+templates, and fourteen prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -437,6 +437,10 @@ templates, and ten prompts:
                               session transcript, like
                               `blackbox replay`, with the same
                               since / until / last window
+    summarize_span            a prompt template for summarising one
+                              step as an OTLP span, or a bounded
+                              window of spans around it, like the
+                              blackbox_span tool
 
 Start it from the CLI:
 
@@ -2603,6 +2607,92 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_span",
+        "description": ("Summarise one recorded step as a single "
+                        "OTLP span, or a bounded window of "
+                        "consecutive spans around it — the same "
+                        "window the blackbox_span tool returns, "
+                        "`blackbox span` prints and the "
+                        "blackbox://session/span/{seq} template "
+                        "serves. With 'type', 'model' or 'tool' "
+                        "the window is read within only that "
+                        "slice's steps (at most one); with "
+                        "'since' / 'until' / 'last' only the "
+                        "steps in that time window; with "
+                        "'causal' true each span's parent comes "
+                        "from the causal trace reconstruction "
+                        "instead of the hash chain."),
+        "arguments": [
+            {
+                "name": "seq",
+                "description": "Step number to summarise as a span.",
+                "required": True,
+            },
+            {
+                "name": "before",
+                "description": ("Consecutive steps before seq to "
+                                "include (default 0)."),
+                "required": False,
+            },
+            {
+                "name": "after",
+                "description": ("Consecutive steps after seq to "
+                                "include (default 0)."),
+                "required": False,
+            },
+            {
+                "name": "type",
+                "description": ("Only this step type's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with model or tool."),
+                "required": False,
+            },
+            {
+                "name": "model",
+                "description": ("Only this model's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with type or tool."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with type or model."),
+                "required": False,
+            },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+            {
+                "name": "causal",
+                "description": ("Take each span's parent from the "
+                                "causal trace reconstruction "
+                                "instead of the hash chain "
+                                "(true/false, default false)."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -2867,6 +2957,41 @@ SUMMARIZE_REPLAY_PROMPT = (
     "summarize_verify to check the hash chain. Asking for "
     "this prompt changes nothing.{window}\n\n"
     "Session transcript:\n{transcript}"
+)
+
+SUMMARIZE_SPAN_PROMPT = (
+    "Summarise this blackbox step as an OTLP span: what the step "
+    "was, how long it ran, what it cost where priced, and where "
+    "it sits in the trace. The window below is the same dict "
+    "the blackbox_span tool returns and `blackbox span` prints "
+    "— through the shared `span_window`, so the prompt, the "
+    "tool, the command and the blackbox://session/span/{{seq}} "
+    "template always agree. Each span's name is the step kind "
+    "alone, its spanId is the step number itself (16 hex "
+    "chars, zero-padded), and its attributes carry the model, "
+    "tool, token counts and cost where the record has them; a "
+    "model_call with a plain int token count or an unknown "
+    "model carries no cost attribute, never a guessed number, "
+    "so do not price it yourself. A span's start is the "
+    "record's timestamp and its end is the next step's "
+    "timestamp (the summary's for the last step), so the "
+    "duration is the gap to the next recorded step, not a "
+    "measured execution time — say so where it matters, and "
+    "do not invent a finer timing. By default parentSpanId "
+    "is the previous record in the hash chain; with causal "
+    "true it is the reconstructed causal parent (the tree "
+    "`blackbox trace` prints) and the span carries a "
+    "blackbox.causal_parent attribute, so do not read a "
+    "chain parent as causation or a causal parent as the "
+    "chain. The summary and checkpoint records are "
+    "bookkeeping, not steps, so they have no span. This "
+    "covers only the bounded window below (count of total "
+    "steps, clamped at the session's ends), not the whole "
+    "session: steps outside it are not in it, so do not "
+    "claim the session was fast, cheap or clean from this "
+    "window alone. Asking for this prompt changes "
+    "nothing.{scope}\n\n"
+    "Span window:\n{spans}"
 )
 
 
@@ -7609,6 +7734,114 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             text = SUMMARIZE_REPLAY_PROMPT.format(
                 window=window, transcript=transcript)
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_span":
+            seq = arguments.get("seq")
+            if (seq is None or isinstance(seq, bool)
+                    or not isinstance(seq, int)):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_span needs an integer "
+                              "'seq'")
+            before = arguments.get("before", 0)
+            after = arguments.get("after", 0)
+            for flag, value in (("before", before),
+                                ("after", after)):
+                if (isinstance(value, bool)
+                        or not isinstance(value, int)
+                        or value < 0):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_span %r must be a "
+                        "non-negative integer" % flag)
+            if before + after + 1 > MAX_SPAN_WINDOW:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_span window is at most %d steps "
+                    "(before + after + 1)" % MAX_SPAN_WINDOW)
+            filters = [(kind, arguments.get(kind))
+                       for kind in ("type", "model", "tool")
+                       if arguments.get(kind) is not None]
+            for kind, filter_name in filters:
+                if not isinstance(filter_name, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_span %r must be a string" % kind)
+            if len(filters) > 1:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_span 'type', 'model' and 'tool' "
+                    "cannot be combined")
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_span %r must be a string" % flag)
+            causal = arguments.get("causal", False)
+            if not isinstance(causal, bool):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_span 'causal' must be a "
+                              "boolean")
+            scope = ("\n\nThis summary covers step %d" % seq)
+            if before or after:
+                scope += (" with %d step(s) before and %d after "
+                          "it" % (before, after))
+            scope += (" — the same window the blackbox_span "
+                      "tool returns.")
+            if filters:
+                kind, filter_name = filters[0]
+                scope += (" Only %s %s steps are in the window "
+                          "(exact match, checked against the "
+                          "whole session before any time "
+                          "window), so before / after count "
+                          "neighbours in that slice and total "
+                          "is the slice's step count; each "
+                          "span is still built from the whole "
+                          "windowed session."
+                          % (kind, filter_name))
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                scope += (" Only the steps in the window (%s) "
+                          "are summarised — the same window "
+                          "`blackbox span` takes — so a step "
+                          "the window dropped is not in the "
+                          "session." % ", ".join(parts))
+            if causal:
+                scope += (" Parents are causal: each span's "
+                          "parentSpanId comes from the causal "
+                          "trace reconstruction, not the hash "
+                          "chain.")
+            filter_kwargs = {kind: filter_name
+                             for kind, filter_name in filters}
+            try:
+                window = span_window(
+                    load_records(self.log_path), seq,
+                    before=before, after=after,
+                    last=last, since=since, until=until,
+                    causal=causal, **filter_kwargs)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_SPAN_PROMPT.format(
+                scope=scope,
+                spans=json.dumps(window, indent=2, sort_keys=True))
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

@@ -1035,6 +1035,35 @@ A bad bound, a reversed window, `last` combined with
 `since` / `until`, or a wrongly typed argument is an
 INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
 stores.
+A fourteenth prompt, `summarize_span`, hands the client a
+prompt for one step as an OTLP span — what the step was, how
+long it ran, what it cost where priced, and where it sits in
+the trace — from the same window dict the `blackbox_span`
+tool returns and `blackbox span` prints, through the shared
+`span_window`, so the prompt, the tool, the command and the
+`blackbox://session/span/{seq}` template always agree. It
+takes a required `seq`, optional `before` / `after` for a
+bounded window of consecutive spans around it (at most 100),
+at most one of `type` / `model` / `tool` to read the window
+within only that slice's steps (exact match, checked against
+the whole session before any time window), optional `since`
+/ `until` / `last` for the same time window as `blackbox
+span`, and `causal` to take each span's parent from the
+causal trace reconstruction instead of the hash chain. The
+prompt says a span's name is the step kind alone, its spanId
+is the step number itself, an unpriced call carries no cost
+attribute (never a guessed number), the duration is the gap
+to the next recorded step rather than a measured execution
+time, a chain parent is not causation and a causal parent is
+not the chain, the summary and checkpoint records have no
+span, and it covers only the bounded window, not the whole
+session. A missing or non-integer `seq`, a step the session
+does not have, a negative `before` / `after`, a window over
+100 spans, a type, model or tool the session does not have,
+more than one slice filter, a bad bound, a reversed window,
+`last` combined with `since` / `until`, or a wrongly typed
+argument is an INVALID_PARAMS error. Works on `.jsonl` logs
+and `.db` stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -3727,10 +3756,36 @@ and `max_records` counts printed steps, not skipped ones.
   `until`, or a wrongly typed argument is an INVALID_PARAMS
   error. Works on `.jsonl` logs and `.db` stores, done
   (v0.142.0).
+- MCP summarize_span prompt: a fourteenth prompt template
+  over one step as an OTLP span, or a bounded window of
+  consecutive spans around it — the same window dict the
+  `blackbox_span` tool returns and `blackbox span` prints,
+  through the shared `span_window`, so the prompt, the tool,
+  the command and the `blackbox://session/span/{seq}`
+  template always agree. Required `seq`, optional `before` /
+  `after` (window at most 100), at most one of `type` /
+  `model` / `tool` reading the window within only that
+  slice's steps (exact match, name checked against the whole
+  session before the time window, `total` the slice's step
+  count), optional `since` / `until` / `last`, and `causal`
+  for parents from the causal trace reconstruction instead
+  of the hash chain. The prompt says the span name is the
+  step kind alone, the spanId is the step number, an
+  unpriced call carries no cost, the duration is the gap to
+  the next recorded step (not measured execution time), a
+  chain parent is not causation, summary/checkpoint records
+  have no span, and it covers only the bounded window. A
+  missing or non-integer `seq`, a step the session does not
+  have, a negative `before` / `after`, a window over 100, a
+  type, model or tool the session does not have, more than
+  one slice filter, a bad bound, a reversed window, `last`
+  combined with `since` / `until`, or a wrongly typed
+  argument is an INVALID_PARAMS error. Works on `.jsonl`
+  logs and `.db` stores, done (v0.143.0).
   Next: the next parity gap the code shows — e.g. `since` /
   `until` / `last` parity wherever a tool still lacks it, or
   a prompt over the remaining report with no prompt yet
-  (span, show).
+  (show).
 
 ## Layout
 
@@ -3757,8 +3812,8 @@ blackbox/
                   summarize_diff, summarize_retention,
                   summarize_aggregates, summarize_errors,
                   summarize_watch, summarize_query,
-                  summarize_verify and summarize_replay
-                  prompts,
+                  summarize_verify, summarize_replay and
+                  summarize_span prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined
@@ -3863,5 +3918,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            985 tests, all passing
+tests/            999 tests, all passing
 ```

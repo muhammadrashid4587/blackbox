@@ -6891,8 +6891,11 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_verify", "summarize_replay",
                           "summarize_span", "summarize_show",
                           "summarize_transcript"])
-        self.assertEqual(prompts[0]["arguments"][0]["name"], "focus")
+        self.assertEqual(
+            [a["name"] for a in prompts[0]["arguments"]],
+            ["focus", "since", "until", "last"])
         self.assertFalse(prompts[0]["arguments"][0]["required"])
+        self.assertFalse(prompts[0]["arguments"][1]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[1]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -6994,6 +6997,91 @@ class MCPServerTest(unittest.TestCase):
         text = response["result"]["messages"][0]["content"]["text"]
         self.assertIn("most expensive", text)
         self.assertIn("gpt-5", text)
+
+    def _prompt_analyze(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "analyze_session",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_analyze_session_window(self):
+        self._init()
+        self._seed_query_log()
+        # gpt-5 at t0, other-model at t1, an error tool_result at
+        # t2. A window from t1 drops the gpt-5 step from the
+        # transcript and says so, while the verification still
+        # covers the whole log.
+        text = self._prompt_analyze(2, {"since": self._t1})
+        self.assertNotIn("gpt-5", text)
+        self.assertIn("other-model", text)
+        self.assertIn("error: timeout", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("since %s" % self._t1, text)
+        self.assertIn("verification below still covers the "
+                      "whole log", text)
+        self.assertIn("hash chain intact", text)
+        # A closed window on one step keeps only that step.
+        text = self._prompt_analyze(
+            3, {"since": self._t0, "until": self._t0})
+        self.assertIn("gpt-5", text)
+        self.assertNotIn("other-model", text)
+        self.assertNotIn("error: timeout", text)
+        # A window ending before every step leaves no steps, not
+        # an error; the summary line still totals the whole log.
+        text = self._prompt_analyze(
+            4, {"until": "2020-01-01T00:00:00Z"})
+        self.assertNotIn("gpt-5", text)
+        self.assertNotIn("other-model", text)
+        self.assertIn("covers only the steps in the window", text)
+        self.assertIn("hash chain intact", text)
+        # A relative window: the steps are an hour old, so the
+        # last 30 minutes keeps none and the last 2 hours all.
+        text = self._prompt_analyze(5, {"last": "30m"})
+        self.assertNotIn("gpt-5", text)
+        self.assertIn("last 30m", text)
+        text = self._prompt_analyze(6, {"last": "2h"})
+        self.assertIn("gpt-5", text)
+        self.assertIn("other-model", text)
+        # Focus and a window combine.
+        text = self._prompt_analyze(
+            7, {"focus": "errors", "since": self._t1})
+        self.assertIn("look like errors", text)
+        self.assertIn("error: timeout", text)
+        self.assertNotIn("gpt-5", text)
+        # With no window the prompt is unchanged and says nothing
+        # about a window.
+        text = self._prompt_analyze(8, {})
+        self.assertIn("gpt-5", text)
+        self.assertIn("other-model", text)
+        self.assertNotIn("covers only the steps in the window",
+                         text)
+
+    def test_prompts_get_analyze_session_rejects_bad_window(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"since": 5},  # must be a string
+                {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10},
+                {"since": ""},  # empty is not a timestamp
+                {"until": ""},
+                {"last": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},  # not a duration
+                {"since": "2026-11-24T02:00:00Z",
+                 "until": "2026-11-24T01:00:00Z"},  # reversed
+                {"last": "10m", "since": "2026-11-24T01:00:00Z"},
+                {"last": "10m", "until": "2026-11-24T01:00:00Z"},
+                {"focus": 5, "since": self._t1},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "analyze_session",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_prompts_get_unknown_prompt_is_an_error(self):
         self._init()

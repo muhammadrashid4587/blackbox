@@ -789,7 +789,21 @@ error.
 One prompt template, `analyze_session`, hands the client a prompt
 for analysing the session, with an optional `focus` argument
 (`errors`, `cost`, `tool usage`, or anything else); the prompt
-includes the transcript and the chain-verification result. A second
+includes the transcript and the chain-verification result. It
+takes optional `since` / `until` / `last` arguments that narrow
+the analysis to one window — the same window as `blackbox
+replay`, through the shared `_transcript` over
+`_window_records`, so the prompt, the `blackbox_replay` tool,
+the command and the `summarize_replay` prompt always agree —
+so a client can analyse one window of the run; the prompt says
+it covers only the window, the transcript in it is the
+window's steps, the summary line at its end still totals the
+whole log, and the verification result still covers the whole
+log, not just the window, so narrowing the analysis never
+narrows the chain check. An empty window is an empty analysis,
+not an error; a bad bound, a reversed window, `last` combined
+with `since` / `until`, or a wrongly typed argument is an
+INVALID_PARAMS error. A second
 prompt, `summarize_costs`, hands the client a prompt for the
 session's cost: per-model token usage and USD from the published
 list prices, with unpriced calls (no input/output split, or an
@@ -3959,6 +3973,26 @@ and `max_records` counts printed steps, not skipped ones.
   `?since=` / `?until=` is an INVALID_PARAMS error, the
   resource-read analogue of the CLI's exit code 2. Works on
   `.jsonl` logs and `.db` stores, done (v0.147.0).
+- MCP analyze_session prompt time window: `since` / `until` /
+  `last` on the `analyze_session` prompt, the time-window
+  filters every other transcript-carrying prompt already takes
+  and the first prompt still lacking them — through the shared
+  `_transcript` over `_window_records`, so the prompt, the
+  `blackbox_replay` tool, `blackbox replay` and the
+  `summarize_replay` prompt always agree: `since` / `until`
+  ISO 8601 timestamps with a timezone keeping the closed
+  window [since, until], `last` a duration like `10m` keeping
+  the steps from the last that long, combining with the
+  optional `focus` argument; the summary and checkpoint
+  records are kept untouched, so the transcript still ends
+  with the whole log's totals, the chain-verification result
+  still covers the whole log (narrowing the analysis never
+  narrows the chain check), and an empty window is an empty
+  analysis, not an error. A bad bound, a reversed window,
+  `last` combined with `since` / `until`, or a wrongly typed
+  argument is an INVALID_PARAMS error, the prompt-call
+  analogue of the CLI's exit code 2. Works on `.jsonl` logs
+  and `.db` stores, done (v0.148.0).
   Next: the next parity gap the code shows — e.g. a prompt
   over any remaining report with no prompt yet, or `since` /
   `until` / `last` parity wherever a surface still lacks it.

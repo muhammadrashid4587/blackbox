@@ -375,7 +375,11 @@ templates, and sixteen prompts:
                               span is built from the windowed
                               session, like the blackbox_span tool
     analyze_session           a prompt template for analysing the
-                              session (optional focus argument)
+                              session (optional focus argument, and
+                              optional since / until / last window
+                              over the transcript, like
+                              summarize_replay; the verification
+                              still covers the whole log)
     summarize_costs           a prompt template for summarising the
                               session's cost per model
     summarize_anomalies       a prompt template for summarising the
@@ -2086,7 +2090,10 @@ PROMPTS = [
         "name": "analyze_session",
         "description": ("Analyse the recorded session: what the agent "
                         "did, in what order, where it went wrong, and "
-                        "what it cost."),
+                        "what it cost. With 'since' / 'until' / 'last' "
+                        "only the steps in that window are analysed, "
+                        "the same window as `blackbox replay`; the "
+                        "verification still covers the whole log."),
         "arguments": [
             {
                 "name": "focus",
@@ -2094,6 +2101,27 @@ PROMPTS = [
                                 "tool usage, or a step type like "
                                 "model_call. Optional; defaults to the "
                                 "whole session."),
+                "required": False,
+            },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "analysed."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "analysed."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are analysed; "
+                                "cannot be combined with since/until."),
                 "required": False,
             },
         ],
@@ -2926,7 +2954,7 @@ ANALYZE_PROMPT = (
     "took, in order, with timestamps, token counts and a hash-chained "
     "summary. Summarise what the agent was trying to do, list the "
     "steps it took in order, and call out anything that looks wrong, "
-    "wasteful or surprising. {focus}\n\n"
+    "wasteful or surprising. {focus}{window}\n\n"
     "Session transcript:\n{transcript}\n\n"
     "The session verifies as: {verification}"
 )
@@ -8399,14 +8427,61 @@ class MCPServer:
                               "content": {"type": "text",
                                           "text": text}}],
             })
+        # analyze_session, the fallthrough prompt: an optional
+        # focus, and an optional since / until / last window over
+        # the transcript — the same window `blackbox replay`
+        # takes, through the shared `_transcript` over
+        # `_window_records`, so the prompt, the blackbox_replay
+        # tool, the command and the summarize_replay prompt
+        # always agree on which steps are in it. The summary and
+        # checkpoint records are kept untouched, so the
+        # transcript still ends with the whole log's totals, and
+        # the verification below still covers the whole log:
+        # narrowing the analysis never narrows the chain check.
         focus = arguments.get("focus")
         if focus is not None and not isinstance(focus, str):
             return _error(msg_id, INVALID_PARAMS,
                           "focus must be a string")
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("since", since), ("until", until),
+                            ("last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "analyze_session %r must be a string" % flag)
         focus_line = ""
         if focus:
             focus_line = PROMPT_FOCUS_LINES.get(
                 focus, "Focus on: %s." % focus)
+        window = ""
+        if (since is not None or until is not None
+                or last is not None):
+            parts = []
+            if since is not None:
+                parts.append("since %s" % since)
+            if until is not None:
+                parts.append("until %s" % until)
+            if last is not None:
+                parts.append("last %s" % last)
+            window = ("\n\nThis analysis covers only the steps "
+                      "in the window (%s) — the same window "
+                      "`blackbox replay` takes — so steps outside "
+                      "the window are not in the transcript "
+                      "below and must not be judged from it; the "
+                      "summary line at its end still totals the "
+                      "whole log, and the verification below "
+                      "still covers the whole log, not just "
+                      "the window." % ", ".join(parts))
+        try:
+            transcript = self._transcript(last=last, since=since,
+                                          until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        except OSError as exc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "cannot read session: %s" % exc)
         result = verify(self.log_path)
         if result["ok"]:
             verification = ("OK: %d records, hash chain intact"
@@ -8414,8 +8489,8 @@ class MCPServer:
         else:
             verification = "FAIL: %s" % result["error"]
         text = ANALYZE_PROMPT.format(
-            focus=focus_line, transcript=self._transcript(),
-            verification=verification)
+            focus=focus_line, window=window,
+            transcript=transcript, verification=verification)
         return _result(msg_id, {
             "description": description,
             "messages": [{"role": "user",

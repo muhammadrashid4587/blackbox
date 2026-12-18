@@ -433,6 +433,10 @@ templates, and ten prompts:
     summarize_verify          a prompt template for summarising the
                               session's hash-chain verification:
                               intact, or the first broken record
+    summarize_replay          a prompt template for summarising the
+                              session transcript, like
+                              `blackbox replay`, with the same
+                              since / until / last window
 
 Start it from the CLI:
 
@@ -2566,6 +2570,39 @@ PROMPTS = [
                         "blackbox_verify and `blackbox verify`."),
         "arguments": [],
     },
+    {
+        "name": "summarize_replay",
+        "description": ("Summarise the recorded session from its "
+                        "transcript: what the agent did, in order "
+                        "— the same transcript the blackbox_replay "
+                        "tool returns and `blackbox replay` "
+                        "prints. With 'since' / 'until' / 'last' "
+                        "only the steps in that window, the same "
+                        "window as `blackbox replay`."),
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -2803,6 +2840,33 @@ SUMMARIZE_VERIFY_PROMPT = (
     "too broken to replay. Asking for this prompt changes "
     "nothing.\n\n"
     "Verification:\n{verification}"
+)
+
+SUMMARIZE_REPLAY_PROMPT = (
+    "Summarise this blackbox session from its transcript: what "
+    "the agent was trying to do, the steps it took in order, "
+    "and how it ended. The transcript below is the same one "
+    "the blackbox_replay tool returns and `blackbox replay` "
+    "prints — one line per record in log order, through the "
+    "shared `format_record` — so the prompt, the tool and the "
+    "command always agree. Read it as the record, not a "
+    "summary of one: a step that is not in the transcript did "
+    "not happen in this session, so do not invent steps, "
+    "results or a final outcome the lines do not show. Long "
+    "prompts, arguments and results are truncated in the "
+    "transcript lines, and secrets were redacted before "
+    "writing, so say where a judgement rests on a truncated "
+    "or redacted line. A summary line at the end totals the "
+    "whole log (events, tokens, cost where priced); no "
+    "summary line means the run never closed cleanly, which "
+    "is not by itself a failure. A checkpoint line means "
+    "earlier records were compacted away and are not in the "
+    "transcript. An empty transcript means no steps are "
+    "recorded yet, not an error. This prompt carries the "
+    "transcript only, no verification result — use "
+    "summarize_verify to check the hash chain. Asking for "
+    "this prompt changes nothing.{window}\n\n"
+    "Session transcript:\n{transcript}"
 )
 
 
@@ -7505,6 +7569,46 @@ class MCPServer:
                 result, indent=2, sort_keys=True)
             text = SUMMARIZE_VERIFY_PROMPT.format(
                 verification=verification)
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_replay":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_replay %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox replay` takes — so steps "
+                          "outside the window are not in the "
+                          "transcript below; the summary line at "
+                          "its end still totals the whole log."
+                          % ", ".join(parts))
+            try:
+                transcript = self._transcript(last=last, since=since,
+                                              until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            text = SUMMARIZE_REPLAY_PROMPT.format(
+                window=window, transcript=transcript)
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

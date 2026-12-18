@@ -1010,6 +1010,31 @@ the verification result only, no transcript, so it still works
 on a log too broken to replay; a tampered or torn log is a FAIL
 in the prompt, not a prompt error. Works on `.jsonl` logs and
 `.db` stores.
+A thirteenth prompt, `summarize_replay`, hands the client a
+prompt for the session itself: what the agent was trying to
+do, the steps it took in order, and how it ended, from the
+same transcript the `blackbox_replay` tool returns and
+`blackbox replay` prints — one line per record in log order,
+through the shared `format_record` — so the prompt, the tool
+and the command always agree. It takes optional `since` /
+`until` / `last` arguments that narrow the transcript to one
+window — the same window as `blackbox replay` — so a client
+can summarise one window of the run; the prompt says it
+covers only the window, and the summary line at the
+transcript's end still totals the whole log. The prompt says
+to read the transcript as the record (a step not in it did
+not happen, so no invented steps or outcome), that long
+prompts, arguments and results are truncated and secrets
+were redacted before writing, that no summary line means the
+run never closed cleanly rather than a failure, that a
+checkpoint line means earlier records were compacted away,
+and that an empty transcript means no steps recorded yet,
+not an error. It carries the transcript only, no
+verification result — `summarize_verify` checks the chain.
+A bad bound, a reversed window, `last` combined with
+`since` / `until`, or a wrongly typed argument is an
+INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
+stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -3684,10 +3709,28 @@ and `max_records` counts printed steps, not skipped ones.
   log too broken to replay; a tampered or torn log is a FAIL
   in the prompt, not a prompt error. Works on `.jsonl` logs
   and `.db` stores, done (v0.141.0).
+- MCP summarize_replay prompt: a thirteenth prompt template
+  over the session transcript — what the agent did, in order
+  — through the shared `format_record` transcript, so the
+  prompt, the `blackbox_replay` tool and `blackbox replay`
+  always agree. Optional `since` / `until` / `last` narrow
+  the transcript to one window, the same window as
+  `blackbox replay`, with the summary line still totalling
+  the whole log. The prompt says to read the transcript as
+  the record (no invented steps or outcome), that long
+  lines are truncated and secrets redacted, that no summary
+  line means the run never closed cleanly, that a checkpoint
+  line means earlier records were compacted away, and that
+  an empty transcript means no steps yet, not an error. It
+  carries the transcript only, no verification result. A bad
+  bound, a reversed window, `last` combined with `since` /
+  `until`, or a wrongly typed argument is an INVALID_PARAMS
+  error. Works on `.jsonl` logs and `.db` stores, done
+  (v0.142.0).
   Next: the next parity gap the code shows — e.g. `since` /
   `until` / `last` parity wherever a tool still lacks it, or
   a prompt over the remaining report with no prompt yet
-  (replay/transcript, span, show).
+  (span, show).
 
 ## Layout
 
@@ -3713,8 +3756,9 @@ blackbox/
                   summarize_sampling, summarize_trace,
                   summarize_diff, summarize_retention,
                   summarize_aggregates, summarize_errors,
-                  summarize_watch, summarize_query and
-                  summarize_verify prompts,
+                  summarize_watch, summarize_query,
+                  summarize_verify and summarize_replay
+                  prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined

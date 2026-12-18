@@ -6729,7 +6729,7 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_retention",
                           "summarize_aggregates", "summarize_errors",
                           "summarize_watch", "summarize_query",
-                          "summarize_verify"])
+                          "summarize_verify", "summarize_replay"])
         self.assertEqual(prompts[0]["arguments"][0]["name"], "focus")
         self.assertFalse(prompts[0]["arguments"][0]["required"])
         self.assertEqual(
@@ -6772,6 +6772,10 @@ class MCPServerTest(unittest.TestCase):
              "min_cost", "since", "until", "last"])
         self.assertFalse(prompts[10]["arguments"][0]["required"])
         self.assertEqual(prompts[11]["arguments"], [])
+        self.assertEqual(
+            [a["name"] for a in prompts[12]["arguments"]],
+            ["since", "until", "last"])
+        self.assertFalse(prompts[12]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -9070,6 +9074,83 @@ class MCPServerTest(unittest.TestCase):
                              arguments)
             self.assertIn("takes no arguments",
                           response["error"]["message"])
+
+    def _prompt_replay(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_replay",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_replay_transcript(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_replay(2, {})
+        self.assertIn("model=gpt-5", text)
+        self.assertIn("model=other-model", text)
+        self.assertIn("search -> error: timeout", text)
+        self.assertIn("do not invent steps", text)
+        self.assertIn("no summary line means the run never "
+                      "closed cleanly", text)
+        self.assertIn("transcript only, no verification result",
+                      text)
+        self.assertNotIn("covers only the steps in the window",
+                         text)
+        # Agrees with the blackbox_replay tool, line for line.
+        response = _call(self.server, 3, "blackbox_replay", {})
+        tool_text = response["result"]["content"][0]["text"]
+        self.assertTrue(text.endswith(
+            "Session transcript:\n" + tool_text))
+        # A closed log's summary line totals the whole log.
+        self.server.close()
+        text = self._prompt_replay(4, {})
+        self.assertIn("events: 3", text)
+
+    def test_prompts_get_summarize_replay_empty_log(self):
+        self._init()
+        text = self._prompt_replay(2, {})
+        self.assertIn("An empty transcript means no steps are "
+                      "recorded yet, not an error", text)
+        self.assertTrue(text.endswith("Session transcript:\n"))
+
+    def test_prompts_get_summarize_replay_window(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_replay(2, {"since": self._t1})
+        self.assertIn("covers only the steps in the window "
+                      "(since %s)" % self._t1, text)
+        self.assertNotIn("model=gpt-5", text)
+        self.assertIn("model=other-model", text)
+        self.assertIn("search -> error: timeout", text)
+        text = self._prompt_replay(
+            3, {"since": self._t0, "until": self._t0})
+        self.assertIn("model=gpt-5", text)
+        self.assertNotIn("other-model", text)
+        # Steps an hour old are outside a 10m last window; the
+        # empty window is not an error.
+        text = self._prompt_replay(4, {"last": "10m"})
+        self.assertIn("covers only the steps in the window "
+                      "(last 10m)", text)
+        self.assertNotIn("model=gpt-5", text)
+        self.assertTrue(text.endswith("Session transcript:\n"))
+
+    def test_prompts_get_summarize_replay_rejects_bad_window(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"since": "not-a-time"},
+                          {"since": "2026-01-01T00:00:00"},
+                          {"since": self._t2, "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "soon"},
+                          {"since": 123}, {"until": True},
+                          {"last": 10}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_replay",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_resources_read_before_initialize_is_rejected(self):
         response = self.server.handle_message(

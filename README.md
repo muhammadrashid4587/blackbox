@@ -1199,6 +1199,42 @@ reversed window, `last` combined with `since` / `until`,
 or a wrongly typed argument (including a non-boolean
 `causal`) is an INVALID_PARAMS error. Works on `.jsonl`
 logs and `.db` stores.
+A nineteenth prompt, `summarize_tail_sample`, hands the
+client a prompt for the session's tail-sampled OTLP export
+— only the spans the tail decision keeps, with the
+decision recorded alongside — from the same dict
+`blackbox tail-sample` exports, through the shared
+`export_tail_sampled_otlp`, so the prompt and the command
+always agree, at keep rate 0.5 with seed 0 (like
+`summarize_sampling`) so the choice is reproducible
+rather than the CLI's random default seed. It takes
+optional `since` / `until` / `last` for the same time
+window as `blackbox tail-sample` (triggers judged on the
+windowed steps only), and optional `causal` to pull in a
+kept span's causal ancestors and take parents from the
+causal trace reconstruction instead of the hash chain.
+The prompt says sampled-out spans are absent from the
+export but still in the log (never judge the whole run
+from the kept spans alone when sampled;
+`summarize_sampling` has the sampled-out breakdown,
+`summarize_otel` every span), kept spans keep their
+original ids (blackbox.seq is the step number), a chain
+parent is not causation and a kept span whose parent was
+sampled out is marked `blackbox.parent_sampled_out` and
+counted in `parent_gaps`, causal links are inferred from
+step order, a span's duration is the gap to the next kept
+step (which may span sampled-out steps), each span
+carries its step's full payload redacted before
+recording, and the summary and checkpoint records are
+not spans; it carries the tail-sampled export only, no
+transcript and no verification result. An empty spans
+list means no steps are in scope or every step was
+sampled out, not an error — the `tail_sampling` counts
+say which. A bad bound, a reversed window, `last`
+combined with `since` / `until`, or a wrongly typed
+argument (including a non-boolean `causal`) is an
+INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
+stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -4081,10 +4117,46 @@ and `max_records` counts printed steps, not skipped ones.
   error, the prompt-call analogue of the CLI's exit code
   2. Works on `.jsonl` logs and `.db` stores, done
   (v0.150.0).
-  Next: the next parity gap the code shows — e.g. a prompt
-  over the remaining tail-sample report, or
+- MCP summarize_tail_sample prompt: a nineteenth prompt
+  template over the session's tail-sampled OTLP export —
+  only the spans the tail decision keeps, with the
+  decision recorded alongside — the same dict `blackbox
+  tail-sample` exports, through the shared
+  `export_tail_sampled_otlp`, so the prompt and the
+  command always agree, at keep rate 0.5 with seed 0
+  (like `summarize_sampling`) so the choice is
+  reproducible rather than the CLI's random default seed.
+  Optional `since` / `until` / `last`, the same window as
+  `blackbox tail-sample`: closed [since, until] bounds or
+  a duration like `10m`, triggers judged on the windowed
+  steps only, the last kept step still running to the
+  summary timestamp, and an empty window is an empty
+  spans list, not an error; optional `causal` pulls in a
+  kept span's causal ancestors (counted as
+  `causal_ancestors_kept`) and takes span parents from
+  the causal trace reconstruction instead of the hash
+  chain. The prompt says sampled-out spans are absent
+  from the export but still in the log (never judge the
+  whole run from the kept spans alone when sampled),
+  kept spans keep their original ids (blackbox.seq is the
+  step number), a chain parent is not causation and a
+  kept span whose parent was sampled out is marked
+  `blackbox.parent_sampled_out` and counted in
+  `parent_gaps`, causal links are inferred from step
+  order, a span's duration is the gap to the next kept
+  step (which may span sampled-out steps), each span
+  carries its step's full payload redacted before
+  recording, and the summary and checkpoint records are
+  not spans; it carries the tail-sampled export only, no
+  transcript and no verification result. A bad bound, a
+  reversed window, `last` combined with `since` /
+  `until`, or a wrongly typed argument (including a
+  non-boolean `causal`) is an INVALID_PARAMS error, the
+  prompt-call analogue of the CLI's exit code 2. Works on
+  `.jsonl` logs and `.db` stores, done (v0.151.0).
+  Next: the next parity gap the code shows — e.g.
   `since` / `until` / `last` parity wherever a surface
-  still lacks it.
+  still lacks it, or a prompt over a remaining report.
 
 ## Layout
 
@@ -4113,8 +4185,8 @@ blackbox/
                   summarize_watch, summarize_query,
                   summarize_verify, summarize_replay,
                   summarize_span, summarize_show,
-                  summarize_transcript, summarize_metrics and
-                  summarize_otel
+                  summarize_transcript, summarize_metrics,
+                  summarize_otel and summarize_tail_sample
                   prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,

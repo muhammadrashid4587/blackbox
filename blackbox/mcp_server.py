@@ -74,7 +74,7 @@ fifteen tools:
                       summarize_retention prompt
 
 It also exposes the session as nine resources, eight resource
-templates, and eighteen prompts:
+templates, and nineteen prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -472,6 +472,12 @@ templates, and eighteen prompts:
                               `blackbox otel`, with the same
                               since / until / last window and
                               causal-parent option
+    summarize_tail_sample     a prompt template for summarising the
+                              session's tail-sampled OTLP export:
+                              only the spans the tail decision
+                              keeps, like `blackbox tail-sample`,
+                              with the same since / until / last
+                              window and causal option
 
 Start it from the CLI:
 
@@ -521,6 +527,7 @@ from .replay import (MAX_SHOW_WINDOW, MAX_TRANSCRIPT_WINDOW, _short,
 from .sampling import (Sampler, SamplingDeclinedError, SamplingError,
                        SamplingNotSupportedError, StdioTransport)
 from .tail_sampling import (_is_error, _span_durations_ms,
+                            export_tail_sampled_otlp,
                             tail_sample_records)
 from .trace import (_label, _tree_depth, build_trace,
                     filter_trace_records, link_parents,
@@ -3025,6 +3032,58 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_tail_sample",
+        "description": ("Summarise the recorded session's "
+                        "tail-sampled OTLP export: only the "
+                        "spans the tail decision keeps, with "
+                        "the decision recorded alongside "
+                        "— the same export `blackbox "
+                        "tail-sample` prints, at keep rate "
+                        "0.5 with seed 0 so it is "
+                        "reproducible. With 'since' / 'until' "
+                        "/ 'last' only the steps in that "
+                        "window, the same window as "
+                        "`blackbox tail-sample`; with "
+                        "'causal' true a kept span pulls in "
+                        "its causal ancestors and parents "
+                        "come from the causal trace "
+                        "reconstruction instead of the hash "
+                        "chain."),
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+            {
+                "name": "causal",
+                "description": ("Keep a sampled span's causal "
+                                "ancestors too and take each "
+                                "span's parent from the causal "
+                                "trace reconstruction instead of "
+                                "the hash chain (true/false, "
+                                "default false)."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -3455,6 +3514,58 @@ SUMMARIZE_OTEL_PROMPT = (
     "steps and summarize_verify to check the hash chain. "
     "Asking for this prompt changes nothing.{scope}\n\n"
     "Session spans:\n{spans}"
+)
+
+SUMMARIZE_TAIL_SAMPLE_PROMPT = (
+    "Summarise this blackbox session's tail-sampled export: "
+    "whether the trace was kept whole or sampled down, which "
+    "trigger fired if any, which spans survive, and what the "
+    "surviving spans say the agent did. The OTLP export below "
+    "is the same dict `blackbox tail-sample` prints — "
+    "through the shared `export_tail_sampled_otlp`, so the "
+    "prompt and the command always agree — at the "
+    "tail-sample defaults with a fixed seed (keep rate 0.5, "
+    "seed 0, so the choice is reproducible; a trace with an "
+    "error step, a span slower than 5 s or a cost over $1 "
+    "keeps every span). The tail_sampling key records the "
+    "decision: kept_all or sampled, the reasons, and how "
+    "many spans were kept, dropped and — with causal "
+    "closure — pulled in as ancestors, plus any parent "
+    "gaps. Sampled-out spans are absent from the export but "
+    "still in the log — tail sampling only decides what "
+    "an export keeps, it never deletes steps — so do "
+    "not judge the whole run from the kept spans alone when "
+    "the decision is sampled, and use summarize_sampling "
+    "for the sampled-out breakdown or summarize_otel for "
+    "every span. Kept spans keep their original ids: a span "
+    "id is its record's hash prefix, so do not read ids as "
+    "sequence numbers — blackbox.seq is the step "
+    "number. By default a kept span's parentSpanId is the "
+    "hash chain, the previous record, even when that record "
+    "was sampled out — such a span is marked "
+    "blackbox.parent_sampled_out and counted in parent_gaps, "
+    "and a chain parent is not causation; only spans "
+    "carrying blackbox.causal_parent have reconstructed "
+    "causal parents, inferred from step order, not recorded. "
+    "A span's end is the next kept step's timestamp (the "
+    "summary's for the last kept step), so its duration is "
+    "the gap to the next kept step — which may span "
+    "sampled-out steps — not a measured "
+    "execution time, so say so where it matters. Each span "
+    "carries its step's full payload as the "
+    "blackbox.payload attribute, redacted before it was "
+    "recorded like every record; a redacted value is gone, "
+    "so do not guess what was cut. The summary and "
+    "checkpoint records are bookkeeping, not steps, so they "
+    "are not spans. An empty spans list means no steps are "
+    "in scope or every step was sampled out, not an error "
+    "— the tail_sampling counts say which. This prompt "
+    "carries the tail-sampled export only, no transcript "
+    "and no verification result — use summarize_replay "
+    "for the steps and summarize_verify to check the hash "
+    "chain. Asking for this prompt changes nothing.{scope}"
+    "\n\n"
+    "Tail-sampled session spans:\n{spans}"
 )
 
 
@@ -8672,6 +8783,75 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS,
                               "cannot read session: %s" % exc)
             text = SUMMARIZE_OTEL_PROMPT.format(
+                scope=scope,
+                spans=json.dumps(spans, indent=2, sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_tail_sample":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_tail_sample %r must be a string"
+                        % flag)
+            causal = arguments.get("causal", False)
+            if not isinstance(causal, bool):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_tail_sample 'causal' "
+                              "must be a boolean")
+            scope = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                scope = ("\n\nThis summary covers only the steps in "
+                         "the window (%s) — the same window "
+                         "`blackbox tail-sample` takes — so "
+                         "steps outside the window are not "
+                         "spans below and the tail triggers "
+                         "are judged on the windowed steps "
+                         "only; the last kept step still runs "
+                         "to the summary timestamp."
+                         % ", ".join(parts))
+            if causal:
+                scope += ("\n\nSampling is causal: a kept span "
+                          "pulls in its causal ancestors, "
+                          "counted separately in the decision "
+                          "as causal_ancestors_kept, and each "
+                          "span's parentSpanId comes from the "
+                          "causal trace reconstruction, not "
+                          "the hash chain, the same tree "
+                          "`blackbox trace` prints, so every "
+                          "non-root kept span's parent is a "
+                          "span in the export.")
+            try:
+                # Keep rate 0.5, seed 0, like summarize_sampling:
+                # the CLI's default seed is random, and a prompt
+                # that changed on every ask could not be quoted
+                # or checked against the command's seeded run.
+                spans = export_tail_sampled_otlp(
+                    self.log_path, keep_rate=0.5, seed=0,
+                    causal=causal, last=last, since=since,
+                    until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_TAIL_SAMPLE_PROMPT.format(
                 scope=scope,
                 spans=json.dumps(spans, indent=2, sort_keys=True))
             return _result(msg_id, {

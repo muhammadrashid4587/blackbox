@@ -6891,7 +6891,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_verify", "summarize_replay",
                           "summarize_span", "summarize_show",
                           "summarize_transcript",
-                          "summarize_metrics", "summarize_otel"])
+                          "summarize_metrics", "summarize_otel",
+                          "summarize_tail_sample"])
         self.assertEqual(
             [a["name"] for a in prompts[0]["arguments"]],
             ["focus", "since", "until", "last"])
@@ -6968,6 +6969,11 @@ class MCPServerTest(unittest.TestCase):
             ["since", "until", "last", "causal"])
         self.assertFalse(prompts[17]["arguments"][0]["required"])
         self.assertFalse(prompts[17]["arguments"][3]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[18]["arguments"]],
+            ["since", "until", "last", "causal"])
+        self.assertFalse(prompts[18]["arguments"][0]["required"])
+        self.assertFalse(prompts[18]["arguments"][3]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -9584,6 +9590,128 @@ class MCPServerTest(unittest.TestCase):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_otel",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def _prompt_tail_sample(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_tail_sample",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_tail_sample(self):
+        self._init()
+        self._seed_query_log()
+        # The seeded log's steps are a minute apart, so the
+        # slow-span trigger keeps the trace whole: every span
+        # survives, decision recorded.
+        text = self._prompt_tail_sample(2, {})
+        self.assertIn('"decision": "kept_all"', text)
+        self.assertIn('"reasons": [\n      "slow_span"', text)
+        self.assertIn('"name": "model_call gpt-5"', text)
+        self.assertIn('"name": "tool_result search"', text)
+        self.assertIn("still in the log", text)
+        self.assertIn("tail-sampled export only, no transcript",
+                      text)
+        self.assertNotIn("covers only the steps in the window",
+                         text)
+        self.assertNotIn('"key": "blackbox.causal_parent"', text)
+        # Agrees with the shared export `blackbox tail-sample`
+        # prints at keep rate 0.5, seed 0.
+        from blackbox.tail_sampling import export_tail_sampled_otlp
+        import json as _json
+        expected = _json.dumps(
+            export_tail_sampled_otlp(self.path, keep_rate=0.5,
+                                     seed=0),
+            indent=2, sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Tail-sampled session spans:\n" + expected))
+
+    def test_prompts_get_summarize_tail_sample_causal(self):
+        self._init()
+        # A boring trace (no trigger): sampled down, and causal
+        # closure pulls kept spans' ancestors in.
+        rec = self.server.recorder
+        for i in range(8):
+            rec.record("model_call", {"model": "gpt-5"},
+                       tokens={"input": 10, "output": 5})
+            rec.record("tool_call", {"tool": "search"})
+            rec.record("tool_result",
+                       {"tool": "search", "result": "ok"})
+        text = self._prompt_tail_sample(2, {"causal": True})
+        self.assertIn("Sampling is causal", text)
+        self.assertIn('"decision": "sampled"', text)
+        self.assertIn('"causal": true', text)
+        self.assertIn('"key": "blackbox.causal_parent"', text)
+        self.assertIn('"parent_gaps": 0', text)
+        from blackbox.tail_sampling import export_tail_sampled_otlp
+        import json as _json
+        expected = _json.dumps(
+            export_tail_sampled_otlp(self.path, keep_rate=0.5,
+                                     seed=0, causal=True),
+            indent=2, sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Tail-sampled session spans:\n" + expected))
+        # Causal closure keeps at least as many spans as plain.
+        plain = export_tail_sampled_otlp(self.path, keep_rate=0.5,
+                                         seed=0)
+        causal = export_tail_sampled_otlp(self.path, keep_rate=0.5,
+                                          seed=0, causal=True)
+        self.assertGreaterEqual(
+            causal["tail_sampling"]["kept_spans"],
+            plain["tail_sampling"]["kept_spans"])
+
+    def test_prompts_get_summarize_tail_sample_empty_log(self):
+        self._init()
+        text = self._prompt_tail_sample(2, {})
+        self.assertIn("An empty spans list means no ", text)
+        self.assertIn('"spans": []', text)
+        self.assertIn('"total_spans": 0', text)
+
+    def test_prompts_get_summarize_tail_sample_window(self):
+        self._init()
+        self._seed_query_log()
+        # Window from t1 keeps the error, so still kept_all,
+        # but the gpt-5 step is outside it.
+        text = self._prompt_tail_sample(2, {"since": self._t1})
+        self.assertIn("covers only the steps in the window "
+                      "(since %s)" % self._t1, text)
+        self.assertIn("triggers are judged on the windowed "
+                      "steps only", text)
+        self.assertNotIn("model_call gpt-5", text)
+        self.assertIn("model_call other-model", text)
+        self.assertIn('"decision": "kept_all"', text)
+        # A window on the boring first step alone: no trigger
+        # in scope, so it is sampled (seed 0 drops it), not
+        # kept whole by the error outside the window.
+        text = self._prompt_tail_sample(
+            3, {"since": self._t0, "until": self._t0})
+        self.assertIn('"decision": "sampled"', text)
+        self.assertIn('"total_spans": 1', text)
+        # Steps an hour old are outside a 10m last window; the
+        # empty window is not an error.
+        text = self._prompt_tail_sample(4, {"last": "10m"})
+        self.assertIn("covers only the steps in the window "
+                      "(last 10m)", text)
+        self.assertIn('"spans": []', text)
+
+    def test_prompts_get_summarize_tail_sample_rejects_bad_args(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"since": "not-a-time"},
+                          {"since": "2026-01-01T00:00:00"},
+                          {"since": self._t2, "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "soon"},
+                          {"since": 123}, {"until": True},
+                          {"last": 10}, {"causal": "yes"},
+                          {"causal": 1}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_tail_sample",
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)

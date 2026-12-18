@@ -6908,8 +6908,10 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[2]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[3]["arguments"]],
-            ["since", "until", "last"])
+            ["since", "until", "last", "keep_rate", "seed",
+             "slow_ms", "max_cost_usd"])
         self.assertFalse(prompts[3]["arguments"][0]["required"])
+        self.assertFalse(prompts[3]["arguments"][3]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[4]["arguments"]],
             ["type", "model", "tool", "since", "until", "last"])
@@ -7601,6 +7603,71 @@ class MCPServerTest(unittest.TestCase):
                 {"last": "10m", "since": "2026-11-24T01:00:00Z"},
                 {"last": "10m", "until": "2026-11-24T01:00:00Z"},
         ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_sampling",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_prompts_get_summarize_sampling_decision_params(self):
+        self._init()
+        # A boring trace (no trigger at the defaults): the
+        # decision parameters are the CLI's --keep-rate /
+        # --seed / --slow-ms / --max-cost-usd, the same ones
+        # summarize_tail_sample takes, not hardcoded.
+        rec = self.server.recorder
+        for i in range(8):
+            rec.record("model_call", {"model": "gpt-5"},
+                       tokens={"input": 10, "output": 5})
+            rec.record("tool_call", {"tool": "search"})
+            rec.record("tool_result",
+                       {"tool": "search", "result": "ok"})
+        # Defaults are named, so a quoted summary says which
+        # decision it summarises.
+        text = self._prompt_sampling(2, {})
+        self.assertIn("Tail decision parameters: keep_rate 0.5, "
+                      "seed 0, slow_ms 5000, max_cost_usd 1.0",
+                      text)
+        self.assertIn("Decision: sampled", text)
+        self.assertIn("slow threshold 5000 ms", text)
+        self.assertIn("high-cost threshold $1.0", text)
+        # keep_rate 1 keeps every span of the sampled trace,
+        # and the lines name the effective parameters and
+        # thresholds, not the defaults.
+        text = self._prompt_sampling(
+            3, {"keep_rate": 1, "seed": 7, "slow_ms": 123456,
+                "max_cost_usd": 100})
+        self.assertIn("keep_rate 1, seed 7, slow_ms 123456, "
+                      "max_cost_usd 100", text)
+        self.assertIn("Decision: sampled", text)
+        self.assertIn("keep rate 1 (seed 7, reproducible)", text)
+        self.assertIn("Kept 24 of 24 spans, 0 sampled out", text)
+        self.assertIn("Nothing sampled out", text)
+        self.assertIn("slow threshold 123456 ms", text)
+        self.assertIn("high-cost threshold $100", text)
+        # A max_cost_usd under the priced total fires the
+        # high-cost trigger and keeps the trace whole.
+        text = self._prompt_sampling(4, {"max_cost_usd": 0})
+        self.assertIn("Decision: kept_all", text)
+        self.assertIn("high_cost", text)
+        self.assertIn("Kept 24 of 24 spans, 0 sampled out", text)
+
+    def test_prompts_get_summarize_sampling_rejects_bad_params(self):
+        self._init()
+        # Empty session: a bad keep_rate is still rejected,
+        # like summarize_tail_sample, even though no decision
+        # is reached.
+        for arguments in ({"keep_rate": 0}, {"keep_rate": 1.5},
+                          {"keep_rate": "0.5"},
+                          {"keep_rate": True},
+                          {"keep_rate": float("nan")},
+                          {"seed": "0"}, {"seed": 1.5},
+                          {"seed": True},
+                          {"slow_ms": "5000"},
+                          {"slow_ms": float("inf")},
+                          {"max_cost_usd": float("nan")},
+                          {"max_cost_usd": False}):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_sampling",

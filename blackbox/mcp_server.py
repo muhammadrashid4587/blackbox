@@ -391,7 +391,9 @@ templates, and nineteen prompts:
                               vs sampled-out spans, which triggers
                               fired, parent gaps, and a per-model /
                               per-type breakdown of the sampled-out
-                              spans
+                              spans, with the same keep_rate / seed /
+                              slow_ms / max_cost_usd decision
+                              parameters as summarize_tail_sample
     summarize_trace           a prompt template for summarising the
                               session's reconstructed causal trace:
                               step count, span-type breakdown, the
@@ -2230,7 +2232,15 @@ PROMPTS = [
                         "decisions: kept vs sampled-out spans, which "
                         "triggers fired, parent gaps, and a per-model "
                         "and per-type breakdown of the sampled-out "
-                        "spans."),
+                        "spans. 'keep_rate' (default 0.5), 'seed' "
+                        "(default 0, so the choice is reproducible "
+                        "rather than the CLI's random default), "
+                        "'slow_ms' (default 5000) and "
+                        "'max_cost_usd' (default 1.0) are the same "
+                        "decision parameters as `blackbox "
+                        "tail-sample --keep-rate / --seed / "
+                        "--slow-ms / --max-cost-usd` and the "
+                        "summarize_tail_sample prompt."),
         "arguments": [
             {
                 "name": "since",
@@ -2251,6 +2261,42 @@ PROMPTS = [
                 "description": ("Only steps from the last duration "
                                 "(e.g. 10m, 2h, 1d) are summarised; "
                                 "cannot be combined with since/until."),
+                "required": False,
+            },
+            {
+                "name": "keep_rate",
+                "description": ("Probability of keeping a span "
+                                "of a boring trace, in (0, 1] "
+                                "(default 0.5), like "
+                                "`blackbox tail-sample "
+                                "--keep-rate`."),
+                "required": False,
+            },
+            {
+                "name": "seed",
+                "description": ("Seed the keep/drop choice "
+                                "(integer, default 0 so the "
+                                "decision is reproducible), "
+                                "like `blackbox tail-sample "
+                                "--seed`."),
+                "required": False,
+            },
+            {
+                "name": "slow_ms",
+                "description": ("A span slower than this many "
+                                "milliseconds keeps the whole "
+                                "trace (default 5000), like "
+                                "`blackbox tail-sample "
+                                "--slow-ms`."),
+                "required": False,
+            },
+            {
+                "name": "max_cost_usd",
+                "description": ("A trace costing more than this "
+                                "many USD keeps the whole "
+                                "trace (default 1.0), like "
+                                "`blackbox tail-sample "
+                                "--max-cost-usd`."),
                 "required": False,
             },
         ],
@@ -3183,10 +3229,13 @@ SUMMARIZE_SAMPLING_PROMPT = (
     "session: which spans a tail-sampled export would keep and "
     "which it would sample out, which triggers fired, and what "
     "was sampled out by type and model. The decision below uses "
-    "the tail-sample defaults: a trace with an error step, a span "
-    "slower than 5 s or a cost over $1 keeps every span, and a "
-    "boring trace is sampled down at keep rate 0.5 with seed 0, "
-    "so the decision is reproducible. The sampled-out spans are "
+    "the parameters named below (keep_rate, seed, slow_ms and "
+    "max_cost_usd, defaulting to keep rate 0.5, seed 0 so the "
+    "decision is reproducible, slow_ms 5000 and max_cost_usd "
+    "1.0): a trace with an error step, a span slower than "
+    "slow_ms or a cost over max_cost_usd keeps every span, and "
+    "a boring trace is sampled down at keep_rate with that "
+    "seed. The sampled-out spans are "
     "still in the log — tail sampling only decides what an export "
     "keeps, it never deletes steps. A parent gap is a kept span "
     "whose chain parent was sampled out, so the export names a "
@@ -5161,14 +5210,21 @@ class MCPServer:
                     "redacted secrets.")
         return "\n".join(findings)
 
-    def _sampling_lines(self, last=None, since=None, until=None):
+    def _sampling_lines(self, last=None, since=None, until=None,
+                        keep_rate=0.5, seed=0,
+                        slow_ms=DEFAULT_SLOW_MS,
+                        max_cost_usd=DEFAULT_MAX_COST_USD):
         """The tail-sampling decision for the session, as readable
         lines.
 
         The same decision `blackbox tail-sample` makes with its
-        defaults (keep rate 0.5, a slow span over 5 s or a cost
-        over $1 keeps the whole session), with a fixed seed (0) so
-        the summary is reproducible. The summary record is skipped
+        --keep-rate / --seed / --slow-ms / --max-cost-usd
+        parameters (defaults keep rate 0.5, a slow span over 5 s
+        or a cost over $1 keeps the whole session), with a fixed
+        default seed (0) so the summary is reproducible, through
+        the shared `tail_sample_records` the
+        summarize_tail_sample prompt's export also decides with.
+        The summary record is skipped
         — it is bookkeeping, not a span — and so is a checkpoint,
         which is bookkeeping about compacted-away records, not a
         span. The decision describes the export only: sampled-out
@@ -5188,7 +5244,8 @@ class MCPServer:
         if not steps:
             return "No steps recorded yet."
         kept, decision = tail_sample_records(
-            records, keep_rate=0.5, seed=0)
+            records, keep_rate=keep_rate, seed=seed,
+            slow_ms=slow_ms, max_cost_usd=max_cost_usd)
         kept_seqs = {r["seq"] for r in kept}
         lines = []
         if decision["decision"] == "kept_all":
@@ -5199,18 +5256,19 @@ class MCPServer:
         else:
             lines.append(
                 "Decision: sampled — no trigger fired, so the session "
-                "would be sampled down at keep rate 0.5 (seed 0, "
-                "reproducible)")
+                "would be sampled down at keep rate %s (seed %s, "
+                "reproducible)" % (keep_rate, seed))
         lines.append(
             "Kept %d of %d spans, %d sampled out"
             % (decision["kept_spans"], decision["total_spans"],
                decision["dropped_spans"]))
         if decision["max_span_ms"] is not None:
-            lines.append("Longest span: %.1f ms (slow threshold 5000 ms)"
-                         % decision["max_span_ms"])
+            lines.append("Longest span: %.1f ms (slow threshold %s ms)"
+                         % (decision["max_span_ms"], slow_ms))
         if decision["total_cost_usd"] is not None:
             lines.append("Total priced cost: $%.6f (high-cost threshold "
-                         "$1.00)" % decision["total_cost_usd"])
+                         "$%s)" % (decision["total_cost_usd"],
+                                    max_cost_usd))
         else:
             lines.append("Total priced cost: unpriced (no model call "
                          "with an input/output split and a known price)")
@@ -7575,7 +7633,44 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "summarize_sampling %r must be a string" % flag)
-            window = ""
+            keep_rate = arguments.get("keep_rate", 0.5)
+            seed = arguments.get("seed", 0)
+            slow_ms = arguments.get("slow_ms", DEFAULT_SLOW_MS)
+            max_cost_usd = arguments.get("max_cost_usd",
+                                         DEFAULT_MAX_COST_USD)
+            if isinstance(seed, bool) or not isinstance(seed, int):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_sampling 'seed' "
+                              "must be an integer")
+            for flag, value in (("keep_rate", keep_rate),
+                                ("slow_ms", slow_ms),
+                                ("max_cost_usd", max_cost_usd)):
+                if (isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or value != value
+                        or value in (float("inf"),
+                                     float("-inf"))):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_sampling %r must be a "
+                        "finite number" % flag)
+            if not 0 < keep_rate <= 1:
+                # Checked here too, not only in
+                # tail_sample_records, so an empty session
+                # (which never reaches the decision) still
+                # rejects it, like summarize_tail_sample.
+                return _error(msg_id, INVALID_PARAMS,
+                              "keep_rate must be in (0, 1]")
+            # Name every effective parameter, like
+            # summarize_tail_sample: a quoted summary must say
+            # which decision it summarises.
+            window = ("\n\nTail decision parameters: "
+                      "keep_rate %s, seed %s, slow_ms %s, "
+                      "max_cost_usd %s — the same parameters "
+                      "`blackbox tail-sample --keep-rate / "
+                      "--seed / --slow-ms / --max-cost-usd` "
+                      "takes."
+                      % (keep_rate, seed, slow_ms, max_cost_usd))
             if (since is not None or until is not None
                     or last is not None):
                 parts = []
@@ -7585,7 +7680,7 @@ class MCPServer:
                     parts.append("until %s" % until)
                 if last is not None:
                     parts.append("last %s" % last)
-                window = ("\n\nThis summary covers only the steps in "
+                window += ("\n\nThis summary covers only the steps in "
                           "the window (%s) — the same window "
                           "`blackbox tail-sample` takes — so sampling "
                           "decisions outside the window are not in "
@@ -7594,8 +7689,10 @@ class MCPServer:
                           "end still totals the whole log."
                           % ", ".join(parts))
             try:
-                sampling = self._sampling_lines(last=last, since=since,
-                                                until=until)
+                sampling = self._sampling_lines(
+                    last=last, since=since, until=until,
+                    keep_rate=keep_rate, seed=seed,
+                    slow_ms=slow_ms, max_cost_usd=max_cost_usd)
                 transcript = self._transcript(last=last, since=since,
                                               until=until)
             except ValueError as exc:

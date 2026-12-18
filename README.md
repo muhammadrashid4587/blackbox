@@ -843,13 +843,24 @@ A fourth prompt,
 `summarize_sampling`, hands the client a prompt for the session's
 tail-sampling decisions: kept vs sampled-out counts, which
 triggers fired, parent gaps, and a per-model / per-type breakdown
-of the sampled-out spans, computed with the tail-sample defaults
-(keep rate 0.5, seed 0 so the decision is reproducible). It takes
+of the sampled-out spans. It takes the command's decision
+parameters as optional `keep_rate` / `seed` / `slow_ms` /
+`max_cost_usd` arguments (the CLI's `--keep-rate` / `--seed` /
+`--slow-ms` / `--max-cost-usd`, the same arguments
+`summarize_tail_sample` takes), defaulting to keep rate 0.5 with
+seed 0 so the decision is reproducible rather than the CLI's
+random default seed, a 5000 ms slow-span threshold and a $1 cost
+threshold, through the shared `tail_sample_records`; the prompt
+names the effective parameters and the decision lines name the
+effective thresholds. It takes
 optional `since` / `until` / `last` arguments that narrow the
 decision to one window — the same window as `blackbox tail-sample`
+(triggers judged on the windowed steps only)
 — so a client can summarise one window's tail-sampling decisions;
 the prompt says it covers only the window, and the transcript in
-it is the window's steps. The prompt says the sampled-out spans
+it is the window's steps. A `keep_rate` outside (0, 1], a
+non-integer `seed`, or a wrongly typed or non-finite parameter
+is an INVALID_PARAMS error, even on an empty session. The prompt says the sampled-out spans
 are still in the log — the decision describes what an export
 would keep, it never deletes steps. A fifth prompt, `summarize_trace`, hands the client a prompt for
 the session's reconstructed causal trace: step count, span-type
@@ -4181,10 +4192,30 @@ and `max_records` counts printed steps, not skipped ones.
   non-finite parameter is an INVALID_PARAMS error,
   the prompt-call analogue of the CLI's exit code 2.
   Works on `.jsonl` logs and `.db` stores, done
-  (v0.152.0). Next: the next parity gap the code
-  shows — e.g. the same decision parameters on
-  `summarize_sampling`, `service_name` parity on the
-  OTLP prompts, or a prompt over a remaining report.
+  (v0.152.0).
+- MCP summarize_sampling decision parameters: the
+  prompt takes optional `keep_rate` / `seed` /
+  `slow_ms` / `max_cost_usd` arguments — the same
+  decision parameters as `blackbox tail-sample
+  --keep-rate / --seed / --slow-ms / --max-cost-usd`
+  and the `summarize_tail_sample` prompt, through the
+  shared `tail_sample_records` in `_sampling_lines` —
+  instead of hardcoding keep rate 0.5 / seed 0 and the
+  default thresholds. Defaults are unchanged (keep
+  rate 0.5, seed 0 so the choice is reproducible
+  rather than the CLI's random default, slow_ms 5000,
+  max_cost_usd 1.0), the prompt names the effective
+  parameters, and the decision lines name the
+  effective keep rate, seed and thresholds. A
+  `keep_rate` outside (0, 1] (rejected even on an
+  empty session, which never reaches the decision), a
+  non-integer `seed`, or a wrongly typed or
+  non-finite parameter is an INVALID_PARAMS error,
+  the prompt-call analogue of the CLI's exit code 2.
+  Works on `.jsonl` logs and `.db` stores, done
+  (v0.153.0). Next: the next parity gap the code
+  shows — e.g. `service_name` parity on the OTLP
+  prompts, or a prompt over a remaining report.
 
 ## Layout
 

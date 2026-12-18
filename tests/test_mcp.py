@@ -2715,6 +2715,123 @@ class MCPServerTest(unittest.TestCase):
                      {"uri": base + "?causal=yes"}))
         self.assertIn("causal", response["error"]["message"])
 
+    def _read_tail_sample(self, msg_id, uri, server=None):
+        response = (server or self.server).handle_message(
+            _request(msg_id, "resources/read", {"uri": uri}))
+        self.assertNotIn("error", response, uri)
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_tail_sample_resource_matches_export(self):
+        self._init()
+        self._seed_query_log()
+        from blackbox.tail_sampling import export_tail_sampled_otlp
+        base = "blackbox://session/tail-sample"
+        # No query is the shared export `blackbox tail-sample`
+        # prints with the prompt's reproducible seed 0, not the
+        # CLI's random default. The seeded steps are a minute
+        # apart, so the slow-span trigger keeps the trace whole.
+        result = self._read_tail_sample(2, base)
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, seed=0))
+        self.assertEqual(result["tail_sampling"]["decision"],
+                         "kept_all")
+        self.assertIn("slow_span",
+                      result["tail_sampling"]["reasons"])
+        # ?service_name= is --service-name / the prompt argument.
+        result = self._read_tail_sample(
+            3, base + "?service_name=my-agent")
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, service_name="my-agent", seed=0))
+        attrs = result["resourceSpans"][0]["resource"]["attributes"]
+        self.assertIn({"key": "service.name",
+                       "value": {"stringValue": "my-agent"}}, attrs)
+        # Decision parameters ride in the query string: raising
+        # ?slow_ms= past the seeded gaps makes the trace boring,
+        # so ?keep_rate= / ?seed= sample it reproducibly.
+        query = "?slow_ms=999999&keep_rate=0.5&seed=7"
+        result = self._read_tail_sample(4, base + query)
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, keep_rate=0.5, seed=7, slow_ms=999999))
+        self.assertEqual(result["tail_sampling"]["decision"],
+                         "sampled")
+        # ?causal=true is --causal / the prompt argument.
+        result = self._read_tail_sample(
+            5, base + query + "&causal=true")
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, keep_rate=0.5, seed=7, slow_ms=999999,
+            causal=True))
+        self.assertTrue(result["tail_sampling"]["causal"])
+        # The window narrows before the tail decision; an empty
+        # window is an empty span list with a zeroed decision,
+        # not an error.
+        result = self._read_tail_sample(6, base + "?since=" + self._t1)
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, seed=0, since=self._t1))
+        self.assertNotIn("gpt-5", json.dumps(result))
+        result = self._read_tail_sample(7, base + "?last=10m")
+        self.assertEqual(
+            result["resourceSpans"][0]["scopeSpans"][0]["spans"],
+            [])
+        self.assertEqual(result["tail_sampling"]["total_spans"], 0)
+
+    def test_tail_sample_resource_db_store_and_empty_log(self):
+        self._init()
+        base = "blackbox://session/tail-sample"
+        result = self._read_tail_sample(2, base)
+        self.assertEqual(
+            result["resourceSpans"][0]["scopeSpans"][0]["spans"],
+            [])
+        self.assertEqual(result["tail_sampling"]["total_spans"], 0)
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path,
+                           task="mcp tail-sample resource db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "model_call", {"model": "gpt-5"},
+                tokens={"input": 10, "output": 5})
+            from blackbox.tail_sampling import (
+                export_tail_sampled_otlp)
+            self.assertEqual(
+                self._read_tail_sample(
+                    2, base + "?causal=true&seed=3",
+                    server=server),
+                export_tail_sampled_otlp(db_path, seed=3,
+                                         causal=True))
+        finally:
+            server.close()
+
+    def test_tail_sample_resource_rejects_bad_query(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/tail-sample"
+        for query in ("?service_name=",
+                      "?causal=yes", "?causal=",
+                      "?keep_rate=", "?keep_rate=abc",
+                      "?keep_rate=0", "?keep_rate=1.5",
+                      "?keep_rate=nan", "?keep_rate=inf",
+                      "?seed=", "?seed=1.5", "?seed=abc",
+                      "?slow_ms=abc", "?slow_ms=nan",
+                      "?max_cost_usd=inf", "?max_cost_usd=",
+                      "?since=not-a-time",
+                      "?since=2026-11-24T11:00:00",
+                      "?since=" + self._t2 + "&until=" + self._t0,
+                      "?last=10m&since=" + self._t0,
+                      "?last=10", "?last="):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + query}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             query)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?seed=1.5"}))
+        self.assertIn("seed", response["error"]["message"])
+
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()
         capabilities = response["result"]["capabilities"]
@@ -2739,7 +2856,8 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session/diff",
                                 "blackbox://session/watch",
                                 "blackbox://session/metrics",
-                                "blackbox://session/otel"])
+                                "blackbox://session/otel",
+                                "blackbox://session/tail-sample"])
         for resource in response["result"]["resources"]:
             self.assertIn("mimeType", resource)
 

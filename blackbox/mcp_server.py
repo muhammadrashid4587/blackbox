@@ -73,8 +73,8 @@ fifteen tools:
                       compact` would remove next, like the
                       summarize_retention prompt
 
-It also exposes the session as nine resources, eight resource
-templates, and nineteen prompts:
+It also exposes the session as twelve resources, fourteen
+resource templates, and nineteen prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -256,6 +256,40 @@ templates, and nineteen prompts:
                               is not true/false, a bad bound, a
                               reversed window, or `last` combined
                               with `since` / `until` is an error
+    blackbox://session/tail-sample
+                              the session's tail-sampled OTLP span
+                              export as JSON, the same dict
+                              `blackbox tail-sample` exports and
+                              the summarize_tail_sample prompt
+                              summarises, through the shared
+                              `export_tail_sampled_otlp`, with the
+                              `tail_sampling` decision recorded
+                              alongside; `?service_name=` names
+                              the resource `service.name`
+                              (default blackbox), `?keep_rate=`
+                              (default 0.5), `?seed=` (default
+                              0, so the choice is reproducible
+                              rather than the CLI's random
+                              default), `?slow_ms=` (default
+                              5000) and `?max_cost_usd=`
+                              (default 1.0) are the decision
+                              parameters, `?causal=true` pulls
+                              in causal ancestors and takes
+                              parents from the causal trace
+                              reconstruction, and the same
+                              --since / --until / --last window
+                              as `blackbox tail-sample` rides in
+                              the query string too, judged
+                              before the tail decision. An
+                              empty `?service_name=`, a
+                              `?causal=` that is not true/false,
+                              a `?keep_rate=` outside (0, 1], a
+                              `?seed=` that is not an integer, a
+                              decision parameter that is not a
+                              finite number, a bad bound, a
+                              reversed window, or `last`
+                              combined with `since` / `until`
+                              is an error
     blackbox://session/diff/{other_path}
                               the same diff as a resource template:
                               a client lists it with
@@ -1696,6 +1730,65 @@ RESOURCES = [
                         "bad bound, a reversed window, or "
                         "--last combined with --since / "
                         "--until is an error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/tail-sample",
+        "name": "session/tail-sample",
+        "description": ("The recorded session's tail-sampled OTLP "
+                        "span export as JSON: only the spans the "
+                        "tail decision keeps \u2014 a trace with an "
+                        "error, a slow span or a high cost kept "
+                        "whole, a boring trace sampled down \u2014 "
+                        "with the `tail_sampling` decision "
+                        "recorded alongside, so the export is "
+                        "honest about what it kept and why \u2014 "
+                        "the same dict `blackbox tail-sample` "
+                        "exports and the summarize_tail_sample "
+                        "prompt summarises, through the shared "
+                        "`export_tail_sampled_otlp`, so the "
+                        "resource, the prompt and the CLI "
+                        "always agree. `?service_name=` names "
+                        "the resource `service.name` (default "
+                        "blackbox, the same name as `blackbox "
+                        "tail-sample --service-name` and the "
+                        "prompt's `service_name` argument), "
+                        "`?keep_rate=` (default 0.5), "
+                        "`?seed=` (default 0, so the choice "
+                        "is reproducible rather than the "
+                        "CLI's random default, like the "
+                        "prompt's `seed` argument), "
+                        "`?slow_ms=` (default 5000) and "
+                        "`?max_cost_usd=` (default 1.0) are "
+                        "the same decision parameters as "
+                        "`--keep-rate` / `--seed` / "
+                        "`--slow-ms` / `--max-cost-usd`, and "
+                        "`?causal=true` pulls in a kept "
+                        "span's causal ancestors and takes "
+                        "each span's parentSpanId from the "
+                        "causal trace reconstruction instead "
+                        "of the hash chain, like `--causal` "
+                        "and the prompt's `causal` argument. "
+                        "The same --since / --until / "
+                        "--last window as `blackbox "
+                        "tail-sample` rides in the query "
+                        "string too, e.g. blackbox://session"
+                        "/tail-sample?since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and "
+                        "narrows the session before the tail "
+                        "decision, so the triggers are "
+                        "judged on the windowed steps only; "
+                        "an empty window is an empty span "
+                        "list with a zeroed decision, not "
+                        "an error. An empty "
+                        "`?service_name=`, a `?causal=` that "
+                        "is not true/false, a `?keep_rate=` "
+                        "outside (0, 1], a `?seed=` that is "
+                        "not an integer, a decision "
+                        "parameter that is not a finite "
+                        "number, a bad bound, a reversed "
+                        "window, or --last combined with "
+                        "--since / --until is an error."),
         "mimeType": "application/json",
     },
 ]
@@ -7717,6 +7810,106 @@ class MCPServer:
             try:
                 data = export_otlp(
                     self.log_path, service_name, causal=causal,
+                    last=query.get("last", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = json.dumps(data, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/tail-sample"
+                or uri.startswith(
+                    "blackbox://session/tail-sample?")):
+            # The session's tail-sampled OTLP span export: the
+            # same dict `blackbox tail-sample` exports and the
+            # summarize_tail_sample prompt summarises, through
+            # the shared export_tail_sampled_otlp, so the
+            # resource, the prompt and the CLI always agree.
+            # A resource read takes no arguments, so
+            # ?service_name= (default SERVICE_NAME),
+            # ?keep_rate= / ?seed= / ?slow_ms= /
+            # ?max_cost_usd= (the decision parameters, seed
+            # defaulting to 0 like the prompt so the choice
+            # is reproducible rather than the CLI's random
+            # default), ?causal=true (parents and ancestor
+            # closure from the causal trace reconstruction)
+            # and the --since / --until / --last window ride
+            # in the query string; keep_blank_values, so an
+            # empty value is seen and rejected, not ignored,
+            # like the prompt's empty service_name. The
+            # window narrows before the tail decision, so
+            # the triggers are judged on the windowed steps
+            # only; an empty window is an empty span list
+            # with a zeroed decision, not an error. A
+            # ?keep_rate= outside (0, 1], a ?seed= that is
+            # not an integer, a decision parameter that is
+            # not a finite number, a bad bound, a reversed
+            # window, or ?last= combined with ?since= /
+            # ?until= is an INVALID_PARAMS error \u2014 the
+            # resource-read analogue of the CLI
+            # tail-sample's exit code 2.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            service_name = query.get("service_name",
+                                     [SERVICE_NAME])[0]
+            if not service_name:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/tail-sample "
+                    "?service_name= must not be empty")
+            causal_text = query.get("causal", [None])[0]
+            if causal_text is None:
+                causal = False
+            elif causal_text in ("true", "1"):
+                causal = True
+            elif causal_text in ("false", "0"):
+                causal = False
+            else:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/tail-sample ?causal= "
+                    "must be 'true' or 'false'")
+            seed_text = query.get("seed", ["0"])[0]
+            try:
+                seed = int(seed_text)
+            except ValueError:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/tail-sample ?seed= "
+                    "must be an integer")
+            numbers = {}
+            for label, default in (
+                    ("keep_rate", 0.5),
+                    ("slow_ms", DEFAULT_SLOW_MS),
+                    ("max_cost_usd", DEFAULT_MAX_COST_USD)):
+                text = query.get(label, [None])[0]
+                if text is None:
+                    numbers[label] = default
+                    continue
+                try:
+                    value = float(text)
+                except ValueError:
+                    value = None
+                if (value is None or value != value
+                        or value in (float("inf"),
+                                     float("-inf"))):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/tail-sample "
+                        "?%s= must be a finite number" % label)
+                numbers[label] = value
+            try:
+                data = export_tail_sampled_otlp(
+                    self.log_path, service_name=service_name,
+                    keep_rate=numbers["keep_rate"], seed=seed,
+                    slow_ms=numbers["slow_ms"],
+                    max_cost_usd=numbers["max_cost_usd"],
+                    causal=causal,
                     last=query.get("last", [None])[0],
                     since=query.get("since", [None])[0],
                     until=query.get("until", [None])[0])

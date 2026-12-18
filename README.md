@@ -498,7 +498,7 @@ an unknown `projection`, or a wrongly typed argument is an
 INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
 removes or changes nothing).
-The session is also readable as eleven resources:
+The session is also readable as twelve resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -724,6 +724,35 @@ An empty `?service_name=`, a `?causal=` that is not
 true/false, a bad bound, a reversed window, or `?last=`
 combined with `?since=` / `?until=` is an error. Works on
 `.jsonl` logs and `.db` stores, read-only.
+A twelfth resource, `blackbox://session/tail-sample`, serves
+the session's tail-sampled OTLP span export as JSON — only
+the spans the tail decision keeps (a trace with an error, a
+slow span or a high cost kept whole, a boring trace sampled
+down), with the `tail_sampling` decision recorded alongside
+so the export is honest about what it kept and why — the
+same dict `blackbox tail-sample` exports and the
+`summarize_tail_sample` prompt summarises, through the
+shared `export_tail_sampled_otlp`, so the resource, the
+prompt and the CLI always agree. `?service_name=` names the
+resource `service.name` (default `blackbox`, like
+`--service-name`), `?keep_rate=` (default 0.5), `?seed=`
+(default 0, so the choice is reproducible rather than the
+CLI's random default, like the prompt's `seed` argument),
+`?slow_ms=` (default 5000) and `?max_cost_usd=` (default
+1.0) are the decision parameters, `?causal=true` pulls in a
+kept span's causal ancestors and takes parents from the
+causal trace reconstruction, and the same `--since` /
+`--until` / `--last` window as `blackbox tail-sample` rides
+in the query string too, narrowing the session before the
+tail decision so the triggers are judged on the windowed
+steps only; an empty window is an empty span list with a
+zeroed decision, not an error. An empty `?service_name=`, a
+`?causal=` that is not true/false, a `?keep_rate=` outside
+(0, 1], a `?seed=` that is not an integer, a decision
+parameter that is not a finite number, a bad bound, a
+reversed window, or `?last=` combined with `?since=` /
+`?until=` is an error. Works on `.jsonl` logs and `.db`
+stores, read-only.
 A second resource template, `blackbox://session/trace/{seq}`,
 exposes one branch of the session's causal trace: the subtree
 rooted at step seq — the same node the
@@ -4326,8 +4355,41 @@ and `max_records` counts printed steps, not skipped ones.
   or `?last=` combined with `?since=` / `?until=`
   is an error. Works on `.jsonl` logs and `.db`
   stores, done (v0.156.0).
+- MCP tail-sample resource: a twelfth resource,
+  `blackbox://session/tail-sample`, serves the
+  session's tail-sampled OTLP span export as JSON
+  — only the spans the tail decision keeps, with
+  the `tail_sampling` decision recorded alongside
+  — the same dict `blackbox tail-sample` exports
+  and the `summarize_tail_sample` prompt
+  summarises, through the shared
+  `export_tail_sampled_otlp`, so the resource, the
+  prompt and the CLI always agree; the last OTLP
+  export joins the metrics (v0.155.0) and span
+  (v0.156.0) resources. `?service_name=` names the
+  resource `service.name` (default `blackbox`,
+  like `--service-name`), `?keep_rate=` (default
+  0.5), `?seed=` (default 0, reproducible like the
+  prompt rather than the CLI's random default),
+  `?slow_ms=` (default 5000) and
+  `?max_cost_usd=` (default 1.0) are the decision
+  parameters, `?causal=true` pulls in causal
+  ancestors and takes parents from the causal
+  trace reconstruction, and the same `--since` /
+  `--until` / `--last` window as
+  `blackbox tail-sample` rides in the query
+  string, judged before the tail decision; an
+  empty window is an empty span list with a
+  zeroed decision, not an error. An empty
+  `?service_name=`, a `?causal=` that is not
+  true/false, a `?keep_rate=` outside (0, 1], a
+  `?seed=` that is not an integer, a decision
+  parameter that is not a finite number, a bad
+  bound, a reversed window, or `?last=` combined
+  with `?since=` / `?until=` is an error. Works on
+  `.jsonl` logs and `.db` stores, done (v0.157.0).
   Next: the next parity gap the code shows — e.g.
-  an OTLP resource or tool over the tail-sampled
+  a `blackbox_tail_sample` tool over the same
   export, or a prompt over a remaining report.
 
 ## Layout
@@ -4464,5 +4526,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1040 tests, all passing
+tests/            1043 tests, all passing
 ```

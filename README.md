@@ -570,9 +570,10 @@ suspicious steps as JSON — error results, the same tool
 called with identical arguments more than once, tool calls
 with no matching result, and steps that had a secret
 redacted before writing — the same findings the
-`summarize_anomalies` prompt lists, through the shared
-`_anomaly_findings`, so the tool and the prompt always
-agree; each finding carries its `kind`, the step
+`summarize_anomalies` prompt lists and the
+`blackbox://session/anomalies` resource serves, through
+the shared `_anomaly_findings`, so the tool, the
+resource and the prompt always agree; each finding carries its `kind`, the step
 number(s) and the prompt's readable `message`, and a
 repeated call may be a legitimate retry, so these are
 leads, not verdicts; with `since` / `until` / `last` only
@@ -584,7 +585,7 @@ bad bound, a reversed window, `last` combined with
 INVALID_PARAMS error, the tool-call analogue of the CLI's
 exit code 2; works on `.jsonl` logs and `.db` stores,
 read-only, it removes or changes nothing).
-The session is also readable as twelve resources:
+The session is also readable as thirteen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -839,6 +840,27 @@ parameter that is not a finite number, a bad bound, a
 reversed window, or `?last=` combined with `?since=` /
 `?until=` is an error. Works on `.jsonl` logs and `.db`
 stores, read-only.
+A thirteenth resource, `blackbox://session/anomalies`,
+serves the session's suspicious steps as JSON — error
+results, the same tool called with identical arguments
+more than once, tool calls with no matching result, and
+steps that had a secret redacted before writing — the
+same findings the `blackbox_anomalies` tool returns and
+the `summarize_anomalies` prompt lists, through the
+shared `_anomaly_findings`, so the resource, the tool
+and the prompt always agree; each finding carries its
+`kind`, the step number(s) and the prompt's readable
+`message`, and a repeated call may be a legitimate
+retry, so these are leads, not verdicts. The same
+`--since` / `--until` / `--last` window as
+`blackbox query` rides in the query string too, e.g.
+`blackbox://session/anomalies?since=2026-11-24T01:00:00Z
+&until=2026-11-24T02:00:00Z`, and narrows the session
+before the heuristics run; a clean session or an empty
+window is an empty findings list, not an error. A bad
+bound, a reversed window, or `?last=` combined with
+`?since=` / `?until=` is an error. Works on `.jsonl`
+logs and `.db` stores, read-only.
 A second resource template, `blackbox://session/trace/{seq}`,
 exposes one branch of the session's causal trace: the subtree
 rooted at step seq — the same node the
@@ -4588,9 +4610,32 @@ and `max_records` counts printed steps, not skipped ones.
   / `until`, or a wrongly typed argument is an
   error. Works on `.jsonl` logs and `.db` stores,
   done (v0.161.0).
+- MCP anomalies resource: a thirteenth resource,
+  `blackbox://session/anomalies`, serves the
+  session's suspicious steps as JSON — error
+  results, the same tool called with identical
+  arguments more than once, tool calls with no
+  matching result, and steps that had a secret
+  redacted before writing — the same findings the
+  `blackbox_anomalies` tool (v0.161.0) returns and
+  the `summarize_anomalies` prompt (v0.7.0) lists,
+  through the shared `_anomaly_findings`, so the
+  resource, the tool and the prompt always agree;
+  the last report that had a tool and a prompt but
+  no resource. Each finding carries its `kind`,
+  the step number(s) and the prompt's readable
+  `message`; a repeated call may be a legitimate
+  retry, so these are leads, not verdicts. The
+  same `--since` / `--until` / `--last` window as
+  `blackbox query` rides in the query string and
+  narrows the session before the heuristics run; a
+  clean session or an empty window is an empty
+  findings list, not an error. A bad bound, a
+  reversed window, or `?last=` combined with
+  `?since=` / `?until=` is an error. Works on
+  `.jsonl` logs and `.db` stores, done (v0.162.0).
   Next: the next parity gap the code shows — e.g.
-  a `blackbox://session/anomalies` resource, or a
-  tool over the `summarize_sampling` report.
+  a tool over the `summarize_sampling` report.
 
 ## Layout
 

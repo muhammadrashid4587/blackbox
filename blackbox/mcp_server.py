@@ -106,7 +106,7 @@ nineteen tools:
                       with the same since / until / last
                       window
 
-It also exposes the session as twelve resources, fourteen
+It also exposes the session as thirteen resources, fourteen
 resource templates, and nineteen prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -320,6 +320,28 @@ resource templates, and nineteen prompts:
                               `?seed=` that is not an integer, a
                               decision parameter that is not a
                               finite number, a bad bound, a
+                              reversed window, or `last`
+                              combined with `since` / `until`
+                              is an error
+    blackbox://session/anomalies
+                              the session's suspicious steps as
+                              JSON — error results, repeated
+                              identical tool calls, unanswered
+                              tool calls and redacted secrets,
+                              the same findings the
+                              blackbox_anomalies tool returns
+                              and the summarize_anomalies prompt
+                              lists, through the shared
+                              `_anomaly_findings`, so the
+                              resource, the tool and the prompt
+                              always agree; the same --since /
+                              --until / --last window as
+                              `blackbox query` rides in the
+                              query string too, and narrows the
+                              session before the heuristics
+                              run; a clean session or an empty
+                              window is an empty findings list,
+                              not an error. A bad bound, a
                               reversed window, or `last`
                               combined with `since` / `until`
                               is an error
@@ -1584,9 +1606,12 @@ TOOLS = [
                         "result, and steps that had a secret "
                         "redacted before writing — the same "
                         "findings the summarize_anomalies "
-                        "prompt lists, through the shared "
-                        "`_anomaly_findings`, so the tool and "
-                        "the prompt always agree. Each finding "
+                        "prompt lists and the "
+                        "blackbox://session/anomalies "
+                        "resource serves, through the shared "
+                        "`_anomaly_findings`, so the tool, "
+                        "the resource and the prompt always "
+                        "agree. Each finding "
                         "carries its 'kind' (error_result, "
                         "repeated_tool_call, "
                         "unanswered_tool_call or "
@@ -2117,6 +2142,41 @@ RESOURCES = [
                         "number, a bad bound, a reversed "
                         "window, or --last combined with "
                         "--since / --until is an error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/anomalies",
+        "name": "session/anomalies",
+        "description": ("The recorded session's suspicious steps "
+                        "as JSON: error results, the same tool "
+                        "called with identical arguments more "
+                        "than once, tool calls with no matching "
+                        "result, and steps that had a secret "
+                        "redacted before writing \u2014 the same "
+                        "findings the blackbox_anomalies tool "
+                        "returns and the summarize_anomalies "
+                        "prompt lists, through the shared "
+                        "`_anomaly_findings`, so the resource, "
+                        "the tool and the prompt always agree. "
+                        "Each finding carries its 'kind' "
+                        "(error_result, repeated_tool_call, "
+                        "unanswered_tool_call or "
+                        "redacted_secret), the step number(s) "
+                        "and the prompt's readable 'message'; "
+                        "a repeated call may be a legitimate "
+                        "retry, so these are leads, not "
+                        "verdicts. The same --since / --until / "
+                        "--last window as `blackbox query` "
+                        "rides in the query string too, e.g. "
+                        "blackbox://session/anomalies"
+                        "?since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and "
+                        "narrows the session before the "
+                        "heuristics run; a clean session or an "
+                        "empty window is an empty findings "
+                        "list, not an error. A bad bound, a "
+                        "reversed window, or --last combined "
+                        "with --since / --until is an error."),
         "mimeType": "application/json",
     },
 ]
@@ -5706,8 +5766,10 @@ class MCPServer:
         """The session's suspicious steps, as JSON.
 
         The same findings the summarize_anomalies prompt
-        lists, through the shared `_anomaly_findings`, so
-        the tool and the prompt always agree: error
+        lists and the blackbox://session/anomalies
+        resource serves, through the shared
+        `_anomaly_findings`, so the tool, the resource
+        and the prompt always agree: error
         results, the same tool called with identical
         arguments more than once, tool calls with no
         matching result, and steps that had a secret
@@ -5956,8 +6018,9 @@ class MCPServer:
         number(s), the tool or step type where the heuristic names
         one, and a readable `message` — the line the
         summarize_anomalies prompt lists, through `_anomaly_lines`,
-        so the blackbox_anomalies tool and the prompt always
-        agree. A repeated call may be a legitimate retry, so the
+        so the blackbox_anomalies tool, the
+        blackbox://session/anomalies resource and the
+        prompt always agree. A repeated call may be a legitimate retry, so the
         prompt says to treat these as leads, not verdicts. With
         last / since / until only the steps in that window are
         checked, through the shared `_window_records` — the same
@@ -6065,8 +6128,10 @@ class MCPServer:
         """Suspicious steps in the session, as readable lines.
 
         The `message` of each `_anomaly_findings` finding, in
-        the same order, so the summarize_anomalies prompt and
-        the blackbox_anomalies tool always agree; a clean
+        the same order, so the summarize_anomalies prompt,
+        the blackbox_anomalies tool and the
+        blackbox://session/anomalies resource always
+        agree; a clean
         session says so instead of listing nothing. A bad
         bound, a reversed window, or --last combined with
         --since / --until raises ValueError.
@@ -8548,6 +8613,44 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS,
                               "cannot read session: %s" % exc)
             text = json.dumps(data, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/anomalies"
+                or uri.startswith(
+                    "blackbox://session/anomalies?")):
+            # The session's suspicious steps: the same findings
+            # the blackbox_anomalies tool returns and the
+            # summarize_anomalies prompt lists, through the
+            # shared `_anomaly_findings`, so the resource, the
+            # tool and the prompt always agree. A resource read
+            # takes no arguments, so the --since / --until /
+            # --last window rides in the query string;
+            # keep_blank_values, so an empty ?since= / ?until= /
+            # ?last= is seen and rejected, not ignored, like
+            # the tool's bad bound. The window narrows before
+            # the heuristics run, so a suspicious step outside
+            # it is not in these findings; a clean session or
+            # an empty window is an empty findings list, not
+            # an error. A bad bound, a reversed window, or
+            # ?last= combined with ?since= / ?until= is an
+            # INVALID_PARAMS error \u2014 the resource-read
+            # analogue of the CLI query's exit code 2.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            try:
+                findings = self._anomaly_findings(
+                    last=query.get("last", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = json.dumps(
+                {"count": len(findings), "findings": findings},
+                indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})

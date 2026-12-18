@@ -761,20 +761,27 @@ the span carries a `blackbox.causal_parent` attribute — and with
 window of consecutive spans around the step instead, the same
 window dict the `blackbox_span` tool returns, clamped at the
 session's ends and at most 100 spans, so the template, the tool
-and the `blackbox span` command always agree; with `?type=` /
+and the `blackbox span` command always agree; with `?since=` /
+`?until=` / `?last=` the session is narrowed first — the same
+window as `blackbox span`, the `blackbox_span` tool and the
+record/transcript templates — so a step the window dropped is
+not in the session; with `?type=` /
 `?model=` / `?tool=` the span and its window are read within
 only that step type's, model's or tool's steps — the same exact
 name match as the record template's filters, through the shared
-`filter_trace_records`, so a filtered read returns the window
-dict (even with no `?before=` / `?after=`), `?before=` /
+`filter_trace_records` after the window, so a filtered read
+returns the window dict
+(even with no `?before=` / `?after=`), `?before=` /
 `?after=` count neighbours in that slice, `total` is the
 slice's step count, the result names the slice, and a step the
 filter drops is not in the session; the filter only selects
-steps, so each span is still built from the whole session and
-its trace id, end time and causal parent are the unfiltered
-span's; at most one filter, and a type, model or tool the
-session does not have, an empty filter, or more than one filter
-is an error). Each
+steps, so each span is still built from the windowed session
+and its trace id, end time and causal parent are the unfiltered
+span's; at most one filter, the name is checked against the
+whole session before the window, and a type, model or tool the
+session does not have, an empty filter, more than one filter, a
+bad bound, a reversed window, or `?last=` combined with
+`?since=` / `?until=` is an error). Each
 reuses the same computation as the resource or report it mirrors,
 so the template and the original always agree; a step number that
 is not an integer, or a step the session does not have, is an
@@ -3931,6 +3938,27 @@ and `max_records` counts printed steps, not skipped ones.
   argument is an INVALID_PARAMS error, the tool-call analogue
   of the CLI's exit code 2. Works on `.jsonl` logs and `.db`
   stores, done (v0.146.0).
+- MCP span template time window: `?since=` / `?until=` /
+  `?last=` on the `blackbox://session/span/{seq}` resource
+  template, the time-window filters `blackbox span`, the
+  `blackbox_span` tool, the `summarize_span` prompt and the
+  record/transcript templates already take and the last
+  step template still lacking them — through the shared
+  `span_window` over `_window_records`, so the template, the
+  tool, the command and the prompt always agree: `since` /
+  `until` ISO 8601 timestamps with a timezone keeping the
+  closed window [since, until], `last` a duration like `10m`
+  keeping the steps from the last that long; a step the
+  window dropped is not in the session, a time window with
+  no `?before=` / `?after=` returns the window dict like the
+  record template, and with `?type=` / `?model=` / `?tool=`
+  the slice is read after the window with the name checked
+  against the whole session first, so a window that drops
+  every matching step still leaves a known name. A bad
+  bound, a reversed window, or `?last=` combined with
+  `?since=` / `?until=` is an INVALID_PARAMS error, the
+  resource-read analogue of the CLI's exit code 2. Works on
+  `.jsonl` logs and `.db` stores, done (v0.147.0).
   Next: the next parity gap the code shows — e.g. a prompt
   over any remaining report with no prompt yet, or `since` /
   `until` / `last` parity wherever a surface still lacks it.
@@ -4067,5 +4095,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1010 tests, all passing
+tests/            1012 tests, all passing
 ```

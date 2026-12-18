@@ -6773,6 +6773,102 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("cannot be combined",
                       response["error"]["message"])
 
+    def test_resources_read_session_span_template_window_with_since_until(self):
+        # With ?since= / ?until= the session is narrowed first
+        # through the same window as `blackbox span`, the
+        # blackbox_span tool and the record/transcript
+        # templates, so a step the window dropped is not in
+        # the session.
+        self._init()
+        self._record_session()
+        response = self.server.handle_message(
+            _request(2, "resources/templates/list"))
+        template = next(
+            t for t in response["result"]["resourceTemplates"]
+            if t["uriTemplate"] == "blackbox://session/span/{seq}")
+        for flag in ("?since=", "?until=", "?last="):
+            self.assertIn(flag, template["description"])
+        records = load_records(self.path)
+        since = records[0]["ts"]
+        until = records[1]["ts"]
+        window = self._span_template(
+            "blackbox://session/span/1"
+            "?before=1&after=1&since=%s&until=%s" % (since, until))
+        self.assertEqual(
+            [int(span["spanId"], 16) for span in window["spans"]],
+            [0, 1])
+        self.assertEqual(window, span_window(
+            records, 1, before=1, after=1,
+            since=since, until=until))
+        # A time window with no before/after still returns
+        # the window dict, like the record template.
+        window = self._span_template(
+            "blackbox://session/span/1?since=%s&until=%s"
+            % (since, until))
+        self.assertEqual((window["count"], window["total"]),
+                         (1, 2))
+        # Step 2 fell outside the window: not in the session.
+        response = self.server.handle_message(
+            _request(7, "resources/read",
+                     {"uri": "blackbox://session/span/2"
+                             "?before=1&since=%s&until=%s"
+                             % (since, until)}))
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("no step", response["error"]["message"])
+
+    def test_resources_read_session_span_template_window_with_last_and_filter(self):
+        # With ?last= the session is narrowed to the recent
+        # past, and a slice filter is read after the window:
+        # the name is checked against the whole session, so a
+        # window that drops every matching step still leaves
+        # a known name.
+        self._init()
+        self._record_session()
+        records = load_records(self.path)
+        window = self._span_template(
+            "blackbox://session/span/1?before=1&after=1&last=1d")
+        self.assertEqual(
+            [int(span["spanId"], 16) for span in window["spans"]],
+            [0, 1, 2])
+        self.assertEqual(window, span_window(
+            records, 1, before=1, after=1, last="1d"))
+        # Only the second model_call is in this window.
+        window = self._span_template(
+            "blackbox://session/span/3?type=model_call&since=%s"
+            % records[3]["ts"])
+        self.assertEqual(window["type"], "model_call")
+        self.assertEqual((window["count"], window["total"]),
+                         (1, 1))
+        self.assertEqual(
+            [int(span["spanId"], 16) for span in window["spans"]],
+            [3])
+        # search is a known tool, but no search step is in
+        # the window: the step is simply not in the session.
+        response = self.server.handle_message(
+            _request(7, "resources/read",
+                     {"uri": "blackbox://session/span/1"
+                             "?tool=search&since=%s"
+                             % records[3]["ts"]}))
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("no step", response["error"]["message"])
+
+    def test_resources_read_session_span_template_window_bad_value_is_an_error(self):
+        self._init()
+        self._record_session()
+        for uri in ("blackbox://session/span/2?since=not-a-time",
+                    "blackbox://session/span/2?since=",
+                    "blackbox://session/span/2"
+                    "?since=2026-11-24T02:00:00Z"
+                    "&until=2026-11-24T01:00:00Z",
+                    "blackbox://session/span/2"
+                    "?last=1h&since=2026-11-24T01:00:00Z",
+                    "blackbox://session/span/2"
+                    "?type=tool_result&since=not-a-time"):
+            response = self.server.handle_message(
+                _request(2, "resources/read", {"uri": uri}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             uri)
+
     def test_resources_read_unknown_uri_is_an_error(self):
         self._init()
         response = self.server.handle_message(

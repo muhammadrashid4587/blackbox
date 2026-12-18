@@ -6890,7 +6890,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_watch", "summarize_query",
                           "summarize_verify", "summarize_replay",
                           "summarize_span", "summarize_show",
-                          "summarize_transcript"])
+                          "summarize_transcript",
+                          "summarize_metrics"])
         self.assertEqual(
             [a["name"] for a in prompts[0]["arguments"]],
             ["focus", "since", "until", "last"])
@@ -6958,6 +6959,10 @@ class MCPServerTest(unittest.TestCase):
              "since", "until", "last"])
         self.assertTrue(prompts[15]["arguments"][0]["required"])
         self.assertFalse(prompts[15]["arguments"][1]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[16]["arguments"]],
+            ["since", "until", "last"])
+        self.assertFalse(prompts[16]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -9415,6 +9420,79 @@ class MCPServerTest(unittest.TestCase):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_replay",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def _prompt_metrics(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_metrics",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_metrics(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_metrics(2, {})
+        self.assertIn("blackbox.model_calls", text)
+        self.assertIn("gpt-5", text)
+        self.assertIn("other-model", text)
+        self.assertIn("blackbox.model_cost_usd", text)
+        self.assertIn("never a guessed number", text)
+        self.assertIn("metrics only, no transcript", text)
+        self.assertNotIn("covers only the steps in the window",
+                         text)
+        # Agrees with the shared export `blackbox metrics` prints.
+        from blackbox.otel import export_otlp_metrics
+        import json as _json
+        expected = _json.dumps(
+            export_otlp_metrics(self.path), indent=2,
+            sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Session metrics:\n" + expected))
+
+    def test_prompts_get_summarize_metrics_empty_log(self):
+        self._init()
+        text = self._prompt_metrics(2, {})
+        self.assertIn("An empty metrics list means no ", text)
+        self.assertIn('"metrics": []', text)
+
+    def test_prompts_get_summarize_metrics_window(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_metrics(2, {"since": self._t1})
+        self.assertIn("covers only the steps in the window "
+                      "(since %s)" % self._t1, text)
+        self.assertNotIn("gpt-5", text)
+        self.assertIn("other-model", text)
+        # other-model's plain int tokens are unpriced: no cost.
+        self.assertNotIn('"name": "blackbox.model_cost_usd"', text)
+        text = self._prompt_metrics(
+            3, {"since": self._t0, "until": self._t0})
+        self.assertIn("gpt-5", text)
+        self.assertNotIn("other-model", text)
+        # Steps an hour old are outside a 10m last window; the
+        # empty window is not an error.
+        text = self._prompt_metrics(4, {"last": "10m"})
+        self.assertIn("covers only the steps in the window "
+                      "(last 10m)", text)
+        self.assertIn('"metrics": []', text)
+
+    def test_prompts_get_summarize_metrics_rejects_bad_window(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"since": "not-a-time"},
+                          {"since": "2026-01-01T00:00:00"},
+                          {"since": self._t2, "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "soon"},
+                          {"since": 123}, {"until": True},
+                          {"last": 10}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_metrics",
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)

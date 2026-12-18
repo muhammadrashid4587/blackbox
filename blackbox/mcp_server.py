@@ -74,7 +74,7 @@ fifteen tools:
                       summarize_retention prompt
 
 It also exposes the session as nine resources, eight resource
-templates, and sixteen prompts:
+templates, and seventeen prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -460,6 +460,12 @@ templates, and sixteen prompts:
                               step's formatted transcript line, or
                               a bounded window of lines around it,
                               like the blackbox_transcript tool
+    summarize_metrics         a prompt template for summarising the
+                              session's OTLP metrics: per-model
+                              calls, tokens, latency and cost, and
+                              per-tool calls, like
+                              `blackbox metrics`, with the same
+                              since / until / last window
 
 Start it from the CLI:
 
@@ -495,7 +501,8 @@ from .compact import (compact_log, format_retention,
                       format_retention_projection, retention_slice,
                       session_retention)
 from .costs import cost_for
-from .otel import MAX_SPAN_WINDOW, session_span, span_window
+from .otel import (MAX_SPAN_WINDOW, export_otlp_metrics,
+                   session_span, span_window)
 from .query import _parse_bound, _record_cost, query_records
 from .recorder import Recorder, _tokens_total
 from .redact import REDACTED
@@ -2935,6 +2942,39 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_metrics",
+        "description": ("Summarise the recorded session's OTLP "
+                        "metrics: per-model calls, input/output "
+                        "tokens, latency and cost, and per-tool "
+                        "calls — the same metrics `blackbox "
+                        "metrics` exports. With 'since' / 'until' "
+                        "/ 'last' only the steps in that window, "
+                        "the same window as `blackbox metrics`."),
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -3304,6 +3344,33 @@ SUMMARIZE_TRANSCRIPT_PROMPT = (
     "was fast, cheap or clean from this window alone. "
     "Asking for this prompt changes nothing.{scope}\n\n"
     "Transcript window:\n{lines}"
+)
+
+SUMMARIZE_METRICS_PROMPT = (
+    "Summarise this blackbox session's metrics: which models "
+    "were called and how often, their input and output token "
+    "totals, latency and cost where priced, and which tools "
+    "were called. The OTLP metrics below are the same dict "
+    "`blackbox metrics` exports — through the shared "
+    "`export_otlp_metrics`, so the prompt and the command "
+    "always agree. One metric per signal, one data point per "
+    "model or tool; a signal with no data points is absent, "
+    "not zero. A model_call with a plain int token count "
+    "contributes calls but no input/output split and no "
+    "cost, and an unknown model is never priced — no "
+    "blackbox.model_cost_usd point means unpriced, never a "
+    "guessed number, so do not price it yourself. Latency "
+    "is the gap to the next recorded step (the summary's "
+    "timestamp for the last step), not a measured execution "
+    "time, so say so where it matters. The summary and "
+    "checkpoint records are bookkeeping, not steps, so they "
+    "contribute no counts. An empty metrics list means no "
+    "model or tool calls are in scope, not an error. This "
+    "prompt carries the metrics only, no transcript and no "
+    "verification result — use summarize_replay for the "
+    "steps and summarize_verify to check the hash chain. "
+    "Asking for this prompt changes nothing.{window}\n\n"
+    "Session metrics:\n{metrics}"
 )
 
 
@@ -8421,6 +8488,52 @@ class MCPServer:
                 scope=scope,
                 lines=json.dumps(window, indent=2,
                                  sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_metrics":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_metrics %r must be a string" % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox metrics` takes — so calls "
+                          "outside the window are not counted in "
+                          "the metrics below; latency is measured "
+                          "between the kept steps."
+                          % ", ".join(parts))
+            try:
+                metrics = export_otlp_metrics(
+                    self.log_path, last=last, since=since,
+                    until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_METRICS_PROMPT.format(
+                window=window,
+                metrics=json.dumps(metrics, indent=2,
+                                   sort_keys=True))
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

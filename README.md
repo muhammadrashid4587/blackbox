@@ -1159,6 +1159,24 @@ session does not have, more than one slice filter, a bad bound,
 a reversed window, `last` combined with `since` / `until`, or a
 wrongly typed argument is an INVALID_PARAMS error. Works on
 `.jsonl` logs and `.db` stores.
+A seventeenth prompt, `summarize_metrics`, hands the client a
+prompt for the session's OTLP metrics — per-model calls,
+input/output tokens, latency and cost where priced, and
+per-tool calls — from the same dict `blackbox metrics`
+exports, through the shared `export_otlp_metrics`, so the
+prompt and the command always agree. It takes optional
+`since` / `until` / `last` for the same time window as
+`blackbox metrics`. The prompt says a signal with no data
+points is absent, not zero, a plain int token count or an
+unknown model is never priced (never a guessed number),
+latency is the gap to the next recorded step, not a measured
+execution time, and the summary and checkpoint records
+contribute no counts; it carries the metrics only, no
+transcript and no verification result. An empty metrics list
+means no model or tool calls are in scope, not an error. A
+bad bound, a reversed window, `last` combined with `since` /
+`until`, or a wrongly typed argument is an INVALID_PARAMS
+error. Works on `.jsonl` logs and `.db` stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -3993,9 +4011,32 @@ and `max_records` counts printed steps, not skipped ones.
   argument is an INVALID_PARAMS error, the prompt-call
   analogue of the CLI's exit code 2. Works on `.jsonl` logs
   and `.db` stores, done (v0.148.0).
+- MCP summarize_metrics prompt: a seventeenth prompt
+  template over the session's OTLP metrics — per-model
+  calls, input/output tokens, latency and cost where
+  priced, and per-tool calls — the same dict `blackbox
+  metrics` exports and the first report with no prompt yet,
+  through the shared `export_otlp_metrics`, so the prompt
+  and the command always agree. Optional `since` / `until`
+  / `last`, the same window as `blackbox metrics`: closed
+  [since, until] bounds or a duration like `10m`, latency
+  measured between the kept steps, and an empty window is
+  an empty metrics list, not an error. The prompt says a
+  signal with no data points is absent, not zero, a plain
+  int token count or an unknown model is never priced
+  (never a guessed number), latency is the gap to the next
+  recorded step, not a measured execution time, and the
+  summary and checkpoint records contribute no counts; it
+  carries the metrics only, no transcript and no
+  verification result. A bad bound, a reversed window,
+  `last` combined with `since` / `until`, or a wrongly
+  typed argument is an INVALID_PARAMS error, the
+  prompt-call analogue of the CLI's exit code 2. Works on
+  `.jsonl` logs and `.db` stores, done (v0.149.0).
   Next: the next parity gap the code shows — e.g. a prompt
-  over any remaining report with no prompt yet, or `since` /
-  `until` / `last` parity wherever a surface still lacks it.
+  over the remaining otel / tail-sample reports, or
+  `since` / `until` / `last` parity wherever a surface
+  still lacks it.
 
 ## Layout
 
@@ -4023,8 +4064,9 @@ blackbox/
                   summarize_aggregates, summarize_errors,
                   summarize_watch, summarize_query,
                   summarize_verify, summarize_replay,
-                  summarize_span, summarize_show and
-                  summarize_transcript prompts,
+                  summarize_span, summarize_show,
+                  summarize_transcript and summarize_metrics
+                  prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined
@@ -4129,5 +4171,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1012 tests, all passing
+tests/            1018 tests, all passing
 ```

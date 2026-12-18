@@ -207,7 +207,18 @@ minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
 exposes fifteen tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
-(check the chain), `blackbox_replay` (read the transcript back),
+(check the chain), `blackbox_replay` (read the transcript back — with `since` /
+`until` / `last` only the steps in that time window, the same
+window as `blackbox replay`, through the shared `_transcript`
+over `_window_records`, so the tool, the command, the
+`blackbox://session` resource and the `summarize_replay` prompt
+always agree; the summary and checkpoint records are kept
+untouched, so the transcript still ends with the whole log's
+totals, and an empty window is an empty transcript, not an
+error; a bad bound, a reversed window, `last` combined with
+`since` / `until`, or a wrongly typed argument is an
+INVALID_PARAMS error, the tool-call analogue of the CLI's exit
+code 2),
 `blackbox_query` (filter the session's steps — by type, model,
 tool, minimum tokens, minimum USD cost, errors only, and time range
 — the same filter as `blackbox query`, returning the matching raw
@@ -3903,9 +3914,26 @@ and `max_records` counts printed steps, not skipped ones.
   combined with `since` / `until`, or a wrongly typed
   argument is an INVALID_PARAMS error. Works on `.jsonl`
   logs and `.db` stores, done (v0.145.0).
-  Next: the next parity gap the code shows — e.g. `since` /
-  `until` / `last` parity wherever a tool still lacks it,
-  or a prompt over any remaining report with no prompt yet.
+- MCP replay time window: `since` / `until` / `last` on the
+  `blackbox_replay` tool, the time-window filters `blackbox
+  replay` already takes and the last report tool still
+  lacking them — through the shared `_transcript` over
+  `_window_records`, so the tool, the command, the
+  `blackbox://session` resource and the `summarize_replay`
+  prompt always agree: `since` / `until` ISO 8601 timestamps
+  with a timezone keeping the closed window [since, until],
+  `last` a duration like `10m` keeping the steps from the
+  last that long; the summary and checkpoint records are kept
+  untouched, so the transcript still ends with the whole
+  log's totals, and an empty window is an empty transcript,
+  not an error. A bad bound, a reversed window, `last`
+  combined with `since` / `until`, or a wrongly typed
+  argument is an INVALID_PARAMS error, the tool-call analogue
+  of the CLI's exit code 2. Works on `.jsonl` logs and `.db`
+  stores, done (v0.146.0).
+  Next: the next parity gap the code shows — e.g. a prompt
+  over any remaining report with no prompt yet, or `since` /
+  `until` / `last` parity wherever a surface still lacks it.
 
 ## Layout
 
@@ -4039,5 +4067,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            999 tests, all passing
+tests/            1010 tests, all passing
 ```

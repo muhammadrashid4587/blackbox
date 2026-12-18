@@ -9,7 +9,9 @@ fifteen tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
-    blackbox_replay   read the log back as a transcript
+    blackbox_replay   read the log back as a transcript, like
+                      `blackbox replay`, with the same since /
+                      until / last time window
     blackbox_query    filter the log's steps, like `blackbox query`
     blackbox_cost     cost totals per model and per tool, like
                       `blackbox costs`
@@ -557,8 +559,35 @@ TOOLS = [
     },
     {
         "name": "blackbox_replay",
-        "description": "Read the log back as a readable transcript.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": ("Read the log back as a readable transcript, "
+                        "like `blackbox replay`. With 'since' / "
+                        "'until' / 'last' only the steps in that "
+                        "time window, the same window as "
+                        "`blackbox replay`; the summary and "
+                        "checkpoint records are kept untouched, so "
+                        "the transcript still ends with the whole "
+                        "log's totals. A bad bound, a reversed "
+                        "window, 'last' combined with 'since' / "
+                        "'until', or a wrongly typed argument is "
+                        "an INVALID_PARAMS error."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "since": {"type": "string",
+                          "description": "Keep steps at or after this "
+                                         "ISO 8601 timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or before this "
+                                         "ISO 8601 timestamp with a "
+                                         "timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the last this "
+                                        "long, a duration like 10m — "
+                                        "cannot be combined with since "
+                                        "or until"},
+            },
+        },
     },
     {
         "name": "blackbox_query",
@@ -3338,7 +3367,7 @@ class MCPServer:
         if name == "blackbox_verify":
             return self._tool_verify(msg_id)
         if name == "blackbox_replay":
-            return self._tool_replay(msg_id)
+            return self._tool_replay(msg_id, arguments)
         if name == "blackbox_query":
             return self._tool_query(msg_id, arguments)
         if name == "blackbox_cost":
@@ -3396,8 +3425,42 @@ class MCPServer:
             text = "FAIL: %s" % result["error"]
         return self._tool_result(msg_id, text, is_error=not result["ok"])
 
-    def _tool_replay(self, msg_id):
-        return self._tool_result(msg_id, self._transcript())
+    def _tool_replay(self, msg_id, arguments):
+        """The session transcript, like `blackbox replay`.
+
+        The same transcript — `_transcript` over the shared
+        `_window_records` — so the tool, the command, the
+        blackbox://session resource and the summarize_replay
+        prompt always agree. With `since` / `until` / `last`
+        only the steps in that time window, the same window as
+        `blackbox replay`: `since` / `until` ISO 8601 timestamps
+        with a timezone keeping the closed window [since,
+        until], `last` a duration like "10m" keeping the steps
+        from the last that long; the summary and checkpoint
+        records are kept untouched, so the transcript still ends
+        with the whole log's totals, and an empty window is an
+        empty transcript, not an error. A bad bound, a reversed
+        window, `last` combined with `since` / `until`, or a
+        wrongly typed argument is an INVALID_PARAMS error, the
+        tool-call analogue of the CLI's exit code 2. Read-only:
+        it removes or changes nothing, and works on `.jsonl`
+        logs and `.db` stores, like the command.
+        """
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since), ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_replay %r must be a string"
+                              % flag)
+        try:
+            text = self._transcript(last=last, since=since,
+                                    until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        return self._tool_result(msg_id, text)
 
     def _tool_query(self, msg_id, arguments):
         """Filter the session's steps, like `blackbox query`.

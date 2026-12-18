@@ -120,6 +120,69 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("tool_call", text)
         self.assertIn("search", text)
 
+    def _replay(self, msg_id, arguments):
+        response = _call(self.server, msg_id, "blackbox_replay",
+                         arguments)
+        self.assertNotIn("error", response)
+        self.assertFalse(response["result"]["isError"])
+        return response["result"]["content"][0]["text"]
+
+    def test_replay_tool_time_window(self):
+        self._init()
+        self._seed_query_log()
+        # The schema advertises the window, like blackbox replay.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_replay")
+        self.assertEqual(
+            sorted(tool["inputSchema"]["properties"]),
+            ["last", "since", "until"])
+        text = self._replay(3, {"since": self._t1})
+        self.assertNotIn("model=gpt-5", text)
+        self.assertIn("model=other-model", text)
+        self.assertIn("search -> error: timeout", text)
+        # The closed window [since, until] keeps both bounds.
+        text = self._replay(4, {"since": self._t0,
+                                "until": self._t0})
+        self.assertIn("model=gpt-5", text)
+        self.assertNotIn("other-model", text)
+        # Steps an hour old are outside a 10m last window; the
+        # empty window is an empty transcript, not an error.
+        self.assertEqual(self._replay(5, {"last": "10m"}), "")
+        text = self._replay(6, {"last": "2h"})
+        self.assertIn("model=gpt-5", text)
+        self.assertIn("search -> error: timeout", text)
+
+    def test_replay_tool_window_keeps_summary(self):
+        self._init()
+        self._seed_query_log()
+        self.server.close()
+        # The summary record is kept untouched under a window,
+        # like the CLI replay, so it still totals the whole log
+        # even when the window holds only the first step.
+        text = self._replay(2, {"since": self._t0,
+                                "until": self._t0})
+        self.assertIn("model=gpt-5", text)
+        self.assertNotIn("model=other-model", text)
+        self.assertIn("events: 3", text)
+
+    def test_replay_tool_rejects_bad_window(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"since": "not-a-time"},
+                          {"since": "2026-01-01T00:00:00"},
+                          {"since": self._t2, "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "10m", "until": self._t0},
+                          {"last": "soon"},
+                          {"since": 123}, {"until": True},
+                          {"last": 10}):
+            response = _call(self.server, 2, "blackbox_replay",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
     def _query(self, msg_id, arguments):
         response = _call(self.server, msg_id, "blackbox_query", arguments)
         self.assertNotIn("error", response)

@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-sixteen tools:
+seventeen tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -82,6 +82,14 @@ sixteen tools:
                       same serviceName, keepRate / seed / slowMs /
                       maxCostUsd decision parameters, causal
                       option and since / until / last window
+    blackbox_metrics  the session's OTLP metrics export as JSON
+                      — per-model calls, input/output tokens,
+                      latency and USD cost where priced, and
+                      per-tool calls, like `blackbox metrics`,
+                      the blackbox://session/metrics resource
+                      and the summarize_metrics prompt, with
+                      the same serviceName and since / until /
+                      last window
 
 It also exposes the session as twelve resources, fourteen
 resource templates, and nineteen prompts:
@@ -1404,6 +1412,67 @@ TOOLS = [
                                           "the causal trace "
                                           "reconstruction, "
                                           "like `--causal`"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO "
+                                         "8601 timestamp with "
+                                         "a timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
+            },
+        },
+    },
+    {
+        "name": "blackbox_metrics",
+        "description": ("The session's OTLP metrics export as "
+                        "JSON: per-model calls, input / output "
+                        "tokens, latency and USD cost where "
+                        "priced, and per-tool calls — the "
+                        "same dict `blackbox metrics` exports, "
+                        "the blackbox://session/metrics "
+                        "resource serves and the "
+                        "summarize_metrics prompt summarises, "
+                        "through the shared "
+                        "`export_otlp_metrics`, so the tool, "
+                        "the resource, the prompt and the CLI "
+                        "always agree. 'serviceName' names the "
+                        "resource `service.name` (default "
+                        "'blackbox', like `--service-name`), "
+                        "and with 'since' / 'until' / 'last' "
+                        "only the steps in that window, the "
+                        "same window as `blackbox metrics`, "
+                        "narrowing the session before the "
+                        "metrics are computed, latency "
+                        "measured between the kept steps; an "
+                        "empty window is an empty metrics "
+                        "list, not an error, and a signal with "
+                        "no data points is absent, not zero. "
+                        "An empty 'serviceName', a bad bound, "
+                        "a reversed window, 'last' combined "
+                        "with 'since' / 'until', or a wrongly "
+                        "typed argument is an INVALID_PARAMS "
+                        "error."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "serviceName": {"type": "string",
+                                "description": "The resource's "
+                                               "service.name "
+                                               "attribute "
+                                               "(default "
+                                               "'blackbox'), like "
+                                               "`blackbox "
+                                               "metrics "
+                                               "--service-name`"},
                 "since": {"type": "string",
                           "description": "Keep steps at or "
                                          "after this ISO 8601 "
@@ -4162,6 +4231,8 @@ class MCPServer:
             return self._tool_retention(msg_id, arguments)
         if name == "blackbox_tail_sample":
             return self._tool_tail_sample(msg_id, arguments)
+        if name == "blackbox_metrics":
+            return self._tool_metrics(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -5377,6 +5448,56 @@ class MCPServer:
                 max_cost_usd=numbers["maxCostUsd"],
                 causal=causal, last=last, since=since,
                 until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        except OSError as exc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "cannot read session: %s" % exc)
+        return self._tool_result(msg_id, json.dumps(
+            data, indent=2, sort_keys=True))
+
+    def _tool_metrics(self, msg_id, arguments):
+        """The session's OTLP metrics export, as JSON.
+
+        Built by the shared `export_otlp_metrics` — the same
+        dict `blackbox metrics` exports, the
+        blackbox://session/metrics resource serves and the
+        summarize_metrics prompt summarises, so the tool, the
+        resource, the prompt and the CLI always agree.
+        Arguments use the tool wire names (camelCase, like
+        blackbox_tail_sample's `serviceName`): `serviceName`
+        (default SERVICE_NAME) names the resource
+        `service.name`, and `since` / `until` / `last` narrow
+        the session before the metrics are computed, the same
+        window as `blackbox metrics`, latency measured between
+        the kept steps; an empty window is an empty metrics
+        list, not an error, and a signal with no data points
+        is absent, not zero. An empty `serviceName`, a bad
+        bound, a reversed window, `last` combined with
+        `since` / `until`, or a wrongly typed argument is an
+        INVALID_PARAMS error, the tool-call analogue of the
+        CLI's exit code 2. Read-only: it removes or changes
+        nothing, and works on `.jsonl` logs and `.db` stores.
+        """
+        service_name = arguments.get("serviceName", SERVICE_NAME)
+        if not isinstance(service_name, str) or not service_name:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_metrics 'serviceName' "
+                          "must be a non-empty string")
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_metrics %r must "
+                              "be a string" % flag)
+        try:
+            data = export_otlp_metrics(
+                self.log_path, service_name, last=last,
+                since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         except OSError as exc:

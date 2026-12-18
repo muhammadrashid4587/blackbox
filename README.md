@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes sixteen tools: `blackbox_record` (append one step — same
+exposes seventeen tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back — with `since` /
 `until` / `last` only the steps in that time window, the same
@@ -524,7 +524,27 @@ reversed window, `--last` combined with `--since` /
 `--until`, or a wrongly typed argument is an INVALID_PARAMS
 error, the tool-call analogue of the CLI's exit code 2;
 works on `.jsonl` logs and `.db` stores, read-only, it
-removes or changes nothing).
+removes or changes nothing), and
+`blackbox_metrics` (the session's OTLP metrics export as
+JSON — per-model calls, input/output tokens, latency and
+USD cost where priced, and per-tool calls — the same dict
+`blackbox metrics` exports, the
+`blackbox://session/metrics` resource serves and the
+`summarize_metrics` prompt summarises, through the shared
+`export_otlp_metrics` from `otel.py`, so the tool, the
+resource, the prompt and the CLI always agree; with
+optional `serviceName` (default `blackbox`, like
+`--service-name`) and `since` / `until` / `last`
+narrowing the session before the metrics are computed,
+the same window as `blackbox metrics`, latency measured
+between the kept steps; an empty window is an empty
+metrics list, not an error, and a signal with no data
+points is absent, not zero; an empty `serviceName`, a
+bad bound, a reversed window, `--last` combined with
+`--since` / `--until`, or a wrongly typed argument is
+an INVALID_PARAMS error, the tool-call analogue of the
+CLI's exit code 2; works on `.jsonl` logs and `.db`
+stores, read-only, it removes or changes nothing).
 The session is also readable as twelve resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
@@ -1708,7 +1728,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 828 tests, all passing (`make test`).
+- 1049 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -4447,10 +4467,35 @@ and `max_records` counts printed steps, not skipped ones.
   `since` / `until` is an error. Works on
   `.jsonl` logs and `.db` stores, done
   (v0.158.0).
+- MCP metrics tool: `blackbox_metrics` returns
+  the session's OTLP metrics export as JSON —
+  per-model calls, input/output tokens, latency
+  and USD cost where priced, and per-tool calls
+  — the same dict `blackbox metrics` exports,
+  the `blackbox://session/metrics` resource
+  (v0.155.0) serves and the `summarize_metrics`
+  prompt summarises, through the shared
+  `export_otlp_metrics`, so the tool, the
+  resource, the prompt and the CLI always agree;
+  the seventeenth tool, joining
+  `blackbox_tail_sample` (v0.158.0) over the
+  OTLP exports. `serviceName` (default
+  `blackbox`) names the resource `service.name`
+  under the tool wire name, and the same
+  `--since` / `--until` / `--last` window as
+  `blackbox metrics` narrows the session before
+  the metrics are computed, latency measured
+  between the kept steps; an empty window is an
+  empty metrics list, not an error, and a signal
+  with no data points is absent, not zero. An
+  empty `serviceName`, a bad bound, a reversed
+  window, `last` combined with `since` /
+  `until`, or a wrongly typed argument is an
+  error. Works on `.jsonl` logs and `.db`
+  stores, done (v0.159.0).
   Next: the next parity gap the code shows — e.g.
-  a `blackbox_metrics` or `blackbox_otel` tool
-  over the metrics / span exports, or a prompt
-  over a remaining report.
+  a `blackbox_otel` tool over the span export,
+  or a prompt over a remaining report.
 
 ## Layout
 
@@ -4463,7 +4508,7 @@ blackbox/
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
                   transcript / show / watch / retention /
-                  tail-sample tools, session
+                  tail-sample / metrics tools, session
                   resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
@@ -4587,5 +4632,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1046 tests, all passing
+tests/            1049 tests, all passing
 ```

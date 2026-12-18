@@ -80,6 +80,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_show", "blackbox_watch",
                                  "blackbox_retention",
                                  "blackbox_tail_sample",
+                                 "blackbox_metrics",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -2958,6 +2959,96 @@ class MCPServerTest(unittest.TestCase):
         response = _call(self.server, 3, "blackbox_tail_sample",
                          {"seed": 1.5})
         self.assertIn("seed", response["error"]["message"])
+
+    def _call_metrics(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_metrics", arguments)
+        self.assertNotIn("error", response, arguments)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(
+            response["result"]["content"][0]["text"])
+
+    def test_metrics_tool_matches_export(self):
+        self._init()
+        self._seed_query_log()
+        from blackbox.otel import export_otlp_metrics
+        # The schema advertises the resource/prompt parameters
+        # under the tool wire names (camelCase).
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_metrics")
+        self.assertEqual(
+            sorted(tool["inputSchema"]["properties"]),
+            ["last", "serviceName", "since", "until"])
+        # No arguments is the shared export `blackbox metrics`
+        # prints — the same dict the metrics resource serves.
+        result = self._call_metrics(3, {})
+        self.assertEqual(result, export_otlp_metrics(self.path))
+        self.assertEqual(result, self._read_metrics(
+            4, "blackbox://session/metrics"))
+        # serviceName is --service-name / ?service_name=.
+        result = self._call_metrics(
+            5, {"serviceName": "my-agent"})
+        self.assertEqual(result, export_otlp_metrics(
+            self.path, "my-agent"))
+        attrs = result["resourceMetrics"][0]["resource"]["attributes"]
+        self.assertIn({"key": "service.name",
+                       "value": {"stringValue": "my-agent"}}, attrs)
+        # The window narrows before metrics are computed; an
+        # empty window is an empty metrics list, not an error.
+        result = self._call_metrics(6, {"since": self._t1})
+        self.assertEqual(result, export_otlp_metrics(
+            self.path, since=self._t1))
+        self.assertNotIn("gpt-5", json.dumps(result))
+        result = self._call_metrics(7, {"last": "10m"})
+        self.assertEqual(
+            result["resourceMetrics"][0]["scopeMetrics"][0]
+            ["metrics"], [])
+
+    def test_metrics_tool_db_store_and_empty_log(self):
+        self._init()
+        result = self._call_metrics(2, {})
+        self.assertEqual(
+            result["resourceMetrics"][0]["scopeMetrics"][0]
+            ["metrics"], [])
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path,
+                           task="mcp metrics tool db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "model_call", {"model": "gpt-5"},
+                tokens={"input": 10, "output": 5})
+            from blackbox.otel import export_otlp_metrics
+            self.assertEqual(
+                self._call_metrics(2, {}, server=server),
+                export_otlp_metrics(db_path))
+        finally:
+            server.close()
+
+    def test_metrics_tool_rejects_bad_args(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"serviceName": ""},
+                          {"serviceName": 3},
+                          {"since": 3}, {"until": True},
+                          {"since": "not-a-time"},
+                          {"since": "2026-11-24T11:00:00"},
+                          {"since": self._t2,
+                           "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "10m", "until": self._t0},
+                          {"last": "10"}, {"last": ""}):
+            response = _call(self.server, 2,
+                             "blackbox_metrics", arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        response = _call(self.server, 3, "blackbox_metrics",
+                         {"serviceName": ""})
+        self.assertIn("serviceName",
+                      response["error"]["message"])
 
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()

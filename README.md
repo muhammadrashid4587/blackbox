@@ -498,7 +498,7 @@ an unknown `projection`, or a wrongly typed argument is an
 INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
 removes or changes nothing).
-The session is also readable as ten resources:
+The session is also readable as eleven resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -700,6 +700,28 @@ computed with latency measured between the kept steps; an
 empty window is an empty metrics list, not an error, and a
 signal with no data points is absent, not zero. An empty
 `?service_name=`, a bad bound, a reversed window, or `?last=`
+combined with `?since=` / `?until=` is an error. Works on
+`.jsonl` logs and `.db` stores, read-only.
+An eleventh resource, `blackbox://session/otel`, serves the
+session's OTLP span export as JSON — one span per step, trace
+and span ids from the hash chain, span attributes for model
+and tool calls and a USD cost attribute on a priced
+`model_call`, never a guessed number — the same dict
+`blackbox otel` exports and the `summarize_otel` prompt
+summarises, through the shared `export_otlp`, so the
+resource, the prompt and the CLI always agree.
+`?service_name=` names the resource `service.name` (default
+`blackbox`, the same name as `blackbox otel --service-name`
+and the prompt's `service_name` argument), `?causal=true`
+takes each span's parentSpanId from the causal trace
+reconstruction instead of the hash chain, the same tree
+`blackbox trace` prints, like `blackbox otel --causal` and
+the prompt's `causal` argument, and the same `--since` /
+`--until` / `--last` window as `blackbox otel` rides in the
+query string too, narrowing the session before the spans are
+built; an empty window is an empty span list, not an error.
+An empty `?service_name=`, a `?causal=` that is not
+true/false, a bad bound, a reversed window, or `?last=`
 combined with `?since=` / `?until=` is an error. Works on
 `.jsonl` logs and `.db` stores, read-only.
 A second resource template, `blackbox://session/trace/{seq}`,
@@ -4280,10 +4302,33 @@ and `max_records` counts printed steps, not skipped ones.
   reversed window, or `?last=` combined with
   `?since=` / `?until=` is an error. Works on
   `.jsonl` logs and `.db` stores, done (v0.155.0).
+- MCP OTLP span resource: an eleventh resource,
+  `blackbox://session/otel`, serves the session's
+  OTLP span export as JSON — one span per step,
+  trace/span ids from the hash chain, a USD cost
+  attribute on a priced model_call, never a guessed
+  number — the same dict `blackbox otel` exports and
+  the `summarize_otel` prompt summarises, through
+  the shared `export_otlp`, so the resource, the
+  prompt and the CLI always agree; the span export
+  joins the metrics export (v0.155.0) as a resource.
+  `?service_name=` names the resource `service.name`
+  (default `blackbox`, like `--service-name` and the
+  prompt's `service_name` argument), `?causal=true`
+  takes span parents from the causal trace
+  reconstruction instead of the hash chain, like
+  `--causal` and the prompt's `causal` argument, and
+  the same `--since` / `--until` / `--last` window
+  as `blackbox otel` rides in the query string; an
+  empty window is an empty span list, not an error.
+  An empty `?service_name=`, a `?causal=` that is
+  not true/false, a bad bound, a reversed window,
+  or `?last=` combined with `?since=` / `?until=`
+  is an error. Works on `.jsonl` logs and `.db`
+  stores, done (v0.156.0).
   Next: the next parity gap the code shows — e.g.
-  an OTLP resource or tool over the span or
-  tail-sampled export, or a prompt over a
-  remaining report.
+  an OTLP resource or tool over the tail-sampled
+  export, or a prompt over a remaining report.
 
 ## Layout
 
@@ -4419,5 +4464,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1037 tests, all passing
+tests/            1040 tests, all passing
 ```

@@ -238,6 +238,24 @@ templates, and nineteen prompts:
                               `?service_name=`, a bad bound, a
                               reversed window, or `last` combined
                               with `since` / `until` is an error
+    blackbox://session/otel   the session's OTLP span export as
+                              JSON, the same dict `blackbox otel`
+                              exports and the summarize_otel
+                              prompt summarises, through the
+                              shared `export_otlp`; `?service_name=`
+                              names the resource `service.name`
+                              (default blackbox, like
+                              `--service-name`), `?causal=true`
+                              takes span parents from the causal
+                              trace reconstruction instead of the
+                              hash chain (like `--causal`), and
+                              the same --since / --until / --last
+                              window as `blackbox otel` rides in
+                              the query string too. An empty
+                              `?service_name=`, a `?causal=` that
+                              is not true/false, a bad bound, a
+                              reversed window, or `last` combined
+                              with `since` / `until` is an error
     blackbox://session/diff/{other_path}
                               the same diff as a resource template:
                               a client lists it with
@@ -1637,6 +1655,47 @@ RESOURCES = [
                         "bound, a reversed window, or --last "
                         "combined with --since / --until is "
                         "an error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/otel",
+        "name": "session/otel",
+        "description": ("The recorded session's OTLP span export "
+                        "as JSON: one span per step, trace and "
+                        "span ids from the hash chain, span "
+                        "attributes for model and tool calls "
+                        "and a USD cost attribute on a priced "
+                        "model_call, never a guessed number \u2014 "
+                        "the same dict `blackbox otel` "
+                        "exports and the summarize_otel "
+                        "prompt summarises, through the shared "
+                        "`export_otlp`, so the resource, the "
+                        "prompt and the CLI always agree. "
+                        "`?service_name=` names the resource "
+                        "`service.name` (default blackbox, "
+                        "the same name as `blackbox otel "
+                        "--service-name` and the prompt's "
+                        "`service_name` argument), and "
+                        "`?causal=true` takes each span's "
+                        "parentSpanId from the causal trace "
+                        "reconstruction instead of the hash "
+                        "chain, the same tree `blackbox trace` "
+                        "prints, like `blackbox otel "
+                        "--causal` and the prompt's `causal` "
+                        "argument. The same --since / "
+                        "--until / --last window as `blackbox "
+                        "otel` rides in the query string "
+                        "too, e.g. blackbox://session/otel"
+                        "?since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and "
+                        "narrows the session before the spans "
+                        "are built; an empty window is an "
+                        "empty span list, not an error. An "
+                        "empty `?service_name=`, a "
+                        "`?causal=` that is not true/false, a "
+                        "bad bound, a reversed window, or "
+                        "--last combined with --since / "
+                        "--until is an error."),
         "mimeType": "application/json",
     },
 ]
@@ -7600,6 +7659,64 @@ class MCPServer:
             try:
                 data = export_otlp_metrics(
                     self.log_path, service_name,
+                    last=query.get("last", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = json.dumps(data, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/otel"
+                or uri.startswith("blackbox://session/otel?")):
+            # The session's OTLP span export: the same dict
+            # `blackbox otel` exports and the summarize_otel
+            # prompt summarises, through the shared export_otlp,
+            # so the resource, the prompt and the CLI always
+            # agree. A resource read takes no arguments, so
+            # ?service_name= (default SERVICE_NAME, the CLI's
+            # --service-name and the prompt's service_name
+            # argument), ?causal=true (the CLI's --causal and the
+            # prompt's causal argument; parents from the causal
+            # trace reconstruction instead of the hash chain)
+            # and the --since / --until / --last window ride in
+            # the query string; keep_blank_values, so an empty
+            # ?service_name= or ?causal= is seen and rejected,
+            # not ignored, like the prompt's empty service_name
+            # and non-boolean causal. An empty window is an
+            # empty span list, not an error. A bad bound, a
+            # reversed window, or ?last= combined with
+            # ?since= / ?until= is an INVALID_PARAMS error \u2014
+            # the resource-read analogue of the CLI otel's
+            # exit code 2.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            service_name = query.get("service_name",
+                                     [SERVICE_NAME])[0]
+            if not service_name:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/otel ?service_name= "
+                    "must not be empty")
+            causal_text = query.get("causal", [None])[0]
+            if causal_text is None:
+                causal = False
+            elif causal_text in ("true", "1"):
+                causal = True
+            elif causal_text in ("false", "0"):
+                causal = False
+            else:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/otel ?causal= "
+                    "must be 'true' or 'false'")
+            try:
+                data = export_otlp(
+                    self.log_path, service_name, causal=causal,
                     last=query.get("last", [None])[0],
                     since=query.get("since", [None])[0],
                     until=query.get("until", [None])[0])

@@ -72,7 +72,7 @@ fifteen tools:
                       summarize_retention prompt
 
 It also exposes the session as nine resources, eight resource
-templates, and fourteen prompts:
+templates, and fifteen prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -441,6 +441,10 @@ templates, and fourteen prompts:
                               step as an OTLP span, or a bounded
                               window of spans around it, like the
                               blackbox_span tool
+    summarize_show            a prompt template for summarising one
+                              step's raw record, or a bounded
+                              window of records around it, like
+                              the blackbox_show tool
 
 Start it from the CLI:
 
@@ -480,8 +484,9 @@ from .otel import MAX_SPAN_WINDOW, session_span, span_window
 from .query import _parse_bound, _record_cost, query_records
 from .recorder import Recorder, _tokens_total
 from .redact import REDACTED
-from .replay import (_short, diff_records, format_record, load_records,
-                    model_usage, session_diff, session_record,
+from .replay import (MAX_SHOW_WINDOW, _short, diff_records,
+                    format_record, load_records, model_usage,
+                    session_diff, session_record,
                     session_transcript_step, show_window,
                     transcript_window)
 from .sampling import (Sampler, SamplingDeclinedError, SamplingError,
@@ -2693,6 +2698,83 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_show",
+        "description": ("Summarise one recorded step's raw record, "
+                        "or a bounded window of consecutive "
+                        "records around it — the same window "
+                        "the blackbox_show tool returns, "
+                        "`blackbox show` prints and the "
+                        "blackbox://session/record/{seq} "
+                        "template serves. With 'type', 'model' "
+                        "or 'tool' the window is read within "
+                        "only that slice's steps (at most one); "
+                        "with 'since' / 'until' / 'last' only "
+                        "the steps in that time window. "
+                        "Unfiltered, the summary and checkpoint "
+                        "records can be summarised too."),
+        "arguments": [
+            {
+                "name": "seq",
+                "description": "Step number to summarise.",
+                "required": True,
+            },
+            {
+                "name": "before",
+                "description": ("Consecutive records before seq to "
+                                "include (default 0)."),
+                "required": False,
+            },
+            {
+                "name": "after",
+                "description": ("Consecutive records after seq to "
+                                "include (default 0)."),
+                "required": False,
+            },
+            {
+                "name": "type",
+                "description": ("Only this step type's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with model or tool."),
+                "required": False,
+            },
+            {
+                "name": "model",
+                "description": ("Only this model's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with type or tool."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with type or model."),
+                "required": False,
+            },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -2992,6 +3074,42 @@ SUMMARIZE_SPAN_PROMPT = (
     "window alone. Asking for this prompt changes "
     "nothing.{scope}\n\n"
     "Span window:\n{spans}"
+)
+
+
+SUMMARIZE_SHOW_PROMPT = (
+    "Summarise this blackbox record: what the step was, when it "
+    "was recorded, what its payload and token counts say, and "
+    "where it sits in the log. The window below is the same dict "
+    "the blackbox_show tool returns and `blackbox show` prints "
+    "— through the shared `show_window`, so the prompt, the "
+    "tool, the command and the "
+    "blackbox://session/record/{{seq}} template always agree. "
+    "Each record is the raw record as written — seq, timestamp, "
+    "type, payload, tokens and the hash chain (prev_hash and "
+    "hash) — not a transcript line, so long prompts, arguments "
+    "and results are not truncated here; secrets were still "
+    "redacted before writing, so a redacted value is gone, not "
+    "hidden, and must not be guessed. Tokens are a plain int "
+    "count or an input/output split where the step recorded "
+    "them, and a raw record carries no cost, so do not price "
+    "it yourself. prev_hash names the previous record in the "
+    "hash chain, not a causal parent, and seeing a hash here "
+    "does not prove the chain is intact — this prompt carries "
+    "the window only, no verification result; use "
+    "summarize_verify to check the chain. Unfiltered, the "
+    "summary and checkpoint records can be shown too, since "
+    "they are records in the log even though they are "
+    "bookkeeping, not steps — a summary totals the whole log, "
+    "a checkpoint certifies records compaction removed — "
+    "while a type, model or tool slice never serves them. "
+    "This covers only the bounded window below (count of "
+    "total records, clamped at the session's ends), not the "
+    "whole session: records outside it are not in it, so do "
+    "not claim the session was fast, cheap or clean from this "
+    "window alone. Asking for this prompt changes "
+    "nothing.{scope}\n\n"
+    "Record window:\n{records}"
 )
 
 
@@ -7842,6 +7960,109 @@ class MCPServer:
             text = SUMMARIZE_SPAN_PROMPT.format(
                 scope=scope,
                 spans=json.dumps(window, indent=2, sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_show":
+            seq = arguments.get("seq")
+            if (seq is None or isinstance(seq, bool)
+                    or not isinstance(seq, int)):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_show needs an integer "
+                              "'seq'")
+            before = arguments.get("before", 0)
+            after = arguments.get("after", 0)
+            for flag, value in (("before", before),
+                                ("after", after)):
+                if (isinstance(value, bool)
+                        or not isinstance(value, int)
+                        or value < 0):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_show %r must be a "
+                        "non-negative integer" % flag)
+            if before + after + 1 > MAX_SHOW_WINDOW:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_show window is at most %d records "
+                    "(before + after + 1)" % MAX_SHOW_WINDOW)
+            filters = [(kind, arguments.get(kind))
+                       for kind in ("type", "model", "tool")
+                       if arguments.get(kind) is not None]
+            for kind, filter_name in filters:
+                if not isinstance(filter_name, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_show %r must be a string" % kind)
+            if len(filters) > 1:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_show 'type', 'model' and 'tool' "
+                    "cannot be combined")
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_show %r must be a string" % flag)
+            scope = ("\n\nThis summary covers record %d" % seq)
+            if before or after:
+                scope += (" with %d record(s) before and %d after "
+                          "it" % (before, after))
+            scope += (" — the same window the blackbox_show "
+                      "tool returns.")
+            if filters:
+                kind, filter_name = filters[0]
+                scope += (" Only %s %s steps are in the window "
+                          "(exact match, checked against the "
+                          "whole session before any time "
+                          "window), so before / after count "
+                          "neighbours in that slice, total is "
+                          "the slice's step count, and the "
+                          "summary and checkpoint records are "
+                          "never served; each record is still "
+                          "the unfiltered raw record."
+                          % (kind, filter_name))
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                scope += (" Only the steps in the window (%s) "
+                          "are summarised — the same window "
+                          "`blackbox show` takes — so a step "
+                          "the window dropped is not in the "
+                          "session; unfiltered, the summary "
+                          "and checkpoint records are kept "
+                          "untouched, since they describe the "
+                          "whole log." % ", ".join(parts))
+            filter_kwargs = {kind: filter_name
+                             for kind, filter_name in filters}
+            try:
+                window = show_window(
+                    load_records(self.log_path), seq,
+                    before=before, after=after,
+                    last=last, since=since, until=until,
+                    **filter_kwargs)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_SHOW_PROMPT.format(
+                scope=scope,
+                records=json.dumps(window, indent=2,
+                                   sort_keys=True))
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

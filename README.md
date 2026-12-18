@@ -1064,6 +1064,39 @@ more than one slice filter, a bad bound, a reversed window,
 `last` combined with `since` / `until`, or a wrongly typed
 argument is an INVALID_PARAMS error. Works on `.jsonl` logs
 and `.db` stores.
+A fifteenth prompt, `summarize_show`, hands the client a
+prompt for one step's raw record — what the step was, when it
+was recorded, what its payload and token counts say, and where
+it sits in the log — from the same window dict the
+`blackbox_show` tool returns and `blackbox show` prints,
+through the shared `show_window`, so the prompt, the tool,
+the command and the `blackbox://session/record/{seq}`
+template always agree. It takes a required `seq`, optional
+`before` / `after` for a bounded window of consecutive
+records around it (at most 100), at most one of `type` /
+`model` / `tool` to read the window within only that slice's
+steps (exact match, checked against the whole session before
+any time window), and optional `since` / `until` / `last`
+for the same time window as `blackbox show`. The prompt says
+each record is the raw record as written — seq, timestamp,
+type, payload, tokens and the hash chain — so long prompts,
+arguments and results are not truncated (secrets were still
+redacted before writing, and a redacted value is gone, not
+hidden), tokens are a plain int count or an input/output
+split and a raw record carries no cost (never a guessed
+number), `prev_hash` is the previous record in the chain, not
+a causal parent, and seeing a hash does not prove the chain
+is intact — it carries the window only, no verification
+result. Unfiltered, the summary and checkpoint records can
+be shown too, since they are records in the log; a slice
+never serves them. It covers only the bounded window, not
+the whole session. A missing or non-integer `seq`, a record
+the session does not have, a negative `before` / `after`, a
+window over 100 records, a type, model or tool the session
+does not have, more than one slice filter, a bad bound, a
+reversed window, `last` combined with `since` / `until`, or
+a wrongly typed argument is an INVALID_PARAMS error. Works
+on `.jsonl` logs and `.db` stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -3782,10 +3815,39 @@ and `max_records` counts printed steps, not skipped ones.
   combined with `since` / `until`, or a wrongly typed
   argument is an INVALID_PARAMS error. Works on `.jsonl`
   logs and `.db` stores, done (v0.143.0).
+- MCP summarize_show prompt: a fifteenth prompt template
+  over one step's raw record, or a bounded window of
+  consecutive records around it — the same window dict the
+  `blackbox_show` tool returns and `blackbox show` prints,
+  through the shared `show_window`, so the prompt, the tool,
+  the command and the `blackbox://session/record/{seq}`
+  template always agree. Required `seq`, optional `before` /
+  `after` (window at most 100), at most one of `type` /
+  `model` / `tool` reading the window within only that
+  slice's steps (exact match, name checked against the whole
+  session before the time window, `total` the slice's step
+  count), and optional `since` / `until` / `last`. The
+  prompt says each record is the raw record as written, so
+  long payloads are not truncated but secrets were redacted
+  before writing (a redacted value is gone, not hidden),
+  tokens carry no cost in a raw record (never a guessed
+  number), `prev_hash` is the chain, not a causal parent,
+  and seeing a hash does not prove the chain is intact — it
+  carries the window only, no verification result.
+  Unfiltered, the summary and checkpoint records can be
+  shown too; a slice never serves them, and it covers only
+  the bounded window. A missing or non-integer `seq`, a
+  record the session does not have, a negative `before` /
+  `after`, a window over 100, a type, model or tool the
+  session does not have, more than one slice filter, a bad
+  bound, a reversed window, `last` combined with `since` /
+  `until`, or a wrongly typed argument is an INVALID_PARAMS
+  error. Works on `.jsonl` logs and `.db` stores, done
+  (v0.144.0).
   Next: the next parity gap the code shows — e.g. `since` /
   `until` / `last` parity wherever a tool still lacks it, or
   a prompt over the remaining report with no prompt yet
-  (show).
+  (transcript).
 
 ## Layout
 
@@ -3812,8 +3874,8 @@ blackbox/
                   summarize_diff, summarize_retention,
                   summarize_aggregates, summarize_errors,
                   summarize_watch, summarize_query,
-                  summarize_verify, summarize_replay and
-                  summarize_span prompts,
+                  summarize_verify, summarize_replay,
+                  summarize_span and summarize_show prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined

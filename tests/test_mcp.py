@@ -6730,7 +6730,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_aggregates", "summarize_errors",
                           "summarize_watch", "summarize_query",
                           "summarize_verify", "summarize_replay",
-                          "summarize_span", "summarize_show"])
+                          "summarize_span", "summarize_show",
+                          "summarize_transcript"])
         self.assertEqual(prompts[0]["arguments"][0]["name"], "focus")
         self.assertFalse(prompts[0]["arguments"][0]["required"])
         self.assertEqual(
@@ -6789,6 +6790,12 @@ class MCPServerTest(unittest.TestCase):
              "since", "until", "last"])
         self.assertTrue(prompts[14]["arguments"][0]["required"])
         self.assertFalse(prompts[14]["arguments"][1]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[15]["arguments"]],
+            ["seq", "before", "after", "type", "model", "tool",
+             "since", "until", "last"])
+        self.assertTrue(prompts[15]["arguments"][0]["required"])
+        self.assertFalse(prompts[15]["arguments"][1]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -9402,6 +9409,117 @@ class MCPServerTest(unittest.TestCase):
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
+
+
+    def _prompt_transcript(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_transcript",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_transcript_single_line(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_transcript(2, {"seq": 0})
+        self.assertIn("This summary covers step 0", text)
+        self.assertIn("model_call", text)
+        self.assertIn("model=gpt-5", text)
+        self.assertIn("prompt: hi", text)
+        self.assertIn('"count": 1', text)
+        self.assertIn('"total": 3', text)
+        self.assertIn("truncated in the line", text)
+        self.assertIn("never guess what was cut", text)
+        self.assertIn("carries no hash and no cost", text)
+        self.assertIn("does not prove the chain is intact", text)
+        self.assertNotIn('"prev_hash":', text)
+        # Agrees with the blackbox_transcript tool, byte for byte.
+        response = _call(self.server, 3, "blackbox_transcript",
+                         {"seq": 0})
+        tool_text = response["result"]["content"][0]["text"]
+        self.assertTrue(text.endswith(
+            "Transcript window:\n" + tool_text))
+
+    def test_prompts_get_summarize_transcript_window_and_slice(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_transcript(2, {"seq": 1, "before": 1,
+                                           "after": 1})
+        self.assertIn("with 1 line(s) before and 1 after it", text)
+        self.assertIn('"count": 3', text)
+        self.assertIn("error: timeout", text)
+        # A type slice counts neighbours within the slice.
+        text = self._prompt_transcript(3, {"seq": 1, "before": 5,
+                                           "type": "model_call"})
+        self.assertIn("Only type model_call steps", text)
+        self.assertIn('"count": 2', text)
+        self.assertIn('"total": 2', text)
+        self.assertNotIn("search", text)
+        # Model and tool slices name themselves too.
+        text = self._prompt_transcript(4, {"seq": 0,
+                                           "model": "gpt-5"})
+        self.assertIn('"total": 1', text)
+        self.assertIn('"model": "gpt-5"', text)
+        text = self._prompt_transcript(5, {"seq": 2,
+                                           "tool": "search"})
+        self.assertIn('"tool": "search"', text)
+        self.assertIn("search -> error: timeout", text)
+
+    def test_prompts_get_summarize_transcript_time_window(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_transcript(2, {"seq": 1,
+                                           "since": self._t1})
+        self.assertIn("Only the steps in the window (since %s)"
+                      % self._t1, text)
+        self.assertIn('"total": 2', text)
+        self.assertNotIn("gpt-5", text)
+        for arguments in ({"seq": 0, "since": self._t1},
+                          {"seq": 0, "last": "10m"},
+                          {"seq": 2, "until": self._t1}):
+            response = self.server.handle_message(
+                _request(3, "prompts/get",
+                         {"name": "summarize_transcript",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def test_prompts_get_summarize_transcript_rejects_bad(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {}, {"seq": "0"}, {"seq": True}, {"seq": 0.5},
+                {"seq": 99},
+                {"seq": 1, "before": -1}, {"seq": 1, "after": True},
+                {"seq": 1, "before": 60, "after": 60},
+                {"seq": 1, "type": "model_call", "model": "gpt-5"},
+                {"seq": 1, "type": "bogus"},
+                {"seq": 1, "type": "summary"},
+                {"seq": 1, "type": ""},
+                {"seq": 0, "model": "GPT-5"},  # exact match only
+                {"seq": 2, "tool": "Search"},
+                {"seq": 1, "since": "not-a-time"},
+                {"seq": 1, "since": "2026-01-01T00:00:00"},
+                {"seq": 1, "since": self._t2, "until": self._t0},
+                {"seq": 1, "last": "10m", "since": self._t0},
+                {"seq": 1, "last": "soon"},
+                {"seq": 1, "since": 123},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_transcript",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        # The summary record is bookkeeping, not a step: it has
+        # no transcript line.
+        self.server.close()
+        response = self.server.handle_message(
+            _request(3, "prompts/get",
+                     {"name": "summarize_transcript",
+                      "arguments": {"seq": 3}}))
+        self.assertEqual(response["error"]["code"], -32602)
 
     def test_resources_read_before_initialize_is_rejected(self):
         response = self.server.handle_message(

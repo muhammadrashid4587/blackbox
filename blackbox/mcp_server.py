@@ -72,7 +72,7 @@ fifteen tools:
                       summarize_retention prompt
 
 It also exposes the session as nine resources, eight resource
-templates, and fifteen prompts:
+templates, and sixteen prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -445,6 +445,10 @@ templates, and fifteen prompts:
                               step's raw record, or a bounded
                               window of records around it, like
                               the blackbox_show tool
+    summarize_transcript      a prompt template for summarising one
+                              step's formatted transcript line, or
+                              a bounded window of lines around it,
+                              like the blackbox_transcript tool
 
 Start it from the CLI:
 
@@ -484,8 +488,9 @@ from .otel import MAX_SPAN_WINDOW, session_span, span_window
 from .query import _parse_bound, _record_cost, query_records
 from .recorder import Recorder, _tokens_total
 from .redact import REDACTED
-from .replay import (MAX_SHOW_WINDOW, _short, diff_records,
-                    format_record, load_records, model_usage,
+from .replay import (MAX_SHOW_WINDOW, MAX_TRANSCRIPT_WINDOW, _short,
+                    diff_records, format_record, load_records,
+                    model_usage,
                     session_diff, session_record,
                     session_transcript_step, show_window,
                     transcript_window)
@@ -2775,6 +2780,85 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_transcript",
+        "description": ("Summarise one recorded step's formatted "
+                        "transcript line, or a bounded window "
+                        "of consecutive lines around it — the "
+                        "same window the blackbox_transcript "
+                        "tool returns, `blackbox transcript` "
+                        "prints and the "
+                        "blackbox://session/transcript/{seq} "
+                        "template serves. With 'type', 'model' "
+                        "or 'tool' the window is read within "
+                        "only that slice's steps (at most one); "
+                        "with 'since' / 'until' / 'last' only "
+                        "the steps in that time window. The "
+                        "summary and checkpoint records are "
+                        "bookkeeping, not steps, so they have "
+                        "no transcript line."),
+        "arguments": [
+            {
+                "name": "seq",
+                "description": "Step number to summarise.",
+                "required": True,
+            },
+            {
+                "name": "before",
+                "description": ("Consecutive lines before seq to "
+                                "include (default 0)."),
+                "required": False,
+            },
+            {
+                "name": "after",
+                "description": ("Consecutive lines after seq to "
+                                "include (default 0)."),
+                "required": False,
+            },
+            {
+                "name": "type",
+                "description": ("Only this step type's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with model or tool."),
+                "required": False,
+            },
+            {
+                "name": "model",
+                "description": ("Only this model's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with type or tool."),
+                "required": False,
+            },
+            {
+                "name": "tool",
+                "description": ("Only this tool's steps are "
+                                "summarised (exact match); cannot "
+                                "be combined with type or model."),
+                "required": False,
+            },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 PROMPT_FOCUS_LINES = {
@@ -3110,6 +3194,40 @@ SUMMARIZE_SHOW_PROMPT = (
     "window alone. Asking for this prompt changes "
     "nothing.{scope}\n\n"
     "Record window:\n{records}"
+)
+
+SUMMARIZE_TRANSCRIPT_PROMPT = (
+    "Summarise this blackbox step from its transcript line: "
+    "what the step was, when it was recorded, and what the "
+    "line says it did. The window below is the same dict "
+    "the blackbox_transcript tool returns and `blackbox "
+    "transcript` prints — through the shared "
+    "`transcript_window`, so the prompt, the tool, the "
+    "command and the "
+    "blackbox://session/transcript/{{seq}} template always "
+    "agree. Each line is the formatted transcript line "
+    "`blackbox replay` prints for that step — seq, "
+    "timestamp and type, with a model_call's model, token "
+    "counts and prompt, a tool_call's arguments or a "
+    "tool_result's result — not the raw record, so long "
+    "prompts, arguments and results are truncated in the "
+    "line, and secrets were redacted before writing, so "
+    "say where a judgement rests on a truncated or "
+    "redacted line and never guess what was cut or "
+    "redacted; use summarize_show for the untruncated raw "
+    "record. A transcript line carries no hash and no "
+    "cost, so do not price it yourself, and seeing a line "
+    "here does not prove the chain is intact — this prompt "
+    "carries the window only, no verification result; use "
+    "summarize_verify to check the chain. The summary and "
+    "checkpoint records are bookkeeping, not steps, so "
+    "they have no transcript line. This covers only the "
+    "bounded window below (count of total steps, clamped "
+    "at the session's ends), not the whole session: steps "
+    "outside it are not in it, so do not claim the session "
+    "was fast, cheap or clean from this window alone. "
+    "Asking for this prompt changes nothing.{scope}\n\n"
+    "Transcript window:\n{lines}"
 )
 
 
@@ -8063,6 +8181,109 @@ class MCPServer:
                 scope=scope,
                 records=json.dumps(window, indent=2,
                                    sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_transcript":
+            seq = arguments.get("seq")
+            if (seq is None or isinstance(seq, bool)
+                    or not isinstance(seq, int)):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_transcript needs an "
+                              "integer 'seq'")
+            before = arguments.get("before", 0)
+            after = arguments.get("after", 0)
+            for flag, value in (("before", before),
+                                ("after", after)):
+                if (isinstance(value, bool)
+                        or not isinstance(value, int)
+                        or value < 0):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_transcript %r must be a "
+                        "non-negative integer" % flag)
+            if before + after + 1 > MAX_TRANSCRIPT_WINDOW:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_transcript window is at most %d "
+                    "steps (before + after + 1)"
+                    % MAX_TRANSCRIPT_WINDOW)
+            filters = [(kind, arguments.get(kind))
+                       for kind in ("type", "model", "tool")
+                       if arguments.get(kind) is not None]
+            for kind, filter_name in filters:
+                if not isinstance(filter_name, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_transcript %r must be a "
+                        "string" % kind)
+            if len(filters) > 1:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_transcript 'type', 'model' and "
+                    "'tool' cannot be combined")
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_transcript %r must be a "
+                        "string" % flag)
+            scope = ("\n\nThis summary covers step %d" % seq)
+            if before or after:
+                scope += (" with %d line(s) before and %d after "
+                          "it" % (before, after))
+            scope += (" — the same window the "
+                      "blackbox_transcript tool returns.")
+            if filters:
+                kind, filter_name = filters[0]
+                scope += (" Only %s %s steps are in the window "
+                          "(exact match, checked against the "
+                          "whole session before any time "
+                          "window), so before / after count "
+                          "neighbours in that slice, total is "
+                          "the slice's step count, and the "
+                          "summary and checkpoint records are "
+                          "never served; each line is still "
+                          "the unfiltered transcript line."
+                          % (kind, filter_name))
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                scope += (" Only the steps in the window (%s) "
+                          "are summarised — the same window "
+                          "`blackbox transcript` takes — so a "
+                          "step the window dropped is not in "
+                          "the session." % ", ".join(parts))
+            filter_kwargs = {kind: filter_name
+                             for kind, filter_name in filters}
+            try:
+                window = transcript_window(
+                    load_records(self.log_path), seq,
+                    before=before, after=after,
+                    last=last, since=since, until=until,
+                    **filter_kwargs)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_TRANSCRIPT_PROMPT.format(
+                scope=scope,
+                lines=json.dumps(window, indent=2,
+                                 sort_keys=True))
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

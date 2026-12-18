@@ -82,6 +82,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_tail_sample",
                                  "blackbox_metrics",
                                  "blackbox_otel",
+                                 "blackbox_anomalies",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -3151,6 +3152,133 @@ class MCPServerTest(unittest.TestCase):
                          {"causal": "yes"})
         self.assertIn("causal",
                       response["error"]["message"])
+
+    def _call_anomalies(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_anomalies", arguments)
+        self.assertNotIn("error", response, arguments)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(
+            response["result"]["content"][0]["text"])
+
+    def test_anomalies_tool_matches_prompt_findings(self):
+        self._init()
+        # The schema advertises only the prompt's window.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_anomalies")
+        self.assertEqual(
+            sorted(tool["inputSchema"]["properties"]),
+            ["last", "since", "until"])
+        # All four heuristics, as in the prompt test: an error
+        # result from a tool called twice with the same
+        # arguments, an unanswered call, and a redacted secret
+        # (the second search call is unanswered too).
+        _call(self.server, 3, "blackbox_record",
+              {"type": "tool_call",
+               "payload": {"tool": "search",
+                           "args": {"query": "mcp"}}})
+        _call(self.server, 4, "blackbox_record",
+              {"type": "tool_result",
+               "payload": {"tool": "search",
+                           "result": "Error: timed out"}})
+        for msg_id, payload in (
+                (5, {"tool": "search", "args": {"query": "mcp"}}),
+                (6, {"tool": "fetch",
+                     "args": {"url": "https://example.com"}}),
+                (7, {"tool": "login",
+                     "args": {"api_key": "<redacted>"}})):
+            _call(self.server, msg_id, "blackbox_record",
+                  {"type": "tool_call", "payload": payload})
+        result = self._call_anomalies(8, {})
+        self.assertEqual(result["count"], len(result["findings"]))
+        self.assertEqual(
+            [(f["kind"], f.get("seq", f.get("seqs")))
+             for f in result["findings"]],
+            [("error_result", 1),
+             ("repeated_tool_call", [0, 2]),
+             ("unanswered_tool_call", 2),
+             ("unanswered_tool_call", 3),
+             ("unanswered_tool_call", 4),
+             ("redacted_secret", 4)])
+        repeated = result["findings"][1]
+        self.assertEqual(repeated["count"], 2)
+        self.assertEqual(repeated["tool"], "search")
+        self.assertEqual(repeated["args"], {"query": "mcp"})
+        self.assertEqual(result["findings"][5]["type"], "tool_call")
+        # The messages are the prompt's lines, verbatim.
+        prompt = self.server.handle_message(
+            _request(9, "prompts/get",
+                     {"name": "summarize_anomalies"}))
+        text = prompt["result"]["messages"][0]["content"]["text"]
+        for finding in result["findings"]:
+            self.assertIn(finding["message"], text)
+
+    def test_anomalies_tool_window_clean_and_db_store(self):
+        self._init()
+        # An empty log is an empty findings list, not an error.
+        self.assertEqual(self._call_anomalies(2, {}),
+                         {"count": 0, "findings": []})
+        self._seed_query_log()
+        # The error tool_result at t2 is the one finding; a
+        # window ending at t1 drops it, like the prompt.
+        result = self._call_anomalies(3, {"since": self._t1})
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["findings"][0]["kind"],
+                         "error_result")
+        self.assertEqual(result["findings"][0]["seq"], 2)
+        self.assertEqual(result["findings"][0]["tool"], "search")
+        self.assertEqual(
+            self._call_anomalies(
+                4, {"until": "2020-01-01T00:00:00Z"}),
+            {"count": 0, "findings": []})
+        self.assertEqual(self._call_anomalies(5, {"last": "30m"}),
+                         {"count": 0, "findings": []})
+        self.assertEqual(
+            self._call_anomalies(6, {"last": "2h"})["count"], 1)
+        # A clean .db session: no findings, no error.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path,
+                           task="mcp anomalies tool db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            server.recorder.record(
+                "tool_result", {"tool": "search",
+                                "result": "3 results"})
+            self.assertEqual(
+                self._call_anomalies(2, {}, server=server),
+                {"count": 0, "findings": []})
+            server.recorder.record(
+                "tool_result", {"tool": "search",
+                                "error": "upstream 500"})
+            result = self._call_anomalies(3, {}, server=server)
+            self.assertEqual(result["count"], 1)
+            self.assertIn("'error' field",
+                          result["findings"][0]["message"])
+        finally:
+            server.close()
+
+    def test_anomalies_tool_rejects_bad_args(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"since": 3}, {"until": True},
+                          {"last": 10},
+                          {"since": "not-a-time"},
+                          {"since": "2026-11-24T11:00:00"},
+                          {"since": self._t2,
+                           "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "10m", "until": self._t0},
+                          {"last": "10"}, {"last": ""}):
+            response = _call(self.server, 2,
+                             "blackbox_anomalies", arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()

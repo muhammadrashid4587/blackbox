@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-eighteen tools:
+nineteen tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -97,6 +97,14 @@ eighteen tools:
                       the summarize_otel prompt, with the
                       same serviceName, causal-parent option
                       and since / until / last window
+    blackbox_anomalies
+                      the session's suspicious steps as JSON
+                      — error results, repeated identical
+                      tool calls, unanswered tool calls and
+                      redacted secrets, the same findings
+                      the summarize_anomalies prompt lists,
+                      with the same since / until / last
+                      window
 
 It also exposes the session as twelve resources, fourteen
 resource templates, and nineteen prompts:
@@ -1548,6 +1556,58 @@ TOOLS = [
                                           "instead of the "
                                           "hash chain, like "
                                           "`--causal`"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO "
+                                         "8601 timestamp with "
+                                         "a timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
+            },
+        },
+    },
+    {
+        "name": "blackbox_anomalies",
+        "description": ("The session's suspicious steps as JSON: "
+                        "error results, the same tool called "
+                        "with identical arguments more than "
+                        "once, tool calls with no matching "
+                        "result, and steps that had a secret "
+                        "redacted before writing — the same "
+                        "findings the summarize_anomalies "
+                        "prompt lists, through the shared "
+                        "`_anomaly_findings`, so the tool and "
+                        "the prompt always agree. Each finding "
+                        "carries its 'kind' (error_result, "
+                        "repeated_tool_call, "
+                        "unanswered_tool_call or "
+                        "redacted_secret), the step number(s) "
+                        "and the prompt's readable 'message'; "
+                        "a repeated call may be a legitimate "
+                        "retry, so these are leads, not "
+                        "verdicts. With 'since' / 'until' / "
+                        "'last' only the steps in that window "
+                        "are checked, the same window as "
+                        "`blackbox query` and the "
+                        "summarize_anomalies prompt; a clean "
+                        "session or an empty window is an "
+                        "empty findings list, not an error. "
+                        "A bad bound, a reversed window, "
+                        "'last' combined with 'since' / "
+                        "'until', or a wrongly typed argument "
+                        "is an INVALID_PARAMS error."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
                 "since": {"type": "string",
                           "description": "Keep steps at or "
                                          "after this ISO 8601 "
@@ -4310,6 +4370,8 @@ class MCPServer:
             return self._tool_metrics(msg_id, arguments)
         if name == "blackbox_otel":
             return self._tool_otel(msg_id, arguments)
+        if name == "blackbox_anomalies":
+            return self._tool_anomalies(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -5640,6 +5702,57 @@ class MCPServer:
         return self._tool_result(msg_id, json.dumps(
             data, indent=2, sort_keys=True))
 
+    def _tool_anomalies(self, msg_id, arguments):
+        """The session's suspicious steps, as JSON.
+
+        The same findings the summarize_anomalies prompt
+        lists, through the shared `_anomaly_findings`, so
+        the tool and the prompt always agree: error
+        results, the same tool called with identical
+        arguments more than once, tool calls with no
+        matching result, and steps that had a secret
+        redacted before writing. Each finding carries its
+        `kind`, the step number(s) (`seq`, or `seqs` with
+        `count` and `args` for a repeated call), the tool
+        or step type where the heuristic names one, and
+        the prompt's readable `message`; a repeated call
+        may be a legitimate retry, so these are leads,
+        not verdicts. With `since` / `until` / `last`
+        only the steps in that window are checked, the
+        same window as `blackbox query` and the
+        summarize_anomalies prompt, so a suspicious step
+        outside the window is not in these findings; a
+        clean session or an empty window is an empty
+        findings list, not an error. A bad bound, a
+        reversed window, `last` combined with `since` /
+        `until`, or a wrongly typed argument is an
+        INVALID_PARAMS error, the tool-call analogue of
+        the CLI's exit code 2. Read-only: it removes or
+        changes nothing, and works on `.jsonl` logs and
+        `.db` stores.
+        """
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_anomalies %r must "
+                              "be a string" % flag)
+        try:
+            findings = self._anomaly_findings(
+                last=last, since=since, until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        except OSError as exc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "cannot read session: %s" % exc)
+        return self._tool_result(msg_id, json.dumps(
+            {"count": len(findings), "findings": findings},
+            indent=2, sort_keys=True))
+
     def _tool_sample(self, msg_id, arguments):
         messages = arguments.get("messages")
         if messages is None:
@@ -5831,15 +5944,20 @@ class MCPServer:
             lines.append("Total priced cost: $%s" % _usd(total))
         return "\n".join(lines)
 
-    def _anomaly_lines(self, last=None, since=None, until=None):
-        """Suspicious steps in the session, as readable lines.
+    def _anomaly_findings(self, last=None, since=None, until=None):
+        """Suspicious steps in the session, as finding dicts.
 
         Four heuristics, computed from the log (the summary record
         is skipped — it is bookkeeping, not agent behaviour):
         tool results that look like errors, the same tool called
         with identical arguments more than once, tool calls with no
         matching result, and steps that had a secret redacted before
-        writing. A repeated call may be a legitimate retry, so the
+        writing. Each finding carries its `kind`, the step
+        number(s), the tool or step type where the heuristic names
+        one, and a readable `message` — the line the
+        summarize_anomalies prompt lists, through `_anomaly_lines`,
+        so the blackbox_anomalies tool and the prompt always
+        agree. A repeated call may be a legitimate retry, so the
         prompt says to treat these as leads, not verdicts. With
         last / since / until only the steps in that window are
         checked, through the shared `_window_records` — the same
@@ -5860,15 +5978,26 @@ class MCPServer:
             payload = record.get("payload") or {}
             result = payload.get("result", "")
             if "error" in payload:
-                findings.append(
-                    "step %d: %s returned a result with an 'error' "
-                    "field" % (record["seq"], payload.get("tool", "?")))
+                findings.append({
+                    "kind": "error_result",
+                    "seq": record["seq"],
+                    "tool": payload.get("tool", "?"),
+                    "message": (
+                        "step %d: %s returned a result with an "
+                        "'error' field"
+                        % (record["seq"], payload.get("tool", "?"))),
+                })
             elif (isinstance(result, str)
                     and re.search(r"error|fail", result, re.IGNORECASE)):
-                findings.append(
-                    "step %d: %s returned an error result: %s"
-                    % (record["seq"], payload.get("tool", "?"),
-                       _short(result)))
+                findings.append({
+                    "kind": "error_result",
+                    "seq": record["seq"],
+                    "tool": payload.get("tool", "?"),
+                    "message": (
+                        "step %d: %s returned an error result: %s"
+                        % (record["seq"], payload.get("tool", "?"),
+                           _short(result))),
+                })
         calls = {}
         for record in records:
             if record.get("type") != "tool_call":
@@ -5881,12 +6010,21 @@ class MCPServer:
         for key, seqs in calls.items():
             if len(seqs) > 1:
                 signature = json.loads(key)
-                findings.append(
-                    "tool %s called %d times with identical arguments "
-                    "%s (steps %s) — possible retry loop"
-                    % (signature.get("tool"), len(seqs),
-                       json.dumps(signature.get("args"), sort_keys=True),
-                       ", ".join(str(s) for s in seqs)))
+                findings.append({
+                    "kind": "repeated_tool_call",
+                    "seqs": seqs,
+                    "count": len(seqs),
+                    "tool": signature.get("tool"),
+                    "args": signature.get("args"),
+                    "message": (
+                        "tool %s called %d times with identical "
+                        "arguments %s (steps %s) — possible retry "
+                        "loop"
+                        % (signature.get("tool"), len(seqs),
+                           json.dumps(signature.get("args"),
+                                      sort_keys=True),
+                           ", ".join(str(s) for s in seqs))),
+                })
         pending = {}
         for record in records:
             payload = record.get("payload") or {}
@@ -5901,21 +6039,45 @@ class MCPServer:
                         del pending[tool]
         for tool in sorted(pending, key=lambda t: pending[t][0]):
             for seq in pending[tool]:
-                findings.append(
-                    "step %d: tool_call %s has no matching tool_result"
-                    % (seq, tool))
+                findings.append({
+                    "kind": "unanswered_tool_call",
+                    "seq": seq,
+                    "tool": tool,
+                    "message": (
+                        "step %d: tool_call %s has no matching "
+                        "tool_result" % (seq, tool)),
+                })
         for record in records:
             payload = record.get("payload") or {}
             if REDACTED in json.dumps(payload):
-                findings.append(
-                    "step %d: %s contained a secret that was redacted "
-                    "before writing" % (record["seq"],
-                                        record.get("type")))
+                findings.append({
+                    "kind": "redacted_secret",
+                    "seq": record["seq"],
+                    "type": record.get("type"),
+                    "message": (
+                        "step %d: %s contained a secret that was "
+                        "redacted before writing"
+                        % (record["seq"], record.get("type"))),
+                })
+        return findings
+
+    def _anomaly_lines(self, last=None, since=None, until=None):
+        """Suspicious steps in the session, as readable lines.
+
+        The `message` of each `_anomaly_findings` finding, in
+        the same order, so the summarize_anomalies prompt and
+        the blackbox_anomalies tool always agree; a clean
+        session says so instead of listing nothing. A bad
+        bound, a reversed window, or --last combined with
+        --since / --until raises ValueError.
+        """
+        findings = self._anomaly_findings(
+            last=last, since=since, until=until)
         if not findings:
             return ("No anomalies found: no error results, no repeated "
                     "tool calls, no unanswered tool calls, and no "
                     "redacted secrets.")
-        return "\n".join(findings)
+        return "\n".join(finding["message"] for finding in findings)
 
     def _sampling_lines(self, last=None, since=None, until=None,
                         keep_rate=0.5, seed=0,

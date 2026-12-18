@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes eighteen tools: `blackbox_record` (append one step — same
+exposes nineteen tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back — with `since` /
 `until` / `last` only the steps in that time window, the same
@@ -565,7 +565,25 @@ non-boolean `causal`, a bad bound, a reversed window,
 wrongly typed argument is an INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; works on
 `.jsonl` logs and `.db` stores, read-only, it removes or
-changes nothing).
+changes nothing), and `blackbox_anomalies` (the session's
+suspicious steps as JSON — error results, the same tool
+called with identical arguments more than once, tool calls
+with no matching result, and steps that had a secret
+redacted before writing — the same findings the
+`summarize_anomalies` prompt lists, through the shared
+`_anomaly_findings`, so the tool and the prompt always
+agree; each finding carries its `kind`, the step
+number(s) and the prompt's readable `message`, and a
+repeated call may be a legitimate retry, so these are
+leads, not verdicts; with `since` / `until` / `last` only
+the steps in that window are checked, the same window as
+`blackbox query` and the prompt; a clean session or an
+empty window is an empty findings list, not an error; a
+bad bound, a reversed window, `last` combined with
+`since` / `until`, or a wrongly typed argument is an
+INVALID_PARAMS error, the tool-call analogue of the CLI's
+exit code 2; works on `.jsonl` logs and `.db` stores,
+read-only, it removes or changes nothing).
 The session is also readable as twelve resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
@@ -4542,8 +4560,37 @@ and `max_records` counts printed steps, not skipped ones.
   `until`, or a wrongly typed argument is an
   error. Works on `.jsonl` logs and `.db`
   stores, done (v0.160.0).
+- MCP anomalies tool: `blackbox_anomalies` returns
+  the session's suspicious steps as JSON — error
+  results, the same tool called with identical
+  arguments more than once, tool calls with no
+  matching result, and steps that had a secret
+  redacted before writing — the same findings the
+  `summarize_anomalies` prompt (v0.7.0) lists,
+  through the shared `_anomaly_findings` the
+  prompt's `_anomaly_lines` now formats, so the
+  tool and the prompt always agree; the nineteenth
+  tool, and the first tool over a report that only
+  had a prompt. Each finding carries its `kind`
+  (`error_result`, `repeated_tool_call`,
+  `unanswered_tool_call` or `redacted_secret`), the
+  step number(s) (`seq`, or `seqs` with `count`
+  and `args` for a repeated call), the tool or
+  step type where the heuristic names one, and the
+  prompt's readable `message`; a repeated call may
+  be a legitimate retry, so these are leads, not
+  verdicts. The same `--since` / `--until` /
+  `--last` window as `blackbox query` and the
+  prompt narrows the session before the heuristics
+  run; a clean session or an empty window is an
+  empty findings list, not an error. A bad bound,
+  a reversed window, `last` combined with `since`
+  / `until`, or a wrongly typed argument is an
+  error. Works on `.jsonl` logs and `.db` stores,
+  done (v0.161.0).
   Next: the next parity gap the code shows — e.g.
-  a tool or prompt over a remaining report.
+  a `blackbox://session/anomalies` resource, or a
+  tool over the `summarize_sampling` report.
 
 ## Layout
 
@@ -4556,8 +4603,8 @@ blackbox/
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
                   transcript / show / watch / retention /
-                  tail-sample / metrics / otel tools, session
-                  resources, resource
+                  tail-sample / metrics / otel / anomalies
+                  tools, session resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
                   type's, one tool's or one model's error steps, one model's

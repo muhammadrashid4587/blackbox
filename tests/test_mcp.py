@@ -79,6 +79,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_span", "blackbox_transcript",
                                  "blackbox_show", "blackbox_watch",
                                  "blackbox_retention",
+                                 "blackbox_tail_sample",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -2830,6 +2831,132 @@ class MCPServerTest(unittest.TestCase):
         response = self.server.handle_message(
             _request(3, "resources/read",
                      {"uri": base + "?seed=1.5"}))
+        self.assertIn("seed", response["error"]["message"])
+
+    def _call_tail_sample(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_tail_sample", arguments)
+        self.assertNotIn("error", response, arguments)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(
+            response["result"]["content"][0]["text"])
+
+    def test_tail_sample_tool_matches_export(self):
+        self._init()
+        self._seed_query_log()
+        from blackbox.tail_sampling import export_tail_sampled_otlp
+        # The schema advertises the resource/prompt parameters
+        # under the tool wire names (camelCase).
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_tail_sample")
+        self.assertEqual(
+            sorted(tool["inputSchema"]["properties"]),
+            ["causal", "keepRate", "last", "maxCostUsd", "seed",
+             "serviceName", "since", "slowMs", "until"])
+        # No arguments is the shared export with the prompt's
+        # reproducible seed 0, not the CLI's random default —
+        # the same dict the tail-sample resource serves.
+        result = self._call_tail_sample(3, {})
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, seed=0))
+        self.assertEqual(result, self._read_tail_sample(
+            4, "blackbox://session/tail-sample"))
+        self.assertEqual(result["tail_sampling"]["decision"],
+                         "kept_all")
+        # serviceName is --service-name / ?service_name=.
+        result = self._call_tail_sample(
+            5, {"serviceName": "my-agent"})
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, service_name="my-agent", seed=0))
+        # Decision parameters: raising slowMs past the seeded
+        # gaps makes the trace boring, so keepRate / seed
+        # sample it reproducibly; causal pulls ancestors in.
+        args = {"slowMs": 999999, "keepRate": 0.5, "seed": 7,
+                "maxCostUsd": 999}
+        result = self._call_tail_sample(6, args)
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, keep_rate=0.5, seed=7, slow_ms=999999,
+            max_cost_usd=999))
+        self.assertEqual(result["tail_sampling"]["decision"],
+                         "sampled")
+        result = self._call_tail_sample(
+            7, dict(args, causal=True))
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, keep_rate=0.5, seed=7, slow_ms=999999,
+            max_cost_usd=999, causal=True))
+        self.assertTrue(result["tail_sampling"]["causal"])
+        # The window narrows before the tail decision; an
+        # empty window is an empty span list with a zeroed
+        # decision, not an error.
+        result = self._call_tail_sample(8, {"since": self._t1})
+        self.assertEqual(result, export_tail_sampled_otlp(
+            self.path, seed=0, since=self._t1))
+        self.assertNotIn("gpt-5", json.dumps(result))
+        result = self._call_tail_sample(9, {"last": "10m"})
+        self.assertEqual(
+            result["resourceSpans"][0]["scopeSpans"][0]["spans"],
+            [])
+        self.assertEqual(result["tail_sampling"]["total_spans"],
+                         0)
+
+    def test_tail_sample_tool_db_store_and_empty_log(self):
+        self._init()
+        result = self._call_tail_sample(2, {})
+        self.assertEqual(
+            result["resourceSpans"][0]["scopeSpans"][0]["spans"],
+            [])
+        self.assertEqual(result["tail_sampling"]["total_spans"],
+                         0)
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path,
+                           task="mcp tail-sample tool db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "model_call", {"model": "gpt-5"},
+                tokens={"input": 10, "output": 5})
+            from blackbox.tail_sampling import (
+                export_tail_sampled_otlp)
+            self.assertEqual(
+                self._call_tail_sample(
+                    2, {"causal": True, "seed": 3},
+                    server=server),
+                export_tail_sampled_otlp(db_path, seed=3,
+                                         causal=True))
+        finally:
+            server.close()
+
+    def test_tail_sample_tool_rejects_bad_args(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"serviceName": ""},
+                          {"serviceName": 3},
+                          {"causal": "yes"}, {"causal": 1},
+                          {"keepRate": 0}, {"keepRate": 1.5},
+                          {"keepRate": "0.5"},
+                          {"keepRate": float("nan")},
+                          {"keepRate": float("inf")},
+                          {"seed": 1.5}, {"seed": "7"},
+                          {"seed": True},
+                          {"slowMs": "abc"},
+                          {"slowMs": float("nan")},
+                          {"maxCostUsd": float("inf")},
+                          {"since": 3}, {"until": True},
+                          {"since": "not-a-time"},
+                          {"since": "2026-11-24T11:00:00"},
+                          {"since": self._t2,
+                           "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "10"}, {"last": ""}):
+            response = _call(self.server, 2,
+                             "blackbox_tail_sample", arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        response = _call(self.server, 3, "blackbox_tail_sample",
+                         {"seed": 1.5})
         self.assertIn("seed", response["error"]["message"])
 
     def test_initialize_advertises_resources_and_prompts(self):

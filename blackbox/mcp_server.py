@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-fifteen tools:
+sixteen tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -72,6 +72,16 @@ fifteen tools:
                       is still in the log, and what `blackbox
                       compact` would remove next, like the
                       summarize_retention prompt
+    blackbox_tail_sample
+                      the session's tail-sampled OTLP span export
+                      as JSON — only the spans the tail decision
+                      keeps, with the decision recorded alongside,
+                      like `blackbox tail-sample`, the
+                      blackbox://session/tail-sample resource and
+                      the summarize_tail_sample prompt, with the
+                      same serviceName, keepRate / seed / slowMs /
+                      maxCostUsd decision parameters, causal
+                      option and since / until / last window
 
 It also exposes the session as twelve resources, fourteen
 resource templates, and nineteen prompts:
@@ -1296,6 +1306,120 @@ TOOLS = [
                                         "long, a duration like 10m — "
                                         "cannot be combined with since "
                                         "or until"},
+            },
+        },
+    },
+    {
+        "name": "blackbox_tail_sample",
+        "description": ("The session's tail-sampled OTLP span "
+                        "export as JSON — only the spans the "
+                        "tail decision keeps (a trace with an "
+                        "error, a slow span or a high cost kept "
+                        "whole, a boring trace sampled down), "
+                        "with the 'tail_sampling' decision "
+                        "recorded alongside so the export is "
+                        "honest about what it kept and why — "
+                        "the same dict `blackbox tail-sample` "
+                        "exports, the "
+                        "blackbox://session/tail-sample "
+                        "resource serves and the "
+                        "summarize_tail_sample prompt "
+                        "summarises, through the shared "
+                        "`export_tail_sampled_otlp`, so the "
+                        "tool, the resource, the prompt and "
+                        "the CLI always agree. 'serviceName' "
+                        "names the resource `service.name` "
+                        "(default 'blackbox', like "
+                        "`--service-name`), 'keepRate' "
+                        "(default 0.5), 'seed' (default 0, so "
+                        "the choice is reproducible rather "
+                        "than the CLI's random default, like "
+                        "the prompt and the resource), "
+                        "'slowMs' (default 5000) and "
+                        "'maxCostUsd' (default 1.0) are the "
+                        "decision parameters, 'causal' true "
+                        "pulls in a kept span's causal "
+                        "ancestors and takes parents from the "
+                        "causal trace reconstruction, and "
+                        "with 'since' / 'until' / 'last' only "
+                        "the steps in that window, the same "
+                        "window as `blackbox tail-sample`, "
+                        "judged before the tail decision; an "
+                        "empty window is an empty span list "
+                        "with a zeroed decision, not an "
+                        "error. An empty 'serviceName', a "
+                        "'keepRate' outside (0, 1], a "
+                        "non-integer 'seed', a decision "
+                        "parameter that is not a finite "
+                        "number, a bad bound, a reversed "
+                        "window, 'last' combined with "
+                        "'since' / 'until', or a wrongly "
+                        "typed argument is an INVALID_PARAMS "
+                        "error."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "serviceName": {"type": "string",
+                                "description": "The resource's "
+                                               "service.name "
+                                               "attribute "
+                                               "(default "
+                                               "'blackbox'), like "
+                                               "`blackbox "
+                                               "tail-sample "
+                                               "--service-name`"},
+                "keepRate": {"type": "number",
+                             "description": "Probability of "
+                                            "keeping a span of "
+                                            "a boring trace, "
+                                            "in (0, 1] (default "
+                                            "0.5), like "
+                                            "`--keep-rate`"},
+                "seed": {"type": "integer",
+                         "description": "Seed the keep/drop "
+                                        "choice (default 0, "
+                                        "so the decision is "
+                                        "reproducible), like "
+                                        "`--seed`"},
+                "slowMs": {"type": "number",
+                           "description": "A span slower than "
+                                          "this many "
+                                          "milliseconds keeps "
+                                          "the whole trace "
+                                          "(default 5000), "
+                                          "like `--slow-ms`"},
+                "maxCostUsd": {"type": "number",
+                               "description": "A trace costing "
+                                              "more than this "
+                                              "many USD keeps "
+                                              "the whole trace "
+                                              "(default 1.0), "
+                                              "like "
+                                              "`--max-cost-usd`"},
+                "causal": {"type": "boolean",
+                           "description": "Keep a sampled "
+                                          "span's causal "
+                                          "ancestors too and "
+                                          "take parents from "
+                                          "the causal trace "
+                                          "reconstruction, "
+                                          "like `--causal`"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO "
+                                         "8601 timestamp with "
+                                         "a timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
             },
         },
     },
@@ -4036,6 +4160,8 @@ class MCPServer:
             return self._tool_watch(msg_id, arguments)
         if name == "blackbox_retention":
             return self._tool_retention(msg_id, arguments)
+        if name == "blackbox_tail_sample":
+            return self._tool_tail_sample(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -5172,6 +5298,92 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         return self._tool_result(msg_id, json.dumps(
             result, indent=2, sort_keys=True))
+
+    def _tool_tail_sample(self, msg_id, arguments):
+        """The session's tail-sampled OTLP export, as JSON.
+
+        Built by the shared `export_tail_sampled_otlp` — the
+        same dict `blackbox tail-sample` exports, the
+        blackbox://session/tail-sample resource serves and the
+        summarize_tail_sample prompt summarises, so the tool,
+        the resource, the prompt and the CLI always agree.
+        Arguments use the tool wire names (camelCase, like
+        blackbox_watch's `afterSeq`): `serviceName` (default
+        SERVICE_NAME), `keepRate` (default 0.5), `seed`
+        (default 0, so the choice is reproducible rather than
+        the CLI's random default, like the prompt and the
+        resource), `slowMs` (default DEFAULT_SLOW_MS) and
+        `maxCostUsd` (default DEFAULT_MAX_COST_USD) are the
+        decision parameters, `causal` true pulls in a kept
+        span's causal ancestors and takes parents from the
+        causal trace reconstruction, and `since` / `until` /
+        `last` narrow the session before the tail decision,
+        so the triggers are judged on the windowed steps
+        only; an empty window is an empty span list with a
+        zeroed decision, not an error. An empty
+        `serviceName`, a `keepRate` outside (0, 1], a
+        non-integer `seed`, a decision parameter that is not
+        a finite number, a bad bound, a reversed window,
+        `last` combined with `since` / `until`, or a wrongly
+        typed argument is an INVALID_PARAMS error, the
+        tool-call analogue of the CLI's exit code 2.
+        Read-only: it removes or changes nothing, and works
+        on `.jsonl` logs and `.db` stores.
+        """
+        service_name = arguments.get("serviceName", SERVICE_NAME)
+        if not isinstance(service_name, str) or not service_name:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_tail_sample 'serviceName' "
+                          "must be a non-empty string")
+        causal = arguments.get("causal", False)
+        if not isinstance(causal, bool):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_tail_sample 'causal' must "
+                          "be a boolean")
+        seed = arguments.get("seed", 0)
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_tail_sample 'seed' must be "
+                          "an integer")
+        numbers = {}
+        for wire, default in (("keepRate", 0.5),
+                              ("slowMs", DEFAULT_SLOW_MS),
+                              ("maxCostUsd",
+                               DEFAULT_MAX_COST_USD)):
+            value = arguments.get(wire, default)
+            if (isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or value != value
+                    or value in (float("inf"), float("-inf"))):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_tail_sample %r must "
+                              "be a finite number" % wire)
+            numbers[wire] = value
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_tail_sample %r must "
+                              "be a string" % flag)
+        try:
+            data = export_tail_sampled_otlp(
+                self.log_path, service_name=service_name,
+                keep_rate=numbers["keepRate"], seed=seed,
+                slow_ms=numbers["slowMs"],
+                max_cost_usd=numbers["maxCostUsd"],
+                causal=causal, last=last, since=since,
+                until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        except OSError as exc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "cannot read session: %s" % exc)
+        return self._tool_result(msg_id, json.dumps(
+            data, indent=2, sort_keys=True))
 
     def _tool_sample(self, msg_id, arguments):
         messages = arguments.get("messages")

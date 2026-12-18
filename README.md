@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes fifteen tools: `blackbox_record` (append one step — same
+exposes sixteen tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back — with `since` /
 `until` / `last` only the steps in that time window, the same
@@ -497,6 +497,33 @@ reversed window, `--last` combined with `--since` / `--until`,
 an unknown `projection`, or a wrongly typed argument is an
 INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
+removes or changes nothing), and
+`blackbox_tail_sample` (the session's tail-sampled OTLP span
+export as JSON — only the spans the tail decision keeps, with
+the `tail_sampling` decision recorded alongside — the same
+dict `blackbox tail-sample` exports, the
+`blackbox://session/tail-sample` resource serves and the
+`summarize_tail_sample` prompt summarises, through the shared
+`export_tail_sampled_otlp` from `tail_sampling.py`, so the
+tool, the resource, the prompt and the CLI always agree; with
+optional `serviceName` (default `blackbox`, like
+`--service-name`), `keepRate` (default 0.5), `seed` (default
+0, so the choice is reproducible rather than the CLI's random
+default, like the prompt and the resource), `slowMs` (default
+5000) and `maxCostUsd` (default 1.0) as the decision
+parameters, `causal` true pulling in a kept span's causal
+ancestors and taking parents from the causal trace
+reconstruction, and `since` / `until` / `last` narrowing the
+session before the tail decision, the same window as
+`blackbox tail-sample`, so the triggers are judged on the
+windowed steps only; an empty window is an empty span list
+with a zeroed decision, not an error; an empty `serviceName`,
+a `keepRate` outside (0, 1], a non-integer `seed`, a decision
+parameter that is not a finite number, a bad bound, a
+reversed window, `--last` combined with `--since` /
+`--until`, or a wrongly typed argument is an INVALID_PARAMS
+error, the tool-call analogue of the CLI's exit code 2;
+works on `.jsonl` logs and `.db` stores, read-only, it
 removes or changes nothing).
 The session is also readable as twelve resources:
 `blackbox://session` (the transcript — the same `--since` /
@@ -4388,9 +4415,42 @@ and `max_records` counts printed steps, not skipped ones.
   bound, a reversed window, or `?last=` combined
   with `?since=` / `?until=` is an error. Works on
   `.jsonl` logs and `.db` stores, done (v0.157.0).
+- MCP tail-sample tool: `blackbox_tail_sample`
+  returns the session's tail-sampled OTLP span
+  export as JSON — only the spans the tail
+  decision keeps, with the `tail_sampling`
+  decision recorded alongside — the same dict
+  `blackbox tail-sample` exports, the
+  `blackbox://session/tail-sample` resource
+  (v0.157.0) serves and the
+  `summarize_tail_sample` prompt summarises,
+  through the shared `export_tail_sampled_otlp`,
+  so the tool, the resource, the prompt and the
+  CLI always agree. `serviceName` (default
+  `blackbox`), `keepRate` (default 0.5), `seed`
+  (default 0, reproducible like the prompt and
+  the resource rather than the CLI's random
+  default), `slowMs` (default 5000) and
+  `maxCostUsd` (default 1.0) are the decision
+  parameters under the tool wire names,
+  `causal` pulls in causal ancestors and takes
+  parents from the causal trace reconstruction,
+  and the same `--since` / `--until` / `--last`
+  window as `blackbox tail-sample` narrows the
+  session before the tail decision; an empty
+  window is an empty span list with a zeroed
+  decision, not an error. An empty
+  `serviceName`, a `keepRate` outside (0, 1], a
+  non-integer `seed`, a decision parameter that
+  is not a finite number, a bad bound, a
+  reversed window, or `last` combined with
+  `since` / `until` is an error. Works on
+  `.jsonl` logs and `.db` stores, done
+  (v0.158.0).
   Next: the next parity gap the code shows — e.g.
-  a `blackbox_tail_sample` tool over the same
-  export, or a prompt over a remaining report.
+  a `blackbox_metrics` or `blackbox_otel` tool
+  over the metrics / span exports, or a prompt
+  over a remaining report.
 
 ## Layout
 
@@ -4402,7 +4462,8 @@ blackbox/
   costs.py        per-model cost tracking: list prices, cost math
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
-                  transcript / show / watch / retention tools, session
+                  transcript / show / watch / retention /
+                  tail-sample tools, session
                   resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
@@ -4526,5 +4587,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1043 tests, all passing
+tests/            1046 tests, all passing
 ```

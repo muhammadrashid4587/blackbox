@@ -2548,6 +2548,85 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("limit", response["error"]["message"])
 
 
+    def _read_metrics(self, msg_id, uri, server=None):
+        response = (server or self.server).handle_message(
+            _request(msg_id, "resources/read", {"uri": uri}))
+        self.assertNotIn("error", response, uri)
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_metrics_resource_matches_export(self):
+        self._init()
+        self._seed_query_log()
+        from blackbox.otel import export_otlp_metrics
+        base = "blackbox://session/metrics"
+        # No query is the shared export `blackbox metrics` prints
+        # and the summarize_metrics prompt summarises.
+        self.assertEqual(self._read_metrics(2, base),
+                         export_otlp_metrics(self.path))
+        # ?service_name= is --service-name / the prompt argument.
+        result = self._read_metrics(3, base + "?service_name=my-agent")
+        self.assertEqual(result, export_otlp_metrics(
+            self.path, "my-agent"))
+        attrs = result["resourceMetrics"][0]["resource"]["attributes"]
+        self.assertIn({"key": "service.name",
+                       "value": {"stringValue": "my-agent"}}, attrs)
+        # The window narrows before metrics are computed; an
+        # empty window is an empty metrics list, not an error.
+        result = self._read_metrics(4, base + "?since=" + self._t1)
+        self.assertEqual(result, export_otlp_metrics(
+            self.path, since=self._t1))
+        self.assertNotIn("gpt-5", json.dumps(result))
+        result = self._read_metrics(5, base + "?last=10m")
+        self.assertEqual(
+            result["resourceMetrics"][0]["scopeMetrics"][0]
+            ["metrics"], [])
+
+    def test_metrics_resource_db_store_and_empty_log(self):
+        self._init()
+        base = "blackbox://session/metrics"
+        result = self._read_metrics(2, base)
+        self.assertEqual(
+            result["resourceMetrics"][0]["scopeMetrics"][0]
+            ["metrics"], [])
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp metrics resource db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "model_call", {"model": "gpt-5"},
+                tokens={"input": 10, "output": 5})
+            from blackbox.otel import export_otlp_metrics
+            self.assertEqual(
+                self._read_metrics(2, base, server=server),
+                export_otlp_metrics(db_path))
+        finally:
+            server.close()
+
+    def test_metrics_resource_rejects_bad_query(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/metrics"
+        for query in ("?service_name=",
+                      "?since=not-a-time",
+                      "?since=2026-11-24T11:00:00",
+                      "?since=" + self._t2 + "&until=" + self._t0,
+                      "?last=10m&since=" + self._t0,
+                      "?last=10", "?last="):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + query}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             query)
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?service_name="}))
+        self.assertIn("service_name",
+                      response["error"]["message"])
+
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()
         capabilities = response["result"]["capabilities"]
@@ -2570,7 +2649,8 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session/errors",
                                 "blackbox://session/trace",
                                 "blackbox://session/diff",
-                                "blackbox://session/watch"])
+                                "blackbox://session/watch",
+                                "blackbox://session/metrics"])
         for resource in response["result"]["resources"]:
             self.assertIn("mimeType", resource)
 

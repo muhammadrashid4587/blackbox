@@ -223,6 +223,21 @@ templates, and nineteen prompts:
                               value, a bad bound, a reversed
                               window, or `last` combined with
                               `since` / `until` is an error
+    blackbox://session/metrics
+                              the session's OTLP metrics export as
+                              JSON, the same dict `blackbox metrics`
+                              exports and the summarize_metrics
+                              prompt summarises, through the shared
+                              `export_otlp_metrics`; `?service_name=`
+                              names the resource `service.name`
+                              (default blackbox, like
+                              `--service-name`), and the same
+                              --since / --until / --last window as
+                              `blackbox metrics` rides in the query
+                              string too. An empty
+                              `?service_name=`, a bad bound, a
+                              reversed window, or `last` combined
+                              with `since` / `until` is an error
     blackbox://session/diff/{other_path}
                               the same diff as a resource template:
                               a client lists it with
@@ -1587,6 +1602,41 @@ RESOURCES = [
                         "finite number, a bad bound, a reversed "
                         "window, or `?last=` combined with "
                         "`?since=` / `?until=` is an error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/metrics",
+        "name": "session/metrics",
+        "description": ("The recorded session's OTLP metrics "
+                        "export as JSON: per-model calls, input "
+                        "/ output tokens, latency and USD cost "
+                        "where priced, and per-tool calls — "
+                        "the same dict `blackbox metrics` "
+                        "exports and the summarize_metrics "
+                        "prompt summarises, through the shared "
+                        "`export_otlp_metrics`, so the "
+                        "resource, the prompt and the CLI "
+                        "always agree. `?service_name=` names "
+                        "the resource `service.name` (default "
+                        "blackbox, the same name as "
+                        "`blackbox metrics --service-name` "
+                        "and the prompt's `service_name` "
+                        "argument). The same --since / "
+                        "--until / --last window as `blackbox "
+                        "metrics` rides in the query string "
+                        "too, e.g. blackbox://session/metrics"
+                        "?since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and "
+                        "narrows the session before the "
+                        "metrics are computed, latency "
+                        "measured between the kept steps; an "
+                        "empty window is an empty metrics "
+                        "list, not an error, and a signal with "
+                        "no data points is absent, not zero. "
+                        "An empty `?service_name=`, a bad "
+                        "bound, a reversed window, or --last "
+                        "combined with --since / --until is "
+                        "an error."),
         "mimeType": "application/json",
     },
 ]
@@ -7517,6 +7567,48 @@ class MCPServer:
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             text = json.dumps(result, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/metrics"
+                or uri.startswith("blackbox://session/metrics?")):
+            # The session's OTLP metrics export: the same dict
+            # `blackbox metrics` exports and the summarize_metrics
+            # prompt summarises, through the shared
+            # export_otlp_metrics, so the resource, the prompt and
+            # the CLI always agree. A resource read takes no
+            # arguments, so ?service_name= (default SERVICE_NAME,
+            # the CLI's --service-name and the prompt's
+            # service_name argument) and the --since / --until /
+            # --last window ride in the query string;
+            # keep_blank_values, so an empty ?service_name= is
+            # seen and rejected, not ignored, like the prompt's
+            # empty service_name. An empty window is an empty
+            # metrics list, not an error. A bad bound, a reversed
+            # window, or ?last= combined with ?since= / ?until=
+            # is an INVALID_PARAMS error — the resource-read
+            # analogue of the CLI metrics' exit code 2.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            service_name = query.get("service_name",
+                                     [SERVICE_NAME])[0]
+            if not service_name:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/metrics ?service_name= "
+                    "must not be empty")
+            try:
+                data = export_otlp_metrics(
+                    self.log_path, service_name,
+                    last=query.get("last", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = json.dumps(data, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})

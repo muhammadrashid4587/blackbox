@@ -81,6 +81,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_retention",
                                  "blackbox_tail_sample",
                                  "blackbox_metrics",
+                                 "blackbox_otel",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -3048,6 +3049,107 @@ class MCPServerTest(unittest.TestCase):
         response = _call(self.server, 3, "blackbox_metrics",
                          {"serviceName": ""})
         self.assertIn("serviceName",
+                      response["error"]["message"])
+
+    def _call_otel(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_otel", arguments)
+        self.assertNotIn("error", response, arguments)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(
+            response["result"]["content"][0]["text"])
+
+    def test_otel_tool_matches_export(self):
+        self._init()
+        self._seed_query_log()
+        from blackbox.otel import export_otlp
+        # The schema advertises the resource/prompt parameters
+        # under the tool wire names (camelCase).
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_otel")
+        self.assertEqual(
+            sorted(tool["inputSchema"]["properties"]),
+            ["causal", "last", "serviceName", "since", "until"])
+        # No arguments is the shared export `blackbox otel`
+        # prints — the same dict the otel resource serves.
+        result = self._call_otel(3, {})
+        self.assertEqual(result, export_otlp(self.path))
+        self.assertEqual(result, self._read_otel(
+            4, "blackbox://session/otel"))
+        # serviceName is --service-name / ?service_name=.
+        result = self._call_otel(
+            5, {"serviceName": "my-agent"})
+        self.assertEqual(result, export_otlp(
+            self.path, "my-agent"))
+        attrs = result["resourceSpans"][0]["resource"]["attributes"]
+        self.assertIn({"key": "service.name",
+                       "value": {"stringValue": "my-agent"}}, attrs)
+        # causal is --causal / ?causal=true: parents from the
+        # causal trace reconstruction, marked as such.
+        result = self._call_otel(6, {"causal": True})
+        self.assertEqual(result,
+                         export_otlp(self.path, causal=True))
+        self.assertIn("blackbox.causal_parent", json.dumps(result))
+        self.assertNotIn("blackbox.causal_parent",
+                         json.dumps(self._call_otel(
+                             7, {"causal": False})))
+        # The window narrows before spans are built; an
+        # empty window is an empty span list, not an error.
+        result = self._call_otel(8, {"since": self._t1})
+        self.assertEqual(result, export_otlp(
+            self.path, since=self._t1))
+        self.assertNotIn("gpt-5", json.dumps(result))
+        result = self._call_otel(9, {"last": "10m"})
+        self.assertEqual(
+            result["resourceSpans"][0]["scopeSpans"][0]
+            ["spans"], [])
+
+    def test_otel_tool_db_store_and_empty_log(self):
+        self._init()
+        result = self._call_otel(2, {})
+        self.assertEqual(
+            result["resourceSpans"][0]["scopeSpans"][0]
+            ["spans"], [])
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path,
+                           task="mcp otel tool db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "model_call", {"model": "gpt-5"},
+                tokens={"input": 10, "output": 5})
+            from blackbox.otel import export_otlp
+            self.assertEqual(
+                self._call_otel(2, {"causal": True},
+                                server=server),
+                export_otlp(db_path, causal=True))
+        finally:
+            server.close()
+
+    def test_otel_tool_rejects_bad_args(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"serviceName": ""},
+                          {"serviceName": 3},
+                          {"causal": "yes"}, {"causal": 1},
+                          {"since": 3}, {"until": True},
+                          {"since": "not-a-time"},
+                          {"since": "2026-11-24T11:00:00"},
+                          {"since": self._t2,
+                           "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "10m", "until": self._t0},
+                          {"last": "10"}, {"last": ""}):
+            response = _call(self.server, 2,
+                             "blackbox_otel", arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        response = _call(self.server, 3, "blackbox_otel",
+                         {"causal": "yes"})
+        self.assertIn("causal",
                       response["error"]["message"])
 
     def test_initialize_advertises_resources_and_prompts(self):

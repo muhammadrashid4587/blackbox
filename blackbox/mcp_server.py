@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-seventeen tools:
+eighteen tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -90,6 +90,13 @@ seventeen tools:
                       and the summarize_metrics prompt, with
                       the same serviceName and since / until /
                       last window
+    blackbox_otel     the session's OTLP span export as JSON
+                      — one span per step in a single trace,
+                      like `blackbox otel`, the
+                      blackbox://session/otel resource and
+                      the summarize_otel prompt, with the
+                      same serviceName, causal-parent option
+                      and since / until / last window
 
 It also exposes the session as twelve resources, fourteen
 resource templates, and nineteen prompts:
@@ -1473,6 +1480,74 @@ TOOLS = [
                                                "`blackbox "
                                                "metrics "
                                                "--service-name`"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO "
+                                         "8601 timestamp with "
+                                         "a timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
+            },
+        },
+    },
+    {
+        "name": "blackbox_otel",
+        "description": ("The session's OTLP span export as JSON: "
+                        "one span per step in a single trace — "
+                        "the same dict `blackbox otel` exports, "
+                        "the blackbox://session/otel resource "
+                        "serves and the summarize_otel prompt "
+                        "summarises, through the shared "
+                        "`export_otlp`, so the tool, the "
+                        "resource, the prompt and the CLI "
+                        "always agree. 'serviceName' names the "
+                        "resource `service.name` (default "
+                        "'blackbox', like `--service-name`), "
+                        "'causal' true takes span parents from "
+                        "the causal trace reconstruction "
+                        "instead of the hash chain (like "
+                        "`--causal`), and with 'since' / "
+                        "'until' / 'last' only the steps in "
+                        "that window, the same window as "
+                        "`blackbox otel`, narrowing the "
+                        "session before spans are built, the "
+                        "last kept step still running to the "
+                        "summary timestamp; an empty window "
+                        "is an empty span list, not an error. "
+                        "An empty 'serviceName', a non-boolean "
+                        "'causal', a bad bound, a reversed "
+                        "window, 'last' combined with 'since' "
+                        "/ 'until', or a wrongly typed "
+                        "argument is an INVALID_PARAMS "
+                        "error."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "serviceName": {"type": "string",
+                                "description": "The resource's "
+                                               "service.name "
+                                               "attribute "
+                                               "(default "
+                                               "'blackbox'), like "
+                                               "`blackbox otel "
+                                               "--service-name`"},
+                "causal": {"type": "boolean",
+                           "description": "Take span parents "
+                                          "from the causal "
+                                          "trace "
+                                          "reconstruction "
+                                          "instead of the "
+                                          "hash chain, like "
+                                          "`--causal`"},
                 "since": {"type": "string",
                           "description": "Keep steps at or "
                                          "after this ISO 8601 "
@@ -4233,6 +4308,8 @@ class MCPServer:
             return self._tool_tail_sample(msg_id, arguments)
         if name == "blackbox_metrics":
             return self._tool_metrics(msg_id, arguments)
+        if name == "blackbox_otel":
+            return self._tool_otel(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -5498,6 +5575,63 @@ class MCPServer:
             data = export_otlp_metrics(
                 self.log_path, service_name, last=last,
                 since=since, until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        except OSError as exc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "cannot read session: %s" % exc)
+        return self._tool_result(msg_id, json.dumps(
+            data, indent=2, sort_keys=True))
+
+    def _tool_otel(self, msg_id, arguments):
+        """The session's OTLP span export, as JSON.
+
+        Built by the shared `export_otlp` — the same dict
+        `blackbox otel` exports, the blackbox://session/otel
+        resource serves and the summarize_otel prompt
+        summarises, so the tool, the resource, the prompt and
+        the CLI always agree. Arguments use the tool wire
+        names (camelCase, like blackbox_metrics'
+        `serviceName`): `serviceName` (default SERVICE_NAME)
+        names the resource `service.name`, `causal` true
+        takes span parents from the causal trace
+        reconstruction instead of the hash chain, and
+        `since` / `until` / `last` narrow the session before
+        spans are built, the same window as `blackbox otel`,
+        the last kept step still running to the summary
+        timestamp; an empty window is an empty span list,
+        not an error. An empty `serviceName`, a non-boolean
+        `causal`, a bad bound, a reversed window, `last`
+        combined with `since` / `until`, or a wrongly typed
+        argument is an INVALID_PARAMS error, the tool-call
+        analogue of the CLI's exit code 2. Read-only: it
+        removes or changes nothing, and works on `.jsonl`
+        logs and `.db` stores.
+        """
+        service_name = arguments.get("serviceName", SERVICE_NAME)
+        if not isinstance(service_name, str) or not service_name:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_otel 'serviceName' "
+                          "must be a non-empty string")
+        causal = arguments.get("causal", False)
+        if not isinstance(causal, bool):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_otel 'causal' must "
+                          "be a boolean")
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_otel %r must "
+                              "be a string" % flag)
+        try:
+            data = export_otlp(
+                self.log_path, service_name, causal=causal,
+                last=last, since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         except OSError as exc:

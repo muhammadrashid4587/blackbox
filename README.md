@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes seventeen tools: `blackbox_record` (append one step — same
+exposes eighteen tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back — with `since` /
 `until` / `last` only the steps in that time window, the same
@@ -544,7 +544,28 @@ bad bound, a reversed window, `--last` combined with
 `--since` / `--until`, or a wrongly typed argument is
 an INVALID_PARAMS error, the tool-call analogue of the
 CLI's exit code 2; works on `.jsonl` logs and `.db`
-stores, read-only, it removes or changes nothing).
+stores, read-only, it removes or changes nothing), and
+`blackbox_otel` (the session's OTLP span export as JSON —
+one span per step in a single trace — the same dict
+`blackbox otel` exports, the
+`blackbox://session/otel` resource serves and the
+`summarize_otel` prompt summarises, through the shared
+`export_otlp` from `otel.py`, so the tool, the resource,
+the prompt and the CLI always agree; with optional
+`serviceName` (default `blackbox`, like
+`--service-name`), `causal` true taking span parents
+from the causal trace reconstruction instead of the hash
+chain (like `--causal`), and `since` / `until` / `last`
+narrowing the session before spans are built, the same
+window as `blackbox otel`, the last kept step still
+running to the summary timestamp; an empty window is an
+empty span list, not an error; an empty `serviceName`, a
+non-boolean `causal`, a bad bound, a reversed window,
+`--last` combined with `--since` / `--until`, or a
+wrongly typed argument is an INVALID_PARAMS error, the
+tool-call analogue of the CLI's exit code 2; works on
+`.jsonl` logs and `.db` stores, read-only, it removes or
+changes nothing).
 The session is also readable as twelve resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
@@ -4493,9 +4514,36 @@ and `max_records` counts printed steps, not skipped ones.
   `until`, or a wrongly typed argument is an
   error. Works on `.jsonl` logs and `.db`
   stores, done (v0.159.0).
+- MCP otel tool: `blackbox_otel` returns the
+  session's OTLP span export as JSON — one span
+  per step in a single trace — the same dict
+  `blackbox otel` exports, the
+  `blackbox://session/otel` resource serves and
+  the `summarize_otel` prompt summarises,
+  through the shared `export_otlp`, so the tool,
+  the resource, the prompt and the CLI always
+  agree; the eighteenth tool, joining
+  `blackbox_tail_sample` (v0.158.0) and
+  `blackbox_metrics` (v0.159.0) over the OTLP
+  exports, so every OTLP export now has a tool,
+  a resource and a prompt. `serviceName`
+  (default `blackbox`) names the resource
+  `service.name` under the tool wire name,
+  `causal` true takes span parents from the
+  causal trace reconstruction instead of the
+  hash chain, and the same `--since` / `--until`
+  / `--last` window as `blackbox otel` narrows
+  the session before spans are built, the last
+  kept step still running to the summary
+  timestamp; an empty window is an empty span
+  list, not an error. An empty `serviceName`, a
+  non-boolean `causal`, a bad bound, a reversed
+  window, `last` combined with `since` /
+  `until`, or a wrongly typed argument is an
+  error. Works on `.jsonl` logs and `.db`
+  stores, done (v0.160.0).
   Next: the next parity gap the code shows — e.g.
-  a `blackbox_otel` tool over the span export,
-  or a prompt over a remaining report.
+  a tool or prompt over a remaining report.
 
 ## Layout
 
@@ -4508,7 +4556,7 @@ blackbox/
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
                   transcript / show / watch / retention /
-                  tail-sample / metrics tools, session
+                  tail-sample / metrics / otel tools, session
                   resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one

@@ -1175,10 +1175,12 @@ prompt for the session's OTLP metrics — per-model calls,
 input/output tokens, latency and cost where priced, and
 per-tool calls — from the same dict `blackbox metrics`
 exports, through the shared `export_otlp_metrics`, so the
-prompt and the command always agree. It takes optional
-`since` / `until` / `last` for the same time window as
-`blackbox metrics`. The prompt says a signal with no data
-points is absent, not zero, a plain int token count or an
+prompt and the command always agree. It takes an optional
+`service_name` argument (default `blackbox`) — the same
+resource `service.name` as the command's `--service-name` —
+and optional `since` / `until` / `last` for the same time
+window as `blackbox metrics`. The prompt says a signal with
+no data points is absent, not zero, a plain int token count or an
 unknown model is never priced (never a guessed number),
 latency is the gap to the next recorded step, not a measured
 execution time, and the summary and checkpoint records
@@ -1186,18 +1188,21 @@ contribute no counts; it carries the metrics only, no
 transcript and no verification result. An empty metrics list
 means no model or tool calls are in scope, not an error. A
 bad bound, a reversed window, `last` combined with `since` /
-`until`, or a wrongly typed argument is an INVALID_PARAMS
-error. Works on `.jsonl` logs and `.db` stores.
+`until`, an empty or wrongly typed `service_name`, or a
+wrongly typed argument is an INVALID_PARAMS error. Works on
+`.jsonl` logs and `.db` stores.
 An eighteenth prompt, `summarize_otel`, hands the client a
 prompt for the session as an OpenTelemetry trace — one span
 per step in a single trace, with model/tool/token
 attributes — from the same dict `blackbox otel` exports,
 through the shared `export_otlp`, so the prompt and the
-command always agree. It takes optional `since` / `until` /
-`last` for the same time window as `blackbox otel`, and
-optional `causal` for parents from the causal trace
-reconstruction instead of the hash chain. The prompt says
-a span id is its record's hash prefix (blackbox.seq is the
+command always agree. It takes an optional `service_name`
+argument (default `blackbox`) — the same resource
+`service.name` as the command's `--service-name` — optional
+`since` / `until` / `last` for the same time window as
+`blackbox otel`, and optional `causal` for parents from the
+causal trace reconstruction instead of the hash chain. The
+prompt says a span id is its record's hash prefix (blackbox.seq is the
 step number), a chain parent is not causation, causal
 links are inferred from step order, a span's duration is
 the gap to the next recorded step, not a measured
@@ -1207,21 +1212,24 @@ records are not spans; it carries the span export only, no
 transcript and no verification result. An empty spans list
 means no steps are in scope, not an error. A bad bound, a
 reversed window, `last` combined with `since` / `until`,
-or a wrongly typed argument (including a non-boolean
-`causal`) is an INVALID_PARAMS error. Works on `.jsonl`
-logs and `.db` stores.
+an empty or wrongly typed `service_name`, or a wrongly
+typed argument (including a non-boolean `causal`) is an
+INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
+stores.
 A nineteenth prompt, `summarize_tail_sample`, hands the
 client a prompt for the session's tail-sampled OTLP export
 — only the spans the tail decision keeps, with the
 decision recorded alongside — from the same dict
 `blackbox tail-sample` exports, through the shared
 `export_tail_sampled_otlp`, so the prompt and the command
-always agree. It takes the command's decision
-parameters as optional `keep_rate` / `seed` /
-`slow_ms` / `max_cost_usd` arguments (the CLI's
-`--keep-rate` / `--seed` / `--slow-ms` /
-`--max-cost-usd`), defaulting to keep rate 0.5 with
-seed 0 (like `summarize_sampling`) so the choice is
+always agree. It takes an optional `service_name`
+argument (default `blackbox`) — the same resource
+`service.name` as the command's `--service-name` — and
+the command's decision parameters as optional
+`keep_rate` / `seed` / `slow_ms` / `max_cost_usd`
+arguments (the CLI's `--keep-rate` / `--seed` /
+`--slow-ms` / `--max-cost-usd`), defaulting to keep rate 0.5
+with seed 0 (like `summarize_sampling`) so the choice is
 reproducible rather than the CLI's random default
 seed, a 5000 ms slow-span threshold and a $1 cost
 threshold; the prompt names the effective parameters,
@@ -1250,11 +1258,12 @@ transcript and no verification result. An empty spans
 list means no steps are in scope or every step was
 sampled out, not an error — the `tail_sampling` counts
 say which. A bad bound, a reversed window, `last`
-combined with `since` / `until`, or a wrongly typed
-argument (including a non-boolean `causal`, a
-`keep_rate` outside (0, 1], a non-integer `seed`, or a
-non-finite threshold) is an INVALID_PARAMS error.
-Works on `.jsonl` logs and `.db` stores.
+combined with `since` / `until`, an empty or wrongly
+typed `service_name`, or a wrongly typed argument
+(including a non-boolean `causal`, a `keep_rate` outside
+(0, 1], a non-integer `seed`, or a non-finite threshold)
+is an INVALID_PARAMS error. Works on `.jsonl` logs and
+`.db` stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -4213,9 +4222,27 @@ and `max_records` counts printed steps, not skipped ones.
   non-finite parameter is an INVALID_PARAMS error,
   the prompt-call analogue of the CLI's exit code 2.
   Works on `.jsonl` logs and `.db` stores, done
-  (v0.153.0). Next: the next parity gap the code
-  shows — e.g. `service_name` parity on the OTLP
-  prompts, or a prompt over a remaining report.
+  (v0.153.0).
+- MCP OTLP prompt `service_name` parity: the
+  `summarize_metrics`, `summarize_otel` and
+  `summarize_tail_sample` prompts take an optional
+  `service_name` argument — the same resource
+  `service.name` as `blackbox metrics / otel /
+  tail-sample --service-name`, through the shared
+  `export_otlp_metrics` / `export_otlp` /
+  `export_tail_sampled_otlp` — instead of always
+  exporting under the default name. The default is
+  unchanged (`blackbox`), so an unparameterised
+  prompt agrees with the command byte for byte, and
+  a named one lands in the export's resource
+  attributes, where a quoted summary can see it. An
+  empty or wrongly typed `service_name` is an
+  INVALID_PARAMS error, the prompt-call analogue of
+  the CLI's exit code 2. Works on `.jsonl` logs and
+  `.db` stores, done (v0.154.0). Next: the next
+  parity gap the code shows — e.g. an OTLP
+  resource or tool over the span/metrics export,
+  or a prompt over a remaining report.
 
 ## Layout
 

@@ -6964,20 +6964,21 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[15]["arguments"][1]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[16]["arguments"]],
-            ["since", "until", "last"])
+            ["service_name", "since", "until", "last"])
         self.assertFalse(prompts[16]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[17]["arguments"]],
-            ["since", "until", "last", "causal"])
+            ["service_name", "since", "until", "last", "causal"])
         self.assertFalse(prompts[17]["arguments"][0]["required"])
-        self.assertFalse(prompts[17]["arguments"][3]["required"])
+        self.assertFalse(prompts[17]["arguments"][4]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[18]["arguments"]],
-            ["since", "until", "last", "keep_rate", "seed",
-             "slow_ms", "max_cost_usd", "causal"])
+            ["service_name", "since", "until", "last",
+             "keep_rate", "seed", "slow_ms", "max_cost_usd",
+             "causal"])
         self.assertFalse(prompts[18]["arguments"][0]["required"])
-        self.assertFalse(prompts[18]["arguments"][3]["required"])
-        self.assertFalse(prompts[18]["arguments"][7]["required"])
+        self.assertFalse(prompts[18]["arguments"][4]["required"])
+        self.assertFalse(prompts[18]["arguments"][8]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[7]["arguments"]],
             ["model", "tool", "since", "until", "last"])
@@ -9560,6 +9561,24 @@ class MCPServerTest(unittest.TestCase):
                       "(last 10m)", text)
         self.assertIn('"metrics": []', text)
 
+    def test_prompts_get_summarize_metrics_service_name(self):
+        self._init()
+        self._seed_query_log()
+        # service_name is the CLI's --service-name, not
+        # hardcoded: it lands in the resource attributes.
+        text = self._prompt_metrics(
+            2, {"service_name": "my-agent"})
+        self.assertIn('"key": "service.name"', text)
+        self.assertIn('"stringValue": "my-agent"', text)
+        self.assertNotIn('"stringValue": "blackbox"', text)
+        from blackbox.otel import export_otlp_metrics
+        import json as _json
+        expected = _json.dumps(
+            export_otlp_metrics(self.path, "my-agent"),
+            indent=2, sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Session metrics:\n" + expected))
+
     def test_prompts_get_summarize_metrics_rejects_bad_window(self):
         self._init()
         self._seed_query_log()
@@ -9569,7 +9588,11 @@ class MCPServerTest(unittest.TestCase):
                           {"last": "10m", "since": self._t0},
                           {"last": "soon"},
                           {"since": 123}, {"until": True},
-                          {"last": 10}):
+                          {"last": 10},
+                          {"service_name": ""},
+                          {"service_name": 123},
+                          {"service_name": True},
+                          {"service_name": None}):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_metrics",
@@ -9645,6 +9668,23 @@ class MCPServerTest(unittest.TestCase):
                       "(last 10m)", text)
         self.assertIn('"spans": []', text)
 
+    def test_prompts_get_summarize_otel_service_name(self):
+        self._init()
+        self._seed_query_log()
+        # service_name is the CLI's --service-name, not
+        # hardcoded: it lands in the resource attributes.
+        text = self._prompt_otel(2, {"service_name": "my-agent"})
+        self.assertIn('"key": "service.name"', text)
+        self.assertIn('"stringValue": "my-agent"', text)
+        self.assertNotIn('"stringValue": "blackbox"', text)
+        from blackbox.otel import export_otlp
+        import json as _json
+        expected = _json.dumps(
+            export_otlp(self.path, "my-agent"), indent=2,
+            sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Session spans:\n" + expected))
+
     def test_prompts_get_summarize_otel_rejects_bad_args(self):
         self._init()
         self._seed_query_log()
@@ -9655,7 +9695,11 @@ class MCPServerTest(unittest.TestCase):
                           {"last": "soon"},
                           {"since": 123}, {"until": True},
                           {"last": 10}, {"causal": "yes"},
-                          {"causal": 1}):
+                          {"causal": 1},
+                          {"service_name": ""},
+                          {"service_name": 123},
+                          {"service_name": True},
+                          {"service_name": None}):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_otel",
@@ -9815,6 +9859,26 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn('"high_cost"', text)
         self.assertIn('"kept_spans": 24', text)
 
+    def test_prompts_get_summarize_tail_sample_service_name(self):
+        self._init()
+        self._seed_query_log()
+        # service_name is the CLI's --service-name, not
+        # hardcoded: it lands in the resource attributes.
+        text = self._prompt_tail_sample(
+            2, {"service_name": "my-agent"})
+        self.assertIn('"key": "service.name"', text)
+        self.assertIn('"stringValue": "my-agent"', text)
+        self.assertNotIn('"stringValue": "blackbox"', text)
+        from blackbox.tail_sampling import export_tail_sampled_otlp
+        import json as _json
+        expected = _json.dumps(
+            export_tail_sampled_otlp(
+                self.path, service_name="my-agent",
+                keep_rate=0.5, seed=0),
+            indent=2, sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Tail-sampled session spans:\n" + expected))
+
     def test_prompts_get_summarize_tail_sample_rejects_bad_args(self):
         self._init()
         self._seed_query_log()
@@ -9835,7 +9899,11 @@ class MCPServerTest(unittest.TestCase):
                           {"slow_ms": "5000"},
                           {"slow_ms": float("inf")},
                           {"max_cost_usd": float("nan")},
-                          {"max_cost_usd": False}):
+                          {"max_cost_usd": False},
+                          {"service_name": ""},
+                          {"service_name": 123},
+                          {"service_name": True},
+                          {"service_name": None}):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_tail_sample",

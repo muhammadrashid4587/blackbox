@@ -467,21 +467,23 @@ templates, and nineteen prompts:
                               calls, tokens, latency and cost, and
                               per-tool calls, like
                               `blackbox metrics`, with the same
-                              since / until / last window
+                              service_name and since / until / last
+                              window
     summarize_otel            a prompt template for summarising the
                               session as OTLP spans: one span per
                               step in a single trace, like
                               `blackbox otel`, with the same
-                              since / until / last window and
-                              causal-parent option
+                              service_name, since / until / last
+                              window and causal-parent option
     summarize_tail_sample     a prompt template for summarising the
                               session's tail-sampled OTLP export:
                               only the spans the tail decision
                               keeps, like `blackbox tail-sample`,
-                              with the same keep_rate / seed /
-                              slow_ms / max_cost_usd decision
-                              parameters, since / until / last
-                              window and causal option
+                              with the same service_name,
+                              keep_rate / seed / slow_ms /
+                              max_cost_usd decision parameters,
+                              since / until / last window and
+                              causal option
 
 Start it from the CLI:
 
@@ -517,7 +519,7 @@ from .compact import (compact_log, format_retention,
                       format_retention_projection, retention_slice,
                       session_retention)
 from .costs import cost_for
-from .otel import (MAX_SPAN_WINDOW, export_otlp,
+from .otel import (MAX_SPAN_WINDOW, SERVICE_NAME, export_otlp,
                    export_otlp_metrics, session_span, span_window)
 from .query import _parse_bound, _record_cost, query_records
 from .recorder import Recorder, _tokens_total
@@ -3010,10 +3012,22 @@ PROMPTS = [
                         "metrics: per-model calls, input/output "
                         "tokens, latency and cost, and per-tool "
                         "calls — the same metrics `blackbox "
-                        "metrics` exports. With 'since' / 'until' "
-                        "/ 'last' only the steps in that window, "
-                        "the same window as `blackbox metrics`."),
+                        "metrics` exports. 'service_name' "
+                        "(default 'blackbox') is the same "
+                        "resource service.name as the "
+                        "command's --service-name. With "
+                        "'since' / 'until' / 'last' only the "
+                        "steps in that window, the same "
+                        "window as `blackbox metrics`."),
         "arguments": [
+            {
+                "name": "service_name",
+                "description": ("The resource's service.name "
+                                "attribute (default 'blackbox'), "
+                                "like `blackbox metrics "
+                                "--service-name`."),
+                "required": False,
+            },
             {
                 "name": "since",
                 "description": ("Only steps at or after this ISO 8601 "
@@ -3043,13 +3057,25 @@ PROMPTS = [
                         "spans: one span per step in a single "
                         "trace, with model/tool/token attributes "
                         "— the same export `blackbox otel` "
-                        "prints. With 'since' / 'until' / 'last' "
-                        "only the steps in that window, the "
-                        "same window as `blackbox otel`; with "
-                        "'causal' true each span's parent comes "
+                        "prints. 'service_name' (default "
+                        "'blackbox') is the same resource "
+                        "service.name as the command's "
+                        "--service-name. With 'since' / "
+                        "'until' / 'last' only the steps in "
+                        "that window, the same window as "
+                        "`blackbox otel`; with 'causal' true "
+                        "each span's parent comes "
                         "from the causal trace reconstruction "
                         "instead of the hash chain."),
         "arguments": [
+            {
+                "name": "service_name",
+                "description": ("The resource's service.name "
+                                "attribute (default 'blackbox'), "
+                                "like `blackbox otel "
+                                "--service-name`."),
+                "required": False,
+            },
             {
                 "name": "since",
                 "description": ("Only steps at or after this ISO 8601 "
@@ -3088,7 +3114,11 @@ PROMPTS = [
                         "spans the tail decision keeps, with "
                         "the decision recorded alongside "
                         "— the same export `blackbox "
-                        "tail-sample` prints. 'keep_rate' "
+                        "tail-sample` prints. "
+                        "'service_name' (default 'blackbox') "
+                        "is the same resource service.name "
+                        "as the command's --service-name. "
+                        "'keep_rate' "
                         "(default 0.5), 'seed' (default 0, "
                         "so the choice is reproducible "
                         "rather than the CLI's random "
@@ -3107,6 +3137,14 @@ PROMPTS = [
                         "reconstruction instead of the hash "
                         "chain."),
         "arguments": [
+            {
+                "name": "service_name",
+                "description": ("The resource's service.name "
+                                "attribute (default 'blackbox'), "
+                                "like `blackbox tail-sample "
+                                "--service-name`."),
+                "required": False,
+            },
             {
                 "name": "since",
                 "description": ("Only steps at or after this ISO 8601 "
@@ -8844,6 +8882,14 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "summarize_metrics %r must be a string" % flag)
+            service_name = arguments.get("service_name",
+                                         SERVICE_NAME)
+            if (not isinstance(service_name, str)
+                    or not service_name):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_metrics 'service_name' must be a "
+                    "non-empty string")
             window = ""
             if (since is not None or until is not None
                     or last is not None):
@@ -8863,8 +8909,8 @@ class MCPServer:
                           % ", ".join(parts))
             try:
                 metrics = export_otlp_metrics(
-                    self.log_path, last=last, since=since,
-                    until=until)
+                    self.log_path, service_name, last=last,
+                    since=since, until=until)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:
@@ -8890,6 +8936,14 @@ class MCPServer:
                     return _error(
                         msg_id, INVALID_PARAMS,
                         "summarize_otel %r must be a string" % flag)
+            service_name = arguments.get("service_name",
+                                         SERVICE_NAME)
+            if (not isinstance(service_name, str)
+                    or not service_name):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_otel 'service_name' must be a "
+                    "non-empty string")
             causal = arguments.get("causal", False)
             if not isinstance(causal, bool):
                 return _error(msg_id, INVALID_PARAMS,
@@ -8920,8 +8974,8 @@ class MCPServer:
                           "trace` prints.")
             try:
                 spans = export_otlp(
-                    self.log_path, causal=causal, last=last,
-                    since=since, until=until)
+                    self.log_path, service_name, causal=causal,
+                    last=last, since=since, until=until)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:
@@ -8947,6 +9001,14 @@ class MCPServer:
                         msg_id, INVALID_PARAMS,
                         "summarize_tail_sample %r must be a string"
                         % flag)
+            service_name = arguments.get("service_name",
+                                         SERVICE_NAME)
+            if (not isinstance(service_name, str)
+                    or not service_name):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_tail_sample 'service_name' "
+                    "must be a non-empty string")
             causal = arguments.get("causal", False)
             if not isinstance(causal, bool):
                 return _error(msg_id, INVALID_PARAMS,
@@ -9021,7 +9083,8 @@ class MCPServer:
                 # against the command's seeded run. Explicit
                 # parameters override them, as on the CLI.
                 spans = export_tail_sampled_otlp(
-                    self.log_path, keep_rate=keep_rate,
+                    self.log_path, service_name=service_name,
+                    keep_rate=keep_rate,
                     seed=seed, slow_ms=slow_ms,
                     max_cost_usd=max_cost_usd,
                     causal=causal, last=last, since=since,

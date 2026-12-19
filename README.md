@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes twenty-two tools: `blackbox_record` (append one step — same
+exposes twenty-three tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library; with `ts` the step
 carries that timestamp instead of now, the same `--ts` `blackbox
 record` takes, normalised to UTC, and a timestamp that does not
@@ -592,7 +592,37 @@ non-boolean `causal`, a bad bound, a reversed window,
 wrongly typed argument is an INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; works on
 `.jsonl` logs and `.db` stores, read-only, it removes or
-changes nothing), and `blackbox_anomalies` (the session's
+changes nothing),
+`blackbox_export` (POST the session's OTLP spans to a
+collector, like `blackbox export --live` — the live half of
+`blackbox export`, whose file/stdout half is
+`blackbox_otel`, through the shared
+`OtlpHttpExporter.export_log`, so the tool and the command
+post the same spans and retry the same way: connection
+errors and 429 / 5xx with backoff, other 4xx not retried.
+`endpoint` is the collector URL (default
+`http://localhost:4318/v1/traces`, like `--otlp-endpoint`;
+http or https with a host only), `serviceName` names the
+resource `service.name` (default `blackbox`, like
+`--service-name`), `causal` true takes span parents from
+the causal trace reconstruction (like `--causal`),
+`maxRetries` (default 3, like `--max-retries`) and
+`timeout` seconds per POST (default 10, like `--timeout`)
+bound the delivery, and `since` / `until` / `last` narrow
+the exported steps, the same window as `blackbox export`.
+Returns the result as JSON — `ok`, `endpoint`,
+`exported_spans`, `dropped_spans`, `posts`,
+`failed_posts`, `error`; a collector that rejects or
+never answers is an `ok`-false result with `isError` set,
+not a protocol error, like the CLI's "export failed"
+line. A non-http(s) or hostless `endpoint`, an empty
+`serviceName`, a non-boolean `causal`, a negative or
+non-integer `maxRetries`, a non-positive or non-finite
+`timeout`, a bad bound, a reversed window, `last`
+combined with `since` / `until`, or a wrongly typed
+argument is an INVALID_PARAMS error and nothing is
+posted; works on `.jsonl` logs and `.db` stores, and the
+log itself is only read), and `blackbox_anomalies` (the session's
 suspicious steps as JSON — error results, the same tool
 called with identical arguments more than once, tool calls
 with no matching result, and steps that had a secret
@@ -1716,7 +1746,12 @@ writing a file (default `http://localhost:4318/v1/traces`, override
 with `--otlp-endpoint`). Connection errors and 429 / 5xx responses
 are retried with exponential backoff (`--max-retries`, default 3);
 other 4xx responses are not retried, and a failed export exits 1
-with the error on stderr instead of pretending it worked. For
+with the error on stderr instead of pretending it worked. Through
+MCP the same live export is the `blackbox_export` tool
+(`endpoint` / `serviceName` / `causal` / `maxRetries` / `timeout`
+and the `since` / `until` / `last` window), returning the result
+as JSON with `isError` set when the collector rejects or never
+answers. For
 recording-time export, pass `otlp_endpoint` to the Recorder (a URL,
 or `True` for the default endpoint) and each kept step is sent by a
 background thread as it is recorded — `LiveExporter` in
@@ -5006,8 +5041,37 @@ and `max_records` counts printed steps, not skipped ones.
   negative, non-finite or wrongly typed limit, or a non-boolean
   `dryRun` is an INVALID_PARAMS error and nothing is removed.
   Works on `.jsonl` logs and `.db` stores, done (v0.170.0).
+- MCP export tool: `blackbox_export`, the twenty-third
+  tool — POST the session's OTLP spans to a collector,
+  like `blackbox export --live` (the re-scan after the
+  compact tool, v0.170.0, found `--live` was the last
+  CLI capability with no tool: `blackbox export`'s
+  file/stdout half was already `blackbox_otel`).
+  `endpoint` / `serviceName` / `causal` / `maxRetries` /
+  `timeout` are the CLI's `--otlp-endpoint` /
+  `--service-name` / `--causal` / `--max-retries` /
+  `--timeout`, with the same `since` / `until` / `last`
+  window, through the shared
+  `OtlpHttpExporter.export_log`, so the tool and the
+  command post the same spans and retry the same way
+  (connection errors and 429 / 5xx with backoff, other
+  4xx not retried), returning the result as JSON (`ok`,
+  `endpoint`, `exported_spans`, `dropped_spans`,
+  `posts`, `failed_posts`, `error`); a collector that
+  rejects or never answers is an `ok`-false result with
+  `isError` set, not a protocol error, like the CLI's
+  "export failed" line. A non-http(s) or hostless
+  `endpoint`, an empty `serviceName`, a non-boolean
+  `causal`, a negative or non-integer `maxRetries`, a
+  non-positive or non-finite `timeout`, a bad bound, a
+  reversed window, `last` combined with `since` /
+  `until`, or a wrongly typed argument is an
+  INVALID_PARAMS error and nothing is posted. Works on
+  `.jsonl` logs and `.db` stores, done (v0.171.0).
   Next: re-scan the tool / resource / prompt parity
-  table for the next gap the code shows.
+  table for the next gap the code shows (bulk
+  `record --stdin` / `--file` and `--task` / `--model`
+  are the remaining record-side gaps).
 
 ## Layout
 
@@ -5020,7 +5084,8 @@ blackbox/
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
                   transcript / show / watch / retention /
-                  compact / tail-sample / metrics / otel / anomalies /
+                  compact / tail-sample / metrics / otel / export /
+                  anomalies /
                   sampling / query / analyze tools, session
                   resources, resource
                   templates for the
@@ -5102,6 +5167,7 @@ blackbox/
   live_export.py  live OTLP export: POST spans to a collector over
                   HTTP with retry/backoff, background batching
                   thread, Recorder integration, `export --live` CLI
+                  and the blackbox_export MCP tool
   redact.py       redaction before write
   verify.py       replay the chain, find the first broken record
   replay.py       transcript printer + run diff (`diff_records`,

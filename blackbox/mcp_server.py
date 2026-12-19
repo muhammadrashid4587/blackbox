@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-twenty-two tools:
+twenty-three tools:
 
     blackbox_record   append one step to the log, with an optional
                       'ts' timestamp like `blackbox record --ts`
@@ -108,6 +108,13 @@ twenty-two tools:
                       the summarize_otel prompt, with the
                       same serviceName, causal-parent option
                       and since / until / last window
+    blackbox_export   POST the session's OTLP spans to a
+                      collector, like `blackbox export --live`,
+                      with the same endpoint, serviceName,
+                      causal-parent option, retry / timeout
+                      limits and since / until / last window;
+                      the file/stdout half of `blackbox
+                      export` is blackbox_otel
     blackbox_anomalies
                       the session's suspicious steps as JSON
                       — error results, repeated identical
@@ -801,6 +808,8 @@ from .compact import (compact_log, format_retention,
                       format_retention_projection, retention_slice,
                       session_retention)
 from .costs import cost_for
+from .live_export import (DEFAULT_MAX_RETRIES, DEFAULT_OTLP_ENDPOINT,
+                          DEFAULT_TIMEOUT, OtlpHttpExporter)
 from .otel import (MAX_SPAN_WINDOW, SERVICE_NAME, export_otlp,
                    export_otlp_metrics, session_span, span_window)
 from .query import _parse_bound, _record_cost, query_records
@@ -1810,6 +1819,115 @@ TOOLS = [
                                           "instead of the "
                                           "hash chain, like "
                                           "`--causal`"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO "
+                                         "8601 timestamp with "
+                                         "a timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
+            },
+        },
+    },
+    {
+        "name": "blackbox_export",
+        "description": ("POST the session's OTLP spans to a "
+                        "collector, like `blackbox export "
+                        "--live`: the same spans "
+                        "`blackbox_otel` returns (the "
+                        "file/stdout half of `blackbox "
+                        "export`), sent through the shared "
+                        "`OtlpHttpExporter.export_log`, so "
+                        "the tool and the command always "
+                        "agree. 'endpoint' is the collector "
+                        "URL (default "
+                        "http://localhost:4318/v1/traces, "
+                        "like --otlp-endpoint; http or "
+                        "https only), 'serviceName' names "
+                        "the resource `service.name` "
+                        "(default 'blackbox', like "
+                        "--service-name), 'causal' true "
+                        "takes span parents from the causal "
+                        "trace reconstruction instead of "
+                        "the hash chain (like --causal), "
+                        "'maxRetries' (default 3, like "
+                        "--max-retries) retries connection "
+                        "errors and 429 / 5xx responses "
+                        "with backoff, 'timeout' (default "
+                        "10 seconds, like --timeout) bounds "
+                        "each POST, and with 'since' / "
+                        "'until' / 'last' only the steps in "
+                        "that window are exported, the same "
+                        "window as `blackbox export`. "
+                        "Returns the export result as JSON "
+                        "(ok, endpoint, exported_spans, "
+                        "dropped_spans, posts, "
+                        "failed_posts, error); a collector "
+                        "that rejects or never answers is "
+                        "an ok-false result with isError "
+                        "set, not a protocol error, like "
+                        "the CLI's 'export failed' line. A "
+                        "non-http(s) or hostless 'endpoint', "
+                        "an empty 'serviceName', a "
+                        "non-boolean 'causal', a negative "
+                        "or non-integer 'maxRetries', a "
+                        "non-positive or non-finite "
+                        "'timeout', a bad bound, a "
+                        "reversed window, 'last' combined "
+                        "with 'since' / 'until', or a "
+                        "wrongly typed argument is an "
+                        "INVALID_PARAMS error and nothing "
+                        "is posted."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "endpoint": {"type": "string",
+                             "description": "Collector URL "
+                                            "to POST spans "
+                                            "to (default "
+                                            "http://localhost:4318/v1/traces), "
+                                            "like "
+                                            "--otlp-endpoint"},
+                "serviceName": {"type": "string",
+                                "description": "The resource's "
+                                               "service.name "
+                                               "attribute "
+                                               "(default "
+                                               "'blackbox'), like "
+                                               "`blackbox export "
+                                               "--service-name`"},
+                "causal": {"type": "boolean",
+                           "description": "Take span parents "
+                                          "from the causal "
+                                          "trace "
+                                          "reconstruction "
+                                          "instead of the "
+                                          "hash chain, like "
+                                          "`--causal`"},
+                "maxRetries": {"type": "integer",
+                               "description": "Retries after "
+                                              "the first "
+                                              "attempt on "
+                                              "connection "
+                                              "errors and "
+                                              "429 / 5xx "
+                                              "(default 3), "
+                                              "like "
+                                              "--max-retries"},
+                "timeout": {"type": "number",
+                            "description": "Seconds to wait "
+                                           "for each POST "
+                                           "(default 10), "
+                                           "like --timeout"},
                 "since": {"type": "string",
                           "description": "Keep steps at or "
                                          "after this ISO 8601 "
@@ -4993,6 +5111,8 @@ class MCPServer:
             return self._tool_metrics(msg_id, arguments)
         if name == "blackbox_otel":
             return self._tool_otel(msg_id, arguments)
+        if name == "blackbox_export":
+            return self._tool_export(msg_id, arguments)
         if name == "blackbox_anomalies":
             return self._tool_anomalies(msg_id, arguments)
         if name == "blackbox_sampling":
@@ -6444,6 +6564,126 @@ class MCPServer:
                           "cannot read session: %s" % exc)
         return self._tool_result(msg_id, json.dumps(
             data, indent=2, sort_keys=True))
+
+    def _tool_export(self, msg_id, arguments):
+        """POST the session's spans to a collector, like
+        `blackbox export --live`.
+
+        The one CLI capability with no tool after
+        `blackbox_compact` (v0.170.0): `blackbox export`'s
+        file/stdout half is already `blackbox_otel`, but
+        `--live` — POSTing the spans to an OTLP/HTTP
+        collector — was CLI-only. Built on the shared
+        `OtlpHttpExporter.export_log`, the same exporter
+        the CLI drives, so the tool and the command post
+        the same spans and retry the same way (connection
+        errors and 429 / 5xx, exponential backoff; other
+        4xx not retried). Arguments use the tool wire
+        names: `endpoint` (default DEFAULT_OTLP_ENDPOINT,
+        like --otlp-endpoint; http or https with a host,
+        so a typo'd scheme fails here instead of inside
+        urllib), `serviceName` (default SERVICE_NAME),
+        `causal`, `maxRetries` (default
+        DEFAULT_MAX_RETRIES, like --max-retries),
+        `timeout` seconds per POST (default
+        DEFAULT_TIMEOUT, like --timeout), and the
+        `since` / `until` / `last` window, the same
+        window as `blackbox export`. Returns the result
+        as JSON — ok, endpoint, exported_spans,
+        dropped_spans, posts, failed_posts, error — with
+        isError set when the collector rejected or never
+        answered, the tool analogue of the CLI's
+        'export failed' line and non-zero exit; that is
+        a result, not a protocol error. A bad endpoint,
+        an empty `serviceName`, a non-boolean `causal`,
+        a negative or non-integer `maxRetries`, a
+        non-positive or non-finite `timeout`, a bad
+        bound, a reversed window, `last` combined with
+        `since` / `until`, or a wrongly typed argument
+        is an INVALID_PARAMS error and nothing is
+        posted, the tool-call analogue of the CLI's
+        exit code 2. The window is validated by
+        `export_log`'s shared `export_otlp` before any
+        POST, so a bad window posts nothing either.
+        Works on `.jsonl` logs and `.db` stores; the log
+        itself is only read.
+        """
+        endpoint = arguments.get("endpoint",
+                                 DEFAULT_OTLP_ENDPOINT)
+        if not isinstance(endpoint, str) or not endpoint:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_export 'endpoint' "
+                          "must be a non-empty string")
+        parsed = urlparse(endpoint)
+        if parsed.scheme not in ("http", "https") \
+                or not parsed.netloc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_export 'endpoint' "
+                          "must be an http or https URL "
+                          "with a host, like "
+                          "http://localhost:4318/v1/traces")
+        service_name = arguments.get("serviceName", SERVICE_NAME)
+        if not isinstance(service_name, str) or not service_name:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_export 'serviceName' "
+                          "must be a non-empty string")
+        causal = arguments.get("causal", False)
+        if not isinstance(causal, bool):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_export 'causal' must "
+                          "be a boolean")
+        max_retries = arguments.get("maxRetries",
+                                    DEFAULT_MAX_RETRIES)
+        if (isinstance(max_retries, bool)
+                or not isinstance(max_retries, int)
+                or max_retries < 0):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_export 'maxRetries' "
+                          "must be a non-negative integer")
+        timeout = arguments.get("timeout", DEFAULT_TIMEOUT)
+        if (isinstance(timeout, bool)
+                or not isinstance(timeout, (int, float))
+                or timeout != timeout
+                or timeout in (float("inf"), float("-inf"))
+                or timeout <= 0):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_export 'timeout' must "
+                          "be a positive finite number of "
+                          "seconds")
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_export %r must "
+                              "be a string" % flag)
+        exporter = OtlpHttpExporter(
+            endpoint, timeout=timeout,
+            max_retries=max_retries, service_name=service_name)
+        try:
+            ok = exporter.export_log(
+                self.log_path, causal=causal,
+                last=last, since=since, until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        except OSError as exc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "cannot read session: %s" % exc)
+        result = {
+            "ok": ok,
+            "endpoint": endpoint,
+            "exported_spans": exporter.exported_spans,
+            "dropped_spans": exporter.dropped_spans,
+            "posts": exporter.posts,
+            "failed_posts": exporter.failed_posts,
+            "error": exporter.last_error,
+        }
+        return self._tool_result(
+            msg_id, json.dumps(result, indent=2, sort_keys=True),
+            is_error=not ok)
 
     def _tool_anomalies(self, msg_id, arguments):
         """The session's suspicious steps, as JSON.

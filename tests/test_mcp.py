@@ -5,7 +5,9 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timezone
 
 from blackbox import Recorder
@@ -83,6 +85,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_tail_sample",
                                  "blackbox_metrics",
                                  "blackbox_otel",
+                                 "blackbox_export",
                                  "blackbox_anomalies",
                                  "blackbox_sampling",
                                  "blackbox_analyze",
@@ -10503,6 +10506,138 @@ class MCPServerTest(unittest.TestCase):
         self.assertEqual(records[1]["payload"]["text"], "step 2")
         check = verify(self.path)
         self.assertTrue(check["ok"], check)
+
+    def _collector(self, fail_first=0):
+        """A local HTTP collector capturing POST bodies."""
+        state = {"bodies": [], "requests": 0}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                state["bodies"].append(self.rfile.read(length))
+                state["requests"] += 1
+                if state["requests"] <= fail_first:
+                    self.send_response(500)
+                    self.end_headers()
+                    self.wfile.write(b"boom")
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever,
+                                  daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        endpoint = ("http://127.0.0.1:%d/v1/traces"
+                    % server.server_address[1])
+        return state, endpoint
+
+    def _export(self, msg_id, arguments):
+        response = _call(self.server, msg_id, "blackbox_export",
+                         arguments)
+        self.assertNotIn("error", response)
+        return response, json.loads(
+            response["result"]["content"][0]["text"])
+
+    def test_export_tool_posts_spans_to_collector(self):
+        self._init()
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        export = [t for t in response["result"]["tools"]
+                  if t["name"] == "blackbox_export"][0]
+        self.assertEqual(
+            set(export["inputSchema"]["properties"]),
+            {"endpoint", "serviceName", "causal", "maxRetries",
+             "timeout", "since", "until", "last"})
+        self._record_session()
+        state, endpoint = self._collector()
+        response, data = self._export(
+            6, {"endpoint": endpoint, "serviceName": "svc"})
+        self.assertFalse(response["result"]["isError"])
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["endpoint"], endpoint)
+        self.assertEqual(data["exported_spans"], 4)
+        self.assertEqual(data["dropped_spans"], 0)
+        self.assertEqual(data["posts"], 1)
+        self.assertEqual(data["failed_posts"], 0)
+        self.assertIsNone(data["error"])
+        payload = json.loads(state["bodies"][0])
+        resource = payload["resourceSpans"][0]
+        self.assertEqual(
+            resource["resource"]["attributes"][0]["value"]
+            ["stringValue"], "svc")
+        spans = resource["scopeSpans"][0]["spans"]
+        self.assertEqual([sp["name"] for sp in spans],
+                         ["model_call gpt-5", "tool_call search",
+                          "tool_result search",
+                          "model_call gpt-5"])
+        # The same spans blackbox_otel returns: the file half
+        # and the live half of `blackbox export` agree.
+        otel = _call(self.server, 7, "blackbox_otel",
+                     {"serviceName": "svc"})
+        otel_data = json.loads(otel["result"]["content"][0]["text"])
+        self.assertEqual(payload, otel_data)
+        # An empty window posts an empty span list, not an error.
+        response, data = self._export(
+            8, {"endpoint": endpoint,
+                "since": "2999-01-01T00:00:00Z"})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["exported_spans"], 0)
+        self.assertEqual(state["requests"], 2)
+
+    def test_export_tool_collector_failure_is_a_result(self):
+        self._init()
+        self._record_session()
+        state, endpoint = self._collector(fail_first=10)
+        response, data = self._export(
+            6, {"endpoint": endpoint, "maxRetries": 1,
+                "timeout": 5})
+        self.assertTrue(response["result"]["isError"])
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["exported_spans"], 0)
+        self.assertEqual(data["dropped_spans"], 4)
+        self.assertEqual(data["posts"], 2)  # first try + 1 retry
+        self.assertEqual(data["failed_posts"], 1)
+        self.assertEqual(data["error"], "HTTP 500")
+        self.assertEqual(state["requests"], 2)
+
+    def test_export_tool_rejects_bad_arguments(self):
+        self._init()
+        self._record_session()
+        state, endpoint = self._collector()
+        for arguments in (
+                {"endpoint": ""},
+                {"endpoint": 42},
+                {"endpoint": "ftp://127.0.0.1/v1/traces"},
+                {"endpoint": "http:///v1/traces"},
+                {"endpoint": endpoint, "serviceName": ""},
+                {"endpoint": endpoint, "serviceName": 42},
+                {"endpoint": endpoint, "causal": "yes"},
+                {"endpoint": endpoint, "maxRetries": -1},
+                {"endpoint": endpoint, "maxRetries": 1.5},
+                {"endpoint": endpoint, "maxRetries": True},
+                {"endpoint": endpoint, "timeout": 0},
+                {"endpoint": endpoint, "timeout": -1},
+                {"endpoint": endpoint, "timeout": "10"},
+                {"endpoint": endpoint, "timeout": True},
+                {"endpoint": endpoint, "timeout": float("nan")},
+                {"endpoint": endpoint, "timeout": float("inf")},
+                {"endpoint": endpoint, "since": 42},
+                {"endpoint": endpoint, "since": "not-a-time"},
+                {"endpoint": endpoint, "last": "10m",
+                 "since": "2026-01-01T00:00:00Z"}):
+            response = _call(self.server, 6, "blackbox_export",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        # Nothing was posted for any of them.
+        self.assertEqual(state["requests"], 0)
 
     def test_prompts_get_summarize_aggregates(self):
         self._init()

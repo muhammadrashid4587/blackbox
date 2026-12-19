@@ -5,9 +5,10 @@
 The session's raw records as a JSON array, in log order — every
 record, summary and checkpoint included. `session_records` is the
 shared computation; the `blackbox session-json` command, the
-`blackbox_session_json` MCP tool and the `blackbox://session.json`
-resource all read through it, so every surface agrees byte for
-byte. Works on .jsonl logs and .db stores, and --last / --since /
+`blackbox_session_json` MCP tool, the `blackbox://session.json`
+resource and the `summarize_session_json` MCP prompt all read
+through it, so every surface agrees byte for byte. Works on
+.jsonl logs and .db stores, and --last / --since /
 --until narrow the steps to one window, the same window as
 `blackbox replay` — the summary and checkpoint records are kept
 untouched, so the bookkeeping still describes the whole log, and

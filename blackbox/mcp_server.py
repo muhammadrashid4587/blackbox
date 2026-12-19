@@ -171,7 +171,8 @@ twenty-five tools:
     blackbox_session_json
                       the session's raw records as JSON,
                       hash chain included, like the
-                      blackbox://session.json resource —
+                      blackbox://session.json resource and
+                      the summarize_session_json prompt —
                       the same records, in log order, with
                       the same since / until / last window
                       as `blackbox replay`; the summary and
@@ -184,7 +185,7 @@ twenty-five tools:
                       bounded poll after a cursor)
 
 It also exposes the session as seventeen resources, fourteen
-resource templates, and nineteen prompts:
+resource templates, and twenty prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -819,6 +820,14 @@ resource templates, and nineteen prompts:
                               max_cost_usd decision parameters,
                               since / until / last window and
                               causal option
+    summarize_session_json    a prompt template for summarising the
+                              session's raw records as JSON, hash
+                              chain included, like the
+                              blackbox_session_json tool,
+                              `blackbox session-json` and the
+                              blackbox://session.json resource,
+                              with the same since / until / last
+                              window
 
 Start it from the CLI:
 
@@ -2443,11 +2452,13 @@ TOOLS = [
                         "array, hash chain included, in log "
                         "order — the same records the "
                         "blackbox://session.json resource "
-                        "serves and `blackbox session-json` "
-                        "prints, through the shared "
+                        "serves, `blackbox session-json` "
+                        "prints and the "
+                        "summarize_session_json prompt lists, "
+                        "through the shared "
                         "`session_records`, so the tool, the "
-                        "resource and the command always "
-                        "agree (blackbox_replay is the readable "
+                        "resource, the command and the prompt "
+                        "always agree (blackbox_replay is the readable "
                         "transcript, blackbox_show is one "
                         "step's record or a bounded window "
                         "around it, and blackbox_watch is one "
@@ -2559,7 +2570,9 @@ RESOURCES = [
         "description": ("The recorded session's raw records as a JSON "
                         "array, hash chain included — the same "
                         "records the blackbox_session_json tool "
-                        "returns. The same --since / "
+                        "returns, `blackbox session-json` prints "
+                        "and the summarize_session_json prompt "
+                        "lists. The same --since / "
                         "--until / --last window as `blackbox replay` "
                         "rides in the query string too, e.g. "
                         "blackbox://session.json"
@@ -4861,6 +4874,43 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_session_json",
+        "description": ("Summarise the recorded session from its "
+                        "raw records: what the agent did, in "
+                        "order, from the records as written — "
+                        "the same records the "
+                        "blackbox_session_json tool returns, "
+                        "`blackbox session-json` prints and "
+                        "the blackbox://session.json resource "
+                        "serves. With 'since' / 'until' / "
+                        "'last' only the steps in that "
+                        "window, the same window as "
+                        "`blackbox session-json`."),
+        "arguments": [
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 ANALYZE_PROMPT = (
@@ -5337,6 +5387,41 @@ SUMMARIZE_TAIL_SAMPLE_PROMPT = (
     "chain. Asking for this prompt changes nothing.{scope}"
     "\n\n"
     "Tail-sampled session spans:\n{spans}"
+)
+
+SUMMARIZE_SESSION_JSON_PROMPT = (
+    "Summarise this blackbox session from its raw records: what "
+    "the agent was trying to do, the steps it took in order, "
+    "and how it ended. The records below are the same ones "
+    "the blackbox_session_json tool returns, `blackbox "
+    "session-json` prints and the blackbox://session.json "
+    "resource serves — a JSON array in log order, through "
+    "the shared `session_records` — so the prompt, the "
+    "tool, the command and the resource always agree. Read "
+    "them as the record, not a summary of one: a step that "
+    "is not in the records did not happen in this session, "
+    "so do not invent steps, results or a final outcome "
+    "the records do not show. Each record is the raw record "
+    "as written — seq, timestamp, type, payload, tokens "
+    "and the hash chain — so long prompts, arguments and "
+    "results are not truncated (secrets were still "
+    "redacted before writing, and a redacted value is gone, "
+    "not hidden), tokens are a plain int count or an "
+    "input/output split and a raw record carries no cost "
+    "(never a guessed number), and `prev_hash` is the "
+    "previous record in the chain, not a causal parent. "
+    "Seeing a hash does not prove the chain is intact — "
+    "this prompt carries the records only, no verification "
+    "result; use summarize_verify to check the hash chain. "
+    "A summary record at the end totals the whole log "
+    "(events, tokens, cost where priced); no summary "
+    "record means the run never closed cleanly, which is "
+    "not by itself a failure. A checkpoint record means "
+    "earlier records were compacted away and are not in "
+    "the list. An empty list means no records are "
+    "recorded yet, not an error. Asking for this prompt "
+    "changes nothing.{window}\n\n"
+    "Session records:\n{records}"
 )
 
 
@@ -7471,7 +7556,8 @@ class MCPServer:
         """The session's raw records, as JSON, hash chain included.
 
         The same records the blackbox://session.json resource
-        serves and `blackbox session-json` prints — through the
+        serves, `blackbox session-json` prints and the
+        summarize_session_json prompt lists — through the
         shared `session_records`, dumped the same way — so the
         tool, the resource and the command always agree, byte
         for byte: every record
@@ -12145,6 +12231,56 @@ class MCPServer:
             text = SUMMARIZE_TAIL_SAMPLE_PROMPT.format(
                 scope=scope,
                 spans=json.dumps(spans, indent=2, sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_session_json":
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since), ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_session_json %r must be a string"
+                        % flag)
+            window = ""
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                window = ("\n\nThis summary covers only the steps in "
+                          "the window (%s) — the same window "
+                          "`blackbox session-json` takes — so steps "
+                          "outside the window are not in the "
+                          "records below; the summary and "
+                          "checkpoint records are kept untouched, "
+                          "so the bookkeeping still describes the "
+                          "whole log, and an empty window leaves "
+                          "just those records, not an error."
+                          % ", ".join(parts))
+            try:
+                records = session_records(
+                    self.log_path, last=last, since=since,
+                    until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_SESSION_JSON_PROMPT.format(
+                window=window,
+                records=json.dumps(records, indent=2,
+                                   sort_keys=True))
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

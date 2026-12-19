@@ -751,8 +751,10 @@ stores, read-only, it removes or changes nothing), and
 `blackbox_session_json` (the session's raw records as a
 JSON array, hash chain included, in log order — the same
 records the `blackbox://session.json` resource serves,
-through the shared `load_records` and `_window_records`,
-so the tool and the resource always agree; it was the one
+`blackbox session-json` prints and the
+`summarize_session_json` prompt lists, through the shared
+`session_records`, so the tool, the resource, the command
+and the prompt always agree; it was the one
 resource with no tool, so a client that only speaks tools
 could read the transcript (`blackbox_replay`), one step's
 record or a bounded window around it (`blackbox_show`),
@@ -778,7 +780,9 @@ the transcript is built; a bad bound, a reversed window, or
 `--last` combined with `--since` / `--until` is an error),
 `blackbox://session.json`
 (the raw records, hash chain included — the same records
-the `blackbox_session_json` tool returns), and the same `--since` /
+the `blackbox_session_json` tool returns, `blackbox
+session-json` prints and the `summarize_session_json`
+prompt lists), and the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
 `blackbox://session.json?since=2026-11-24T01:00:00Z
@@ -1746,6 +1750,43 @@ typed `service_name`, or a wrongly typed argument
 (0, 1], a non-integer `seed`, or a non-finite threshold)
 is an INVALID_PARAMS error. Works on `.jsonl` logs and
 `.db` stores.
+A twentieth prompt, `summarize_session_json`, hands the
+client a prompt for the session itself from its raw
+records: what the agent was trying to do, the steps it
+took in order, and how it ended, from the same records
+the `blackbox_session_json` tool returns, `blackbox
+session-json` prints and the `blackbox://session.json`
+resource serves — a JSON array in log order, through the
+shared `session_records` — so the prompt, the tool, the
+command and the resource always agree. It takes optional
+`since` / `until` / `last` arguments that narrow the
+steps to one window — the same window as `blackbox
+session-json` — so a client can summarise one window of
+the run; the prompt says it covers only the window, and
+the summary and checkpoint records are kept untouched,
+so the bookkeeping still describes the whole log, and an
+empty window leaves just those records, not an error.
+The prompt says to read the records as the record (a step
+not in them did not happen, so no invented steps or
+outcome), that each record is raw as written — seq,
+timestamp, type, payload, tokens and the hash chain — so
+long prompts, arguments and results are not truncated
+and secrets were redacted before writing (a redacted
+value is gone, not hidden), that tokens are a plain int
+count or an input/output split and a raw record carries
+no cost (never a guessed number), that `prev_hash` is
+the previous record in the chain, not a causal parent,
+and seeing a hash does not prove the chain is intact —
+it carries the records only, no verification result;
+`summarize_verify` checks the chain. A summary record
+totals the whole log; no summary record means the run
+never closed cleanly rather than a failure, a checkpoint
+record means earlier records were compacted away, and an
+empty list means no records recorded yet, not an error.
+A bad bound, a reversed window, `last` combined with
+`since` / `until`, or a wrongly typed argument is an
+INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
+stores.
 Point a client at that command as a stdio server. Closing the server
 (EOF / Ctrl-C) writes the summary record, like closing a Recorder.
 
@@ -2155,10 +2196,11 @@ read-only. It works on `.jsonl` logs and `.db` stores.
 **Raw session JSON.** `python -m blackbox session-json
 data/run.jsonl` prints the session's raw records as a JSON
 array, hash chain included, in log order — the same records
-the `blackbox_session_json` tool returns and the
-`blackbox://session.json` resource serves, through the shared
+the `blackbox_session_json` tool returns, the
+`blackbox://session.json` resource serves and the
+`summarize_session_json` prompt lists, through the shared
 `session_records` in `session_json.py`, so the command, the
-tool and the resource always agree byte for byte.
+tool, the resource and the prompt always agree byte for byte.
 `--since` / `--until` / `--last` narrow the steps to one
 window, the same window as `blackbox replay`; the summary and
 checkpoint records are kept untouched, so the bookkeeping
@@ -2234,7 +2276,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1160 tests, all passing (`make test`).
+- 1164 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5553,9 +5595,33 @@ and `max_records` counts printed steps, not skipped ones.
   and a bad bound, a reversed window or `--last` combined
   with `--since` / `--until` is an error, exit code 2.
   Read-only. Works on `.jsonl` logs and `.db` stores, done
-  (v0.184.0). Next: re-scan the parity table —
-  `blackbox_session_json` / `session.json` still have no
-  prompt.
+  (v0.184.0).
+
+- Session-json prompt parity: a twentieth prompt,
+  `summarize_session_json`, hands the client the session's
+  raw records to summarise (the gap the v0.184.0 re-scan
+  left: `blackbox_session_json` / `session.json` /
+  `blackbox session-json` had the tool, the resource and
+  the command, but no prompt — the raw session was the one
+  read a prompt-only client could not ask for). The
+  prompt lists the same records, dumped the same way,
+  through the shared `session_records`, so the prompt,
+  the tool, the command and the resource always agree
+  byte for byte; optional `since` / `until` / `last`
+  narrow the steps to the same window as `blackbox
+  session-json`, the summary and checkpoint records are
+  kept untouched, an empty window leaves just those
+  records, and a bad bound, a reversed window, `last`
+  combined with `since` / `until`, or a wrongly typed
+  argument is an INVALID_PARAMS error. The prompt says
+  the records are raw and untruncated (secrets redacted
+  before writing), carry no cost (never a guessed
+  number), `prev_hash` is the chain, not causation, and
+  seeing a hash does not prove the chain intact — no
+  verification result, `summarize_verify` checks it.
+  Read-only. Works on `.jsonl` logs and `.db` stores,
+  done (v0.185.0). Next: re-scan the parity table for any
+  remaining CLI-only or MCP-only surface.
 
 ## Layout
 
@@ -5589,8 +5655,8 @@ blackbox/
                   summarize_verify, summarize_replay,
                   summarize_span, summarize_show,
                   summarize_transcript, summarize_metrics,
-                  summarize_otel and summarize_tail_sample
-                  prompts,
+                  summarize_otel, summarize_tail_sample and
+                  summarize_session_json prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined
@@ -5690,8 +5756,9 @@ blackbox/
                   with --type / --model / --tool slice filters)
   session_json.py raw session records as JSON: `session_records`
                   shared by the `blackbox session-json` command,
-                  the blackbox_session_json tool and the
-                  blackbox://session.json resource
+                  the blackbox_session_json tool, the
+                  blackbox://session.json resource and the
+                  summarize_session_json prompt
   __main__.py     CLI: verify | replay | diff | mcp | record | otel
                   | export | metrics | tail-sample | query | trace
                   | compact | aggregates | costs | span | watch | show
@@ -5717,5 +5784,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1160 tests, all passing
+tests/            1164 tests, all passing
 ```

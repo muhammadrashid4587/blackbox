@@ -8809,7 +8809,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_span", "summarize_show",
                           "summarize_transcript",
                           "summarize_metrics", "summarize_otel",
-                          "summarize_tail_sample"])
+                          "summarize_tail_sample",
+                          "summarize_session_json"])
         self.assertEqual(
             [a["name"] for a in prompts[0]["arguments"]],
             ["focus", "since", "until", "last"])
@@ -8908,6 +8909,10 @@ class MCPServerTest(unittest.TestCase):
              "last"])
         self.assertFalse(prompts[8]["arguments"][0]["required"])
         self.assertFalse(prompts[6]["arguments"][1]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[19]["arguments"]],
+            ["since", "until", "last"])
+        self.assertFalse(prompts[19]["arguments"][0]["required"])
 
     def test_prompts_get_includes_transcript_and_verification(self):
         self._init()
@@ -11943,6 +11948,91 @@ class MCPServerTest(unittest.TestCase):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_replay",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def _prompt_session_json(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_session_json",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_session_json_records(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_session_json(2, {})
+        self.assertIn('"model": "gpt-5"', text)
+        self.assertIn('"model": "other-model"', text)
+        self.assertIn('"prev_hash"', text)
+        self.assertIn("do not invent steps", text)
+        self.assertIn("not truncated", text)
+        self.assertIn("never a guessed number", text)
+        self.assertIn("records only, no verification result",
+                      text)
+        self.assertNotIn("covers only the steps in the window",
+                         text)
+        # Agrees with the blackbox_session_json tool, byte for
+        # byte.
+        response = _call(self.server, 3,
+                         "blackbox_session_json", {})
+        tool_text = response["result"]["content"][0]["text"]
+        self.assertTrue(text.endswith(
+            "Session records:\n" + tool_text))
+        # A closed log's summary record totals the whole log.
+        self.server.close()
+        text = self._prompt_session_json(4, {})
+        self.assertIn('"type": "summary"', text)
+
+    def test_prompts_get_summarize_session_json_empty_log(self):
+        self._init()
+        text = self._prompt_session_json(2, {})
+        self.assertIn("An empty list means no records are "
+                      "recorded yet, not an error", text)
+        self.assertTrue(text.endswith("Session records:\n[]"))
+
+    def test_prompts_get_summarize_session_json_window(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_session_json(2, {"since": self._t1})
+        self.assertIn("covers only the steps in the window "
+                      "(since %s)" % self._t1, text)
+        self.assertNotIn("gpt-5", text)
+        self.assertIn("other-model", text)
+        text = self._prompt_session_json(
+            3, {"since": self._t0, "until": self._t0})
+        self.assertIn("gpt-5", text)
+        self.assertNotIn("other-model", text)
+        # Steps an hour old are outside a 10m last window; the
+        # empty window leaves no steps, not an error.
+        text = self._prompt_session_json(4, {"last": "10m"})
+        self.assertIn("covers only the steps in the window "
+                      "(last 10m)", text)
+        self.assertNotIn("gpt-5", text)
+        self.assertTrue(text.endswith("Session records:\n[]"))
+        # Closed, an empty window leaves just the summary
+        # (whose cost breakdown still names the whole log's
+        # models, but no step record is in the window).
+        self.server.close()
+        text = self._prompt_session_json(5, {"last": "10m"})
+        self.assertIn('"type": "summary"', text)
+        self.assertNotIn('"model": "gpt-5"', text)
+
+    def test_prompts_get_summarize_session_json_rejects_bad(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in ({"since": "not-a-time"},
+                          {"since": "2026-01-01T00:00:00"},
+                          {"since": self._t2, "until": self._t0},
+                          {"last": "10m", "since": self._t0},
+                          {"last": "soon"},
+                          {"since": 123}, {"until": True},
+                          {"last": 10}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_session_json",
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)

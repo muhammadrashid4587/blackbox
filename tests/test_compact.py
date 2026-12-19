@@ -197,6 +197,31 @@ class CompactTest(unittest.TestCase):
         self.assertTrue(check["ok"], check)
         self.assertEqual(check["records"], 5)  # checkpoint + 3 + summary
 
+    def test_recorder_reopen_continues_on_compacted_chain(self):
+        # The log is compacted while the Recorder is still open (the
+        # MCP blackbox_compact tool's case): reopen() re-reads it, so
+        # the next step chains from the checkpoint instead of
+        # appending to the replaced file on the old chain.
+        rec = Recorder(self.path, task="reopen test")
+        for i in range(5):
+            rec.record("note", {"text": "step %d" % i})
+        result = compact_log(self.path, keep_n=2)
+        self.assertTrue(result["changed"])
+        rec.reopen()
+        self.assertEqual(rec.task, "reopen test")
+        seq = rec.record("note", {"text": "after compact"})
+        self.assertEqual(seq, 3)  # checkpoint + 2 kept, then this
+        rec.close()
+        records = load_records(self.path)
+        self.assertEqual([r["type"] for r in records],
+                         ["checkpoint", "note", "note", "note",
+                          "summary"])
+        check = verify(self.path)
+        self.assertTrue(check["ok"], check)
+        self.assertEqual(check["compacted"], 3)
+        with self.assertRaises(RuntimeError):
+            rec.reopen()
+
 
 class RetentionLogTest(unittest.TestCase):
     def setUp(self):

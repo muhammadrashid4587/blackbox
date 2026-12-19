@@ -259,6 +259,40 @@ class Recorder:
             self._accumulate_cost(model, tokens)
         return record["seq"]
 
+    def reopen(self):
+        """Re-read the log from disk and continue recording on it.
+
+        For when the log was rewritten under this Recorder — a
+        compaction (`compact_log`) replaces the file (JSONL) or every
+        row (SQLite) and re-chains the kept records from a checkpoint,
+        so this Recorder's open handle, next seq and prev_hash all
+        point at the old chain. reopen() closes the handle without
+        writing a summary, resets the running totals, and resumes
+        from the log as it now stands, exactly as a fresh Recorder on
+        the same path would — task, model, sampling and the live
+        exporter carry over, since the session continues. Raises
+        RuntimeError on a closed Recorder.
+        """
+        if self._closed:
+            raise RuntimeError("Recorder is closed")
+        if self._sqlite:
+            self._store.close()
+            self._store = SQLiteStore(self.path)
+        else:
+            self._file.close()
+            self._file = None
+        self._seq = 0
+        self._prev_hash = GENESIS_PREV_HASH
+        self._count = 0
+        self._total_tokens = 0
+        self._cost = {}
+        self._started = None
+        self._trace_id = None
+        if self._has_data():
+            self._resume()
+        if not self._sqlite:
+            self._file = open(self.path, "a", encoding="utf-8")
+
     def close(self):
         """Write the final summary record and close the log."""
         if self._closed:

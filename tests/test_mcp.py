@@ -79,6 +79,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_span", "blackbox_transcript",
                                  "blackbox_show", "blackbox_watch",
                                  "blackbox_retention",
+                                 "blackbox_compact",
                                  "blackbox_tail_sample",
                                  "blackbox_metrics",
                                  "blackbox_otel",
@@ -10338,6 +10339,170 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("--keep-n 2: would remove %d record(s), keep %d"
                       % (data["projections"][1]["would_remove"],
                          data["projections"][1]["kept"]), text)
+
+    def _compact(self, msg_id, arguments):
+        response = _call(self.server, msg_id, "blackbox_compact",
+                         arguments)
+        self.assertNotIn("error", response)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(response["result"]["content"][0]["text"])
+
+    def test_compact_tool_keep_n_and_recording_continues(self):
+        self._init()
+        # The schema advertises the CLI's limits, like --keep-days /
+        # --keep-n / --dry-run.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        compact = [t for t in response["result"]["tools"]
+                   if t["name"] == "blackbox_compact"][0]
+        self.assertEqual(
+            set(compact["inputSchema"]["properties"]),
+            {"keepDays", "keepN", "dryRun"})
+        self._record_session()
+        data = self._compact(6, {"keepN": 2})
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["compacted"], 2)
+        self.assertEqual(data["kept"], 2)
+        self.assertIsNotNone(data["head_hash"])
+        self.assertIsNotNone(data["checkpoint_hash"])
+        self.assertIsNone(data["cutoff_ts"])
+        # The retention read side now reports the compaction.
+        state = self._retention(7, {})
+        self.assertTrue(state["compacted"])
+        self.assertEqual(state["compacted_count"], 2)
+        self.assertEqual(state["steps"], 2)
+        # Recording continues on the compacted chain: checkpoint 0,
+        # kept steps 1-2, so the next step is seq 3, not seq 4 on the
+        # old chain.
+        response = _call(self.server, 8, "blackbox_record",
+                         {"type": "note",
+                          "payload": {"text": "after compact"}})
+        self.assertIn("recorded step 3",
+                      response["result"]["content"][0]["text"])
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual([r["type"] for r in records],
+                         ["checkpoint", "tool_result", "model_call",
+                          "note", "summary"])
+        self.assertEqual([r["seq"] for r in records],
+                         [0, 1, 2, 3, 4])
+        check = verify(self.path)
+        self.assertTrue(check["ok"], check)
+        self.assertEqual(check["compacted"], 2)
+
+    def test_compact_tool_dry_run_writes_nothing(self):
+        self._init()
+        self._record_session()
+        # The dry run agrees with the retention projection.
+        projection = self._retention(
+            6, {"projection": "keep-n", "keepN": 1})
+        data = self._compact(7, {"keepN": 1, "dryRun": True})
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["compacted"],
+                         projection["would_remove"])
+        self.assertEqual(data["kept"], projection["kept"])
+        self.assertEqual(data["head_hash"], projection["head_hash"])
+        self.assertIsNone(data["checkpoint_hash"])
+        state = self._retention(8, {})
+        self.assertFalse(state["compacted"])
+        self.assertEqual(state["steps"], 4)
+        # The Recorder was left as it was: next step is seq 4.
+        response = _call(self.server, 9, "blackbox_record",
+                         {"type": "note", "payload": {}})
+        self.assertIn("recorded step 4",
+                      response["result"]["content"][0]["text"])
+
+    def test_compact_tool_nothing_to_remove(self):
+        self._init()
+        self._record_session()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        data = self._compact(6, {"keepN": 100})
+        self.assertFalse(data["changed"])
+        self.assertEqual(data["compacted"], 0)
+        self.assertEqual(data["kept"], 4)
+        self.assertIsNone(data["checkpoint_hash"])
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        response = _call(self.server, 7, "blackbox_record",
+                         {"type": "note", "payload": {}})
+        self.assertIn("recorded step 4",
+                      response["result"]["content"][0]["text"])
+
+    def test_compact_tool_keep_days(self):
+        self._init()
+        rec = self.server.recorder
+        rec.record("note", {"text": "old 1"},
+                   ts="2020-01-01T00:00:00Z")
+        rec.record("note", {"text": "old 2"},
+                   ts="2020-01-02T00:00:00Z")
+        rec.record("note", {"text": "new"})
+        # Both limits given: a record must satisfy both, so keepN 3
+        # alone would keep everything but keepDays still drops the
+        # two old steps.
+        data = self._compact(2, {"keepDays": 30, "keepN": 3})
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["compacted"], 2)
+        self.assertEqual(data["kept"], 1)
+        self.assertIsNotNone(data["cutoff_ts"])
+        response = _call(self.server, 3, "blackbox_record",
+                         {"type": "note", "payload": {}})
+        self.assertIn("recorded step 2",
+                      response["result"]["content"][0]["text"])
+        self.server.close()
+        check = verify(self.path)
+        self.assertTrue(check["ok"], check)
+
+    def test_compact_tool_rejects_bad_arguments(self):
+        self._init()
+        self._record_session()
+        for arguments in ({}, {"dryRun": True},
+                          {"keepN": -1}, {"keepN": 2.5},
+                          {"keepN": "2"}, {"keepN": True},
+                          {"keepDays": -1}, {"keepDays": "30"},
+                          {"keepDays": True},
+                          {"keepDays": float("nan")},
+                          {"keepDays": float("inf")},
+                          {"keepN": 1, "dryRun": "yes"},
+                          {"keepN": 1, "dryRun": 1},
+                          {"keepN": 1, "dryRun": None}):
+            response = _call(self.server, 6, "blackbox_compact",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        # Nothing was removed and the Recorder still works.
+        state = self._retention(7, {})
+        self.assertFalse(state["compacted"])
+        self.assertEqual(state["steps"], 4)
+        response = _call(self.server, 8, "blackbox_record",
+                         {"type": "note", "payload": {}})
+        self.assertIn("recorded step 4",
+                      response["result"]["content"][0]["text"])
+
+    def test_compact_tool_sqlite_and_recording_continues(self):
+        self.server.close()
+        self.path = os.path.join(self.tmp.name, "run.db")
+        self.server = MCPServer(self.path, task="mcp test")
+        self._init()
+        for i in range(3):
+            _call(self.server, 2 + i, "blackbox_record",
+                  {"type": "note", "payload": {"text": "step %d" % i}})
+        data = self._compact(5, {"keepN": 1})
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["compacted"], 2)
+        self.assertEqual(data["kept"], 1)
+        response = _call(self.server, 6, "blackbox_record",
+                         {"type": "note",
+                          "payload": {"text": "after compact"}})
+        self.assertIn("recorded step 2",
+                      response["result"]["content"][0]["text"])
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual([r["type"] for r in records],
+                         ["checkpoint", "note", "note", "summary"])
+        self.assertEqual(records[1]["payload"]["text"], "step 2")
+        check = verify(self.path)
+        self.assertTrue(check["ok"], check)
 
     def test_prompts_get_summarize_aggregates(self):
         self._init()

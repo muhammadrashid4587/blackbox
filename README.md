@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes twenty-one tools: `blackbox_record` (append one step — same
+exposes twenty-two tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library; with `ts` the step
 carries that timestamp instead of now, the same `--ts` `blackbox
 record` takes, normalised to UTC, and a timestamp that does not
@@ -506,7 +506,25 @@ reversed window, `--last` combined with `--since` / `--until`,
 an unknown `projection`, or a wrongly typed argument is an
 INVALID_PARAMS error, the
 tool-call analogue of the CLI's exit code 2; read-only, it
-removes or changes nothing), and
+removes or changes nothing),
+`blackbox_compact` (compact the log itself, like `blackbox
+compact` — the write side of `blackbox_retention`'s dry-run
+projections: `keepDays` keeps records from the last that many
+days (like `--keep-days`), `keepN` keeps the newest that many
+records (like `--keep-n`), at least one is required and with
+both a record must satisfy both to be kept, and `dryRun` true
+reports what would be removed without writing anything, like
+`--dry-run` — through the shared `compact_log`, so the tool and
+the command always agree, returning the compaction result as
+JSON; nothing to remove means `changed` is false and the log is
+left byte-identical, and after a real compaction the Recorder
+reopens on the compacted log (`Recorder.reopen`), so recording
+continues on the new chain instead of appending to the old one;
+the removed records are gone, the checkpoint certifying only how
+many were removed and the head hash; no limit, a negative,
+non-finite or wrongly typed limit, or a non-boolean `dryRun` is
+an INVALID_PARAMS error and nothing is removed; works on
+`.jsonl` logs and `.db` stores), and
 `blackbox_tail_sample` (the session's tail-sampled OTLP span
 export as JSON — only the spans the tail decision keeps, with
 the `tail_sampling` decision recorded alongside — the same
@@ -1778,7 +1796,11 @@ Compacting twice accumulates the count, and `--dry-run` reports what
 would be removed without writing. The checkpoint certifies that N
 records existed up to a given head hash and were removed — it does
 not let anyone re-verify the removed records themselves; they are
-gone. Compaction works on `.jsonl` logs and `.db` stores.
+gone. Compaction works on `.jsonl` logs and `.db` stores, and
+through MCP as the `blackbox_compact` tool (`keepDays` / `keepN` /
+`dryRun`, the same limits and result as the CLI); after a real
+compaction the server's Recorder reopens on the compacted log, so
+recording continues on the new chain.
 
 **Retention state.** `python -m blackbox retention data/run.jsonl`
 prints the session's retention state without an MCP client: whether
@@ -1954,7 +1976,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1080 tests, all passing (`make test`).
+- 1087 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -4966,9 +4988,26 @@ and `max_records` counts printed steps, not skipped ones.
   nothing is recorded, the tool-call analogue of the CLI exiting
   non-zero on a bad `--ts`; no `ts` (or `null`) still stamps now.
   Works on `.jsonl` logs and `.db` stores, done (v0.169.0).
+- MCP compact tool: `blackbox_compact`, the twenty-second tool —
+  compact the log itself, like `blackbox compact`, the write side
+  of the retention trio's dry-run projections (the re-scan after
+  the record ts argument, v0.169.0, found `blackbox compact` was
+  still CLI-only). `keepDays` / `keepN` are the CLI's
+  `--keep-days` / `--keep-n` (at least one required, both means a
+  record must satisfy both) and `dryRun` is `--dry-run`, through
+  the shared `compact_log`, so the tool and the command always
+  agree, returning the compaction result as JSON; nothing to
+  remove leaves the log byte-identical. The server holds a
+  Recorder open on the log compaction rewrites, so after a real
+  compaction it reopens on the compacted log — new
+  `Recorder.reopen()`, resuming exactly as a fresh Recorder would
+  — and recording continues on the checkpoint chain instead of
+  appending to the replaced file on the old one. No limit, a
+  negative, non-finite or wrongly typed limit, or a non-boolean
+  `dryRun` is an INVALID_PARAMS error and nothing is removed.
+  Works on `.jsonl` logs and `.db` stores, done (v0.170.0).
   Next: re-scan the tool / resource / prompt parity
-  table for the next gap the code shows (`blackbox compact` is
-  still CLI-only — the retention trio is its dry-run read side).
+  table for the next gap the code shows.
 
 ## Layout
 
@@ -4981,7 +5020,7 @@ blackbox/
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
                   transcript / show / watch / retention /
-                  tail-sample / metrics / otel / anomalies /
+                  compact / tail-sample / metrics / otel / anomalies /
                   sampling / query / analyze tools, session
                   resources, resource
                   templates for the
@@ -5027,7 +5066,8 @@ blackbox/
                   blackbox://session/trace/{seq} template
   compact.py      retention / compaction: drop old records, anchor
                   them with a hash-chain checkpoint record (head
-                  hash, removed count, cutoff); `blackbox compact` CLI;
+                  hash, removed count, cutoff); `blackbox compact` CLI
+                  and the blackbox_compact tool;
                   `session_retention` returns the retention state as
                   JSON-able data for the summarize_retention prompt
                   and the blackbox_retention tool, and
@@ -5106,5 +5146,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1080 tests, all passing
+tests/            1087 tests, all passing
 ```

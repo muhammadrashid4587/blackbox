@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-twenty-one tools:
+twenty-two tools:
 
     blackbox_record   append one step to the log, with an optional
                       'ts' timestamp like `blackbox record --ts`
@@ -76,6 +76,13 @@ twenty-one tools:
                       is still in the log, and what `blackbox
                       compact` would remove next, like the
                       summarize_retention prompt
+    blackbox_compact  compact the log itself, like `blackbox
+                      compact`: drop the records outside the
+                      keepDays / keepN limits and anchor them with
+                      a hash-chain checkpoint (dryRun reports what
+                      would go without writing); the Recorder
+                      reopens on the compacted log, so recording
+                      continues on the new chain
     blackbox_tail_sample
                       the session's tail-sampled OTLP span export
                       as JSON — only the spans the tail decision
@@ -1524,6 +1531,58 @@ TOOLS = [
                                         "long, a duration like 10m — "
                                         "cannot be combined with since "
                                         "or until"},
+            },
+        },
+    },
+    {
+        "name": "blackbox_compact",
+        "description": ("Compact the log itself, like `blackbox "
+                        "compact`: drop the records outside the "
+                        "limits and anchor them with a hash-chain "
+                        "checkpoint record (the removed count and "
+                        "the head hash — the removed records "
+                        "themselves are gone), so verify still "
+                        "passes on the compacted log — the write "
+                        "side of blackbox_retention's dry-run "
+                        "projections, through the shared "
+                        "`compact_log`, so the tool and the "
+                        "command always agree. 'keepDays' keeps "
+                        "records from the last that many days "
+                        "(like --keep-days), 'keepN' keeps the "
+                        "newest that many records (like "
+                        "--keep-n); at least one is required, and "
+                        "with both a record must satisfy both to "
+                        "be kept. 'dryRun' true reports what "
+                        "would be removed without writing "
+                        "anything, like --dry-run. Returns the "
+                        "compaction result as JSON (changed, "
+                        "compacted, kept, head_hash, "
+                        "checkpoint_hash, cutoff_ts); nothing to "
+                        "remove means changed is false and the log "
+                        "is left byte-identical. After a real "
+                        "compaction the Recorder reopens on the "
+                        "compacted log, so recording continues on "
+                        "the new chain. No limit, a negative or "
+                        "wrongly typed limit, or a non-boolean "
+                        "'dryRun' is an INVALID_PARAMS error and "
+                        "nothing is removed."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keepDays": {"type": "number",
+                             "description": "Keep records from the "
+                                            "last this many days, "
+                                            "like --keep-days"},
+                "keepN": {"type": "integer",
+                          "description": "Keep the newest this "
+                                         "many records, like "
+                                         "--keep-n"},
+                "dryRun": {"type": "boolean",
+                           "description": "Report what would be "
+                                          "removed without "
+                                          "writing anything, like "
+                                          "--dry-run (default "
+                                          "false)"},
             },
         },
     },
@@ -4926,6 +4985,8 @@ class MCPServer:
             return self._tool_watch(msg_id, arguments)
         if name == "blackbox_retention":
             return self._tool_retention(msg_id, arguments)
+        if name == "blackbox_compact":
+            return self._tool_compact(msg_id, arguments)
         if name == "blackbox_tail_sample":
             return self._tool_tail_sample(msg_id, arguments)
         if name == "blackbox_metrics":
@@ -5462,6 +5523,73 @@ class MCPServer:
             data = retention_slice(data, projection, value)
         return self._tool_result(msg_id, json.dumps(
             data, indent=2, sort_keys=True))
+
+    def _tool_compact(self, msg_id, arguments):
+        """Compact the log itself, like `blackbox compact`.
+
+        The write side of `blackbox_retention`'s dry-run projections:
+        drop the records outside the limits and anchor them with a
+        hash-chain checkpoint, through the shared `compact_log`, so
+        the tool and the command always agree. 'keepDays' keeps
+        records from the last that many days (a number, like
+        --keep-days), 'keepN' keeps the newest that many records
+        (like --keep-n); at least one is required, and with both a
+        record must satisfy both to be kept, the same rule as the
+        CLI. 'dryRun' true reports what would be removed without
+        writing anything, like --dry-run. Returns the `compact_log`
+        result as JSON; nothing to remove means changed is false and
+        the log is left byte-identical. The removed records are
+        gone: the checkpoint certifies only how many were removed
+        and the head hash up to which they existed.
+
+        The server holds a Recorder open on the log, and compaction
+        rewrites it (a replaced file, or replaced SQLite rows) and
+        re-chains the kept records from the checkpoint — so after a
+        real compaction the Recorder reopens on the compacted log
+        (`Recorder.reopen`), and recording continues on the new
+        chain instead of appending to the old one. A dry run, and a
+        compaction that changed nothing, leave the Recorder as it
+        is. No limit, a negative, non-finite or wrongly typed limit,
+        or a non-boolean 'dryRun' is an INVALID_PARAMS error and
+        nothing is removed, the tool-call analogue of the CLI's
+        exit code 2. Works on `.jsonl` logs and `.db` stores.
+        """
+        keep_days = arguments.get("keepDays")
+        keep_n = arguments.get("keepN")
+        dry_run = arguments.get("dryRun", False)
+        if keep_days is not None and (
+                isinstance(keep_days, bool)
+                or not isinstance(keep_days, (int, float))
+                or keep_days != keep_days
+                or keep_days in (float("inf"), float("-inf"))
+                or keep_days < 0):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_compact 'keepDays' must be a "
+                          "non-negative finite number")
+        if keep_n is not None and (
+                not isinstance(keep_n, int)
+                or isinstance(keep_n, bool) or keep_n < 0):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_compact 'keepN' must be a "
+                          "non-negative integer")
+        if not isinstance(dry_run, bool):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_compact 'dryRun' must be a "
+                          "boolean")
+        if keep_days is None and keep_n is None:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_compact needs 'keepDays' or "
+                          "'keepN', like `blackbox compact` needs "
+                          "--keep-days or --keep-n")
+        try:
+            result = compact_log(self.log_path, keep_days=keep_days,
+                                 keep_n=keep_n, dry_run=dry_run)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        if result["changed"] and not dry_run:
+            self.recorder.reopen()
+        return self._tool_result(msg_id, json.dumps(
+            result, indent=2, sort_keys=True))
 
     def _tool_trace(self, msg_id, arguments):
         """One step's full record, or a bounded window of

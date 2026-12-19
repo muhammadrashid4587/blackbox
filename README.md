@@ -206,7 +206,11 @@ the run's cost under the summary.
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
 exposes twenty-one tools: `blackbox_record` (append one step — same
-redaction, hash chain and fsync as the library), `blackbox_verify`
+redaction, hash chain and fsync as the library; with `ts` the step
+carries that timestamp instead of now, the same `--ts` `blackbox
+record` takes, normalised to UTC, and a timestamp that does not
+parse or carries no timezone is an INVALID_PARAMS error with nothing
+recorded), `blackbox_verify`
 (check the chain — the same shared `verify` result the
 `blackbox://session/verify` resource serves as JSON and the
 `summarize_verify` prompt lists; takes no arguments, the whole
@@ -1950,7 +1954,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1074 tests, all passing (`make test`).
+- 1080 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -4949,8 +4953,22 @@ and `max_records` counts printed steps, not skipped ones.
   bound, a reversed window, or `?last=` combined with
   `?since=` / `?until=` is an error. Works on `.jsonl`
   logs and `.db` stores, read-only, done (v0.168.0).
+- MCP record ts argument: `blackbox_record` takes an optional `ts`
+  — the step carries that timestamp instead of now, the same `--ts`
+  `blackbox record` takes (and each bulk `--stdin` / `--file` step
+  carries), through the shared `Recorder.record`, so the tool and
+  the command always write the same record; the re-scan after the
+  analyze resource (v0.168.0) found every report now has its tool,
+  resource and prompt, and this was the next argument gap — the one
+  write tool could not stamp a step at a chosen time. The timestamp
+  is normalised to UTC `Z` form; one that does not parse, carries
+  no timezone, or is wrongly typed is an INVALID_PARAMS error and
+  nothing is recorded, the tool-call analogue of the CLI exiting
+  non-zero on a bad `--ts`; no `ts` (or `null`) still stamps now.
+  Works on `.jsonl` logs and `.db` stores, done (v0.169.0).
   Next: re-scan the tool / resource / prompt parity
-  table for the next gap the code shows.
+  table for the next gap the code shows (`blackbox compact` is
+  still CLI-only — the retention trio is its dry-run read side).
 
 ## Layout
 
@@ -5088,5 +5106,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1074 tests, all passing
+tests/            1080 tests, all passing
 ```

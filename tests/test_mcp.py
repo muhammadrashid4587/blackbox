@@ -107,6 +107,63 @@ class MCPServerTest(unittest.TestCase):
         response = _call(self.server, 2, "blackbox_record", {"payload": {}})
         self.assertEqual(response["error"]["code"], -32602)
 
+    def test_record_tool_ts_argument(self):
+        self._init()
+        # The schema advertises ts, like `blackbox record --ts`.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        record = response["result"]["tools"][0]
+        self.assertEqual(record["name"], "blackbox_record")
+        self.assertIn("ts", record["inputSchema"]["properties"])
+        response = _call(self.server, 3, "blackbox_record", {
+            "type": "tool_call",
+            "payload": {"tool": "search"},
+            # An offset timestamp is normalised to UTC 'Z' form,
+            # the same record the CLI's --ts writes.
+            "ts": "2026-11-24T03:00:00+02:00",
+        })
+        self.assertFalse(response["result"]["isError"])
+        self.assertIn("recorded step 0",
+                      response["result"]["content"][0]["text"])
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual(records[0]["ts"], "2026-11-24T01:00:00Z")
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_record_tool_rejects_bad_ts(self):
+        self._init()
+        # Unparseable, timezone-less and wrongly typed ts values
+        # are INVALID_PARAMS, like `blackbox record --ts` exiting
+        # non-zero — and nothing is recorded for any of them.
+        for msg_id, ts in [(2, "not-a-time"),
+                           (3, "2026-11-24T01:00:00"),
+                           (4, 1763946000),
+                           (5, True)]:
+            response = _call(self.server, msg_id, "blackbox_record", {
+                "type": "note", "payload": {}, "ts": ts})
+            self.assertEqual(response["error"]["code"], -32602, ts)
+        # The next good step still takes seq 0: the rejected
+        # calls left the log (and the chain) untouched.
+        response = _call(self.server, 6, "blackbox_record", {
+            "type": "note", "payload": {"text": "hello"},
+            "ts": "2026-11-24T01:00:00Z"})
+        self.assertIn("recorded step 0",
+                      response["result"]["content"][0]["text"])
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual(len(records), 2)  # step + summary
+        self.assertEqual(records[0]["ts"], "2026-11-24T01:00:00Z")
+
+    def test_record_tool_ts_none_means_now(self):
+        self._init()
+        response = _call(self.server, 2, "blackbox_record", {
+            "type": "note", "payload": {}, "ts": None})
+        self.assertFalse(response["result"]["isError"])
+        self.server.close()
+        records = load_records(self.path)
+        # Stamped with the current time, in UTC 'Z' form.
+        self.assertTrue(records[0]["ts"].endswith("Z"))
+
     def test_verify_tool_reports_intact_chain(self):
         self._init()
         _call(self.server, 2, "blackbox_record",

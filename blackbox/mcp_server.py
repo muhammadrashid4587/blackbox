@@ -7,7 +7,8 @@ library, like the rest of blackbox.
 The server holds one Recorder open on the configured log and exposes
 twenty-one tools:
 
-    blackbox_record   append one step to the log
+    blackbox_record   append one step to the log, with an optional
+                      'ts' timestamp like `blackbox record --ts`
     blackbox_verify   check the log's hash chain
     blackbox_replay   read the log back as a transcript, like
                       `blackbox replay`, with the same since /
@@ -845,7 +846,12 @@ TOOLS = [
         "name": "blackbox_record",
         "description": ("Append one agent step to the blackbox log. "
                         "The payload is redacted before it is hashed or "
-                        "written, like every record."),
+                        "written, like every record. With 'ts' the step "
+                        "carries that timestamp instead of now — the "
+                        "same --ts `blackbox record` takes, normalised "
+                        "to UTC; a timestamp that does not parse, or "
+                        "carries no timezone, is an INVALID_PARAMS "
+                        "error and nothing is recorded."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -857,6 +863,12 @@ TOOLS = [
                 "tokens": {"description": "Token count (int) or "
                                           "input/output split "
                                           "({\"input\": n, \"output\": n})"},
+                "ts": {"type": "string",
+                       "description": "ISO 8601 timestamp for the "
+                                      "step, with a timezone, e.g. "
+                                      "2026-11-24T01:00:00Z (default: "
+                                      "now) — the same --ts "
+                                      "`blackbox record` takes"},
             },
             "required": ["type"],
         },
@@ -4949,7 +4961,20 @@ class MCPServer:
         if tokens is not None and not isinstance(tokens, (int, dict)):
             return _error(msg_id, INVALID_PARAMS,
                           "tokens must be an int or an input/output object")
-        seq = self.recorder.record(event_type, payload, tokens=tokens)
+        ts = arguments.get("ts")
+        if ts is not None and not isinstance(ts, str):
+            return _error(msg_id, INVALID_PARAMS,
+                          "ts must be an ISO 8601 timestamp string "
+                          "with a timezone, e.g. 2026-11-24T01:00:00Z")
+        try:
+            seq = self.recorder.record(event_type, payload,
+                                       tokens=tokens, ts=ts)
+        except ValueError as exc:
+            # A bad ts (unparseable, or no timezone): the Recorder
+            # raises before writing, so the log is untouched — the
+            # tool-call analogue of `blackbox record --ts` exiting
+            # non-zero on the same input.
+            return _error(msg_id, INVALID_PARAMS, str(exc))
         return self._tool_result(
             msg_id, "recorded step %d (%s)" % (seq, event_type))
 

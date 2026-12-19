@@ -126,11 +126,13 @@ twenty-one tools:
                       the focus line, the windowed transcript
                       and the whole log's verification, the
                       same bundle the analyze_session prompt
-                      formats, with the same focus and
+                      formats and the
+                      blackbox://session/analyze resource
+                      serves, with the same focus and
                       since / until / last window (it calls
                       no model; the client analyses it)
 
-It also exposes the session as sixteen resources, fourteen
+It also exposes the session as seventeen resources, fourteen
 resource templates, and nineteen prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -462,6 +464,33 @@ resource templates, and nineteen prompts:
                               not a resource error, and an
                               empty log verifies with zero
                               records
+    blackbox://session/analyze
+                              the session's analysis bundle as
+                              JSON — the focus and its readable
+                              focus line, the windowed
+                              transcript and the whole log's
+                              verification — the same bundle
+                              the blackbox_analyze tool returns
+                              and the analyze_session prompt
+                              formats, through the shared
+                              `_analyze_summary`, so the
+                              resource, the tool and the prompt
+                              always agree; `?focus=` (`errors`,
+                              `cost`, `tool usage`, or anything
+                              else; an empty `?focus=` is no
+                              focus, like the tool) and the
+                              same --since / --until / --last
+                              window as `blackbox replay` ride
+                              in the query string too, and
+                              narrow the transcript only, while
+                              the verification still covers the
+                              whole log; an empty window is an
+                              empty transcript, not an error,
+                              and it calls no model — the
+                              client analyses the bundle. A bad
+                              bound, a reversed window, or
+                              `last` combined with `since` /
+                              `until` is an error
     blackbox://session/diff/{other_path}
                               the same diff as a resource template:
                               a client lists it with
@@ -620,7 +649,9 @@ resource templates, and nineteen prompts:
                               summarize_replay; the verification
                               still covers the whole log; the
                               same bundle the blackbox_analyze
-                              tool returns as JSON)
+                              tool returns as JSON and the
+                              blackbox://session/analyze
+                              resource serves)
     summarize_costs           a prompt template for summarising the
                               session's cost per model
     summarize_anomalies       a prompt template for summarising the
@@ -1879,10 +1910,12 @@ TOOLS = [
                         "the focus line, the transcript and "
                         "the whole log's hash-chain "
                         "verification — the same bundle the "
-                        "analyze_session prompt formats, "
-                        "through the shared "
-                        "`_analyze_summary`, so the tool and "
-                        "the prompt always agree. With "
+                        "analyze_session prompt formats and "
+                        "the blackbox://session/analyze "
+                        "resource serves, through the shared "
+                        "`_analyze_summary`, so the tool, "
+                        "the resource and the prompt always "
+                        "agree. With "
                         "'focus' ('errors', 'cost', "
                         "'tool usage', or anything else) "
                         "the bundle carries that focus "
@@ -2582,6 +2615,52 @@ RESOURCES = [
                         "records."),
         "mimeType": "application/json",
     },
+    {
+        "uri": "blackbox://session/analyze",
+        "name": "session/analyze",
+        "description": ("The recorded session's analysis bundle "
+                        "as JSON: the focus and its readable "
+                        "focus line, the windowed transcript, "
+                        "and the whole log's hash-chain "
+                        "verification \u2014 the same bundle "
+                        "the blackbox_analyze tool returns "
+                        "and the analyze_session prompt "
+                        "formats, through the shared "
+                        "`_analyze_summary`, so the resource, "
+                        "the tool and the prompt always "
+                        "agree. `?focus=` (`errors`, `cost`, "
+                        "`tool usage`, or anything else; a "
+                        "known focus gets its canned line, "
+                        "anything else a plain 'Focus on: "
+                        "...' line, and no `?focus=` or an "
+                        "empty `?focus=` no line at all, "
+                        "like the tool) and the same "
+                        "--since / --until / --last window "
+                        "as `blackbox replay` ride in the "
+                        "query string too, e.g. "
+                        "blackbox://session/analyze"
+                        "?focus=errors"
+                        "&since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and "
+                        "narrow the transcript only \u2014 "
+                        "the summary and checkpoint records "
+                        "are kept untouched, so the "
+                        "transcript still ends with the "
+                        "whole log's totals, while the "
+                        "verification still covers the "
+                        "whole log, so narrowing the "
+                        "analysis never narrows the chain "
+                        "check. It calls no model: the "
+                        "client analyses the bundle "
+                        "(blackbox_sample asks the client "
+                        "for a completion). An empty "
+                        "window is an empty transcript, "
+                        "not an error. A bad bound, a "
+                        "reversed window, or `?last=` "
+                        "combined with `?since=` / "
+                        "`?until=` is an error."),
+        "mimeType": "application/json",
+    },
 ]
 
 # Resource templates: the diff against a named run, one branch of
@@ -3115,7 +3194,9 @@ PROMPTS = [
                         "the same window as `blackbox replay`; the "
                         "verification still covers the whole log. "
                         "The same bundle the blackbox_analyze "
-                        "tool returns as JSON."),
+                        "tool returns as JSON and the "
+                        "blackbox://session/analyze resource "
+                        "serves."),
         "arguments": [
             {
                 "name": "focus",
@@ -6354,9 +6435,10 @@ class MCPServer:
         """The session's analysis bundle, as JSON-able data.
 
         The same bundle the blackbox_analyze tool returns as
-        JSON and the analyze_session prompt formats, so the
-        tool and the prompt always agree: the focus and its
-        readable focus line (a known focus — errors, cost,
+        JSON, the blackbox://session/analyze resource serves
+        and the analyze_session prompt formats, so the tool,
+        the resource and the prompt always agree: the focus
+        and its readable focus line (a known focus — errors, cost,
         tool usage — gets its canned line, anything else a
         plain "Focus on: ..." line, and no focus or an empty
         focus no line at all, like the prompt), the window
@@ -6389,10 +6471,11 @@ class MCPServer:
     def _tool_analyze(self, msg_id, arguments):
         """The session's analysis bundle, as JSON.
 
-        The same bundle the analyze_session prompt formats,
-        through the shared `_analyze_summary`, so the tool
-        and the prompt always agree: the focus line, the
-        windowed transcript and the whole log's verification.
+        The same bundle the analyze_session prompt formats
+        and the blackbox://session/analyze resource serves,
+        through the shared `_analyze_summary`, so the tool,
+        the resource and the prompt always agree: the focus
+        line, the windowed transcript and the whole log's verification.
         With `focus` ('errors', 'cost', 'tool usage', or
         anything else) the bundle carries that focus line,
         and with `since` / `until` / `last` only the steps
@@ -9519,6 +9602,47 @@ class MCPServer:
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})
+        if (uri == "blackbox://session/analyze"
+                or uri.startswith(
+                    "blackbox://session/analyze?")):
+            # The session's analysis bundle: the same bundle
+            # the blackbox_analyze tool returns and the
+            # analyze_session prompt formats, through the
+            # shared `_analyze_summary`, so the resource, the
+            # tool and the prompt always agree. A resource
+            # read takes no arguments, so ?focus= and the
+            # --since / --until / --last window ride in the
+            # query string; keep_blank_values, so an empty
+            # ?since= / ?until= / ?last= is seen and
+            # rejected, not ignored, like the tool's bad
+            # bound, while an empty ?focus= is no focus, like
+            # the tool and the prompt. The window narrows
+            # the transcript only; the verification still
+            # covers the whole log. An empty window is an
+            # empty transcript, not an error, and it calls
+            # no model. A bad bound, a reversed window, or
+            # ?last= combined with ?since= / ?until= is an
+            # INVALID_PARAMS error — the resource-read
+            # analogue of the CLI replay's exit code 2.
+            # Works on `.jsonl` logs and `.db` stores,
+            # read-only.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            try:
+                summary = self._analyze_summary(
+                    focus=query.get("focus", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0],
+                    last=query.get("last", [None])[0])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = json.dumps(summary, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
         return _error(msg_id, INVALID_PARAMS,
                       "unknown resource: %r" % (uri,))
 
@@ -11107,8 +11231,10 @@ class MCPServer:
         # the transcript — the same window `blackbox replay`
         # takes, through the shared `_analyze_summary` (over
         # `_transcript` and `_window_records`) the
-        # blackbox_analyze tool returns as JSON, so the prompt
-        # and the tool always agree on the focus line, which
+        # blackbox_analyze tool returns as JSON and the
+        # blackbox://session/analyze resource serves, so the
+        # prompt, the tool and the resource always agree on
+        # the focus line, which
         # steps are in it and the verification. The summary and
         # checkpoint records are kept untouched, so the
         # transcript still ends with the whole log's totals, and

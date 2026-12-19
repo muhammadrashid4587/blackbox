@@ -620,9 +620,11 @@ client for an LLM completion), and
 `blackbox_analyze` (the session's analysis bundle as JSON —
 the focus and its readable focus line, the transcript, and
 the whole log's hash-chain verification — the same bundle
-the `analyze_session` prompt formats, through the shared
-`_analyze_summary`, so the tool and the prompt always
-agree; the last report that had a prompt but no tool. With
+the `analyze_session` prompt formats and the
+`blackbox://session/analyze` resource serves, through the
+shared `_analyze_summary`, so the tool, the resource and
+the prompt always agree; the last report that had a prompt
+but no tool. With
 optional `focus` (`errors`, `cost`, `tool usage`, or
 anything else) the bundle carries that focus line — a
 known focus its canned line, anything else a plain
@@ -642,7 +644,7 @@ bound, a reversed window, `last` combined with `since` /
 error, the tool-call analogue of the CLI's exit code 2;
 works on `.jsonl` logs and `.db` stores, read-only, it
 removes or changes nothing).
-The session is also readable as sixteen resources:
+The session is also readable as seventeen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -984,6 +986,32 @@ parameter, is an error, not a narrowed check. A tampered or
 torn log is a FAIL result (`ok` false, `first_bad_seq` set),
 not a resource error, and an empty log verifies with zero
 records. Works on `.jsonl` logs and `.db` stores, read-only.
+A seventeenth resource, `blackbox://session/analyze`, serves
+the session's analysis bundle as JSON — the focus and its
+readable focus line, the windowed transcript, and the whole
+log's hash-chain verification — the same bundle the
+`blackbox_analyze` tool returns and the `analyze_session`
+prompt formats, through the shared `_analyze_summary`, so
+the resource, the tool and the prompt always agree; the
+next parity gap after the analyze tool (v0.167.0).
+`?focus=` (`errors`, `cost`, `tool usage`, or anything
+else; a known focus gets its canned line, anything else a
+plain "Focus on: ..." line, and no `?focus=` or an empty
+`?focus=` no line at all, like the tool) and the same
+`--since` / `--until` / `--last` window as `blackbox
+replay` ride in the query string too, e.g.
+`blackbox://session/analyze?focus=errors
+&since=2026-11-24T01:00:00Z&until=2026-11-24T02:00:00Z`,
+and narrow the transcript only — the summary and
+checkpoint records are kept untouched, so the transcript
+still ends with the whole log's totals, while the
+verification still covers the whole log, so narrowing the
+analysis never narrows the chain check. It calls no model:
+the client analyses the bundle (`blackbox_sample` asks the
+client for a completion). An empty window is an empty
+transcript, not an error. A bad bound, a reversed window,
+or `?last=` combined with `?since=` / `?until=` is an
+error. Works on `.jsonl` logs and `.db` stores, read-only.
 A second resource template, `blackbox://session/trace/{seq}`,
 exposes one branch of the session's causal trace: the subtree
 rooted at step seq — the same node the
@@ -1090,9 +1118,10 @@ One prompt template, `analyze_session`, hands the client a prompt
 for analysing the session, with an optional `focus` argument
 (`errors`, `cost`, `tool usage`, or anything else); the prompt
 includes the transcript and the chain-verification result —
-the same bundle the `blackbox_analyze` tool returns as JSON,
-through the shared `_analyze_summary`, so the prompt and the
-tool always agree. It
+the same bundle the `blackbox_analyze` tool returns as JSON
+and the `blackbox://session/analyze` resource serves,
+through the shared `_analyze_summary`, so the prompt, the
+tool and the resource always agree. It
 takes optional `since` / `until` / `last` arguments that narrow
 the analysis to one window — the same window as `blackbox
 replay`, through the shared `_transcript` over
@@ -4897,8 +4926,31 @@ and `max_records` counts printed steps, not skipped ones.
   `since` / `until`, or a wrongly typed argument is an
   INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
   stores, read-only, done (v0.167.0).
-  Next: a `blackbox://session/analyze` resource serving
-  the same bundle, the next parity gap the code shows.
+- MCP analyze resource: a seventeenth resource,
+  `blackbox://session/analyze`, serves the session's
+  analysis bundle as JSON — the focus and its readable
+  focus line, the windowed transcript, and the whole
+  log's hash-chain verification — the same bundle the
+  `blackbox_analyze` tool returns and the
+  `analyze_session` prompt formats, through the shared
+  `_analyze_summary`, so the resource, the tool and the
+  prompt always agree; the next parity gap after the
+  analyze tool (v0.167.0). `?focus=` (`errors`, `cost`,
+  `tool usage`, or anything else; a known focus gets its
+  canned line, anything else a plain "Focus on: ..."
+  line, and no `?focus=` or an empty `?focus=` no line,
+  like the tool) and the same `?since=` / `?until=` /
+  `?last=` window as `blackbox replay` ride in the query
+  string and narrow the transcript only — the
+  verification still covers the whole log, so narrowing
+  the analysis never narrows the chain check. It calls
+  no model: the client analyses the bundle. An empty
+  window is an empty transcript, not an error; a bad
+  bound, a reversed window, or `?last=` combined with
+  `?since=` / `?until=` is an error. Works on `.jsonl`
+  logs and `.db` stores, read-only, done (v0.168.0).
+  Next: re-scan the tool / resource / prompt parity
+  table for the next gap the code shows.
 
 ## Layout
 

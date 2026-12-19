@@ -3962,6 +3962,145 @@ class MCPServerTest(unittest.TestCase):
             self.assertIn("takes no query parameters",
                           response["error"]["message"])
 
+    def _read_analyze(self, msg_id, uri, server=None):
+        response = (server or self.server).handle_message(
+            _request(msg_id, "resources/read", {"uri": uri}))
+        self.assertNotIn("error", response, uri)
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_analyze_resource_matches_tool_and_prompt(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/analyze"
+        result = self._read_analyze(2, base)
+        # The resource, the tool and the prompt always agree.
+        self.assertIsNone(result["focus"])
+        self.assertIsNone(result["focus_line"])
+        self.assertEqual(result["window"],
+                         {"since": None, "until": None,
+                          "last": None})
+        self.assertIn("gpt-5", result["transcript"])
+        self.assertIn("other-model", result["transcript"])
+        self.assertIn("error: timeout", result["transcript"])
+        self.assertEqual(result["verification"],
+                         verify(self.path))
+        self.assertTrue(result["verification"]["ok"])
+        self.assertEqual(result["verification"]["records"], 3)
+        tool = _call(self.server, 3, "blackbox_analyze", {})
+        self.assertEqual(
+            result,
+            json.loads(tool["result"]["content"][0]["text"]))
+        text = self._prompt_analyze(4, {})
+        self.assertIn(result["transcript"], text)
+        self.assertIn("hash chain intact", text)
+        # A known focus gets its canned line, in the resource,
+        # the tool and the prompt alike; anything else a plain
+        # line; an empty ?focus= is no focus, like the tool.
+        result = self._read_analyze(5, base + "?focus=cost")
+        self.assertEqual(result["focus"], "cost")
+        self.assertIn("most expensive", result["focus_line"])
+        self.assertIn(result["focus_line"],
+                      self._prompt_analyze(6, {"focus": "cost"}))
+        result = self._read_analyze(
+            7, base + "?focus=tool%20usage")
+        self.assertEqual(result["focus"], "tool usage")
+        self.assertIn("tool usage", result["focus_line"])
+        result = self._read_analyze(8, base + "?focus=model_call")
+        self.assertEqual(result["focus_line"],
+                         "Focus on: model_call.")
+        result = self._read_analyze(9, base + "?focus=")
+        self.assertIsNone(result["focus"])
+        self.assertIsNone(result["focus_line"])
+        # A .db session bundles the same way.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp analyze resource db")
+        try:
+            server.handle_message(_request(
+                1, "initialize",
+                {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            result = self._read_analyze(
+                2, base + "?focus=errors", server=server)
+            self.assertIn("look like errors",
+                          result["focus_line"])
+            self.assertIn("search", result["transcript"])
+            self.assertTrue(result["verification"]["ok"])
+            self.assertEqual(
+                result["verification"]["records"], 1)
+        finally:
+            server.close()
+
+    def test_analyze_resource_window(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/analyze"
+        # A window from t1 drops the gpt-5 step from the
+        # transcript, while the verification still covers
+        # the whole log — the tool's window, as a resource.
+        result = self._read_analyze(
+            2, base + "?since=" + self._t1)
+        self.assertEqual(result["window"],
+                         {"since": self._t1, "until": None,
+                          "last": None})
+        self.assertNotIn("gpt-5", result["transcript"])
+        self.assertIn("other-model", result["transcript"])
+        self.assertIn("error: timeout", result["transcript"])
+        self.assertTrue(result["verification"]["ok"])
+        self.assertEqual(result["verification"]["records"], 3)
+        tool = _call(self.server, 3, "blackbox_analyze",
+                     {"since": self._t1})
+        self.assertEqual(
+            result,
+            json.loads(tool["result"]["content"][0]["text"]))
+        # A closed window on one step keeps only that step.
+        result = self._read_analyze(
+            4, base + "?since=" + self._t0
+            + "&until=" + self._t0)
+        self.assertIn("gpt-5", result["transcript"])
+        self.assertNotIn("other-model", result["transcript"])
+        # A window ending before every step is an empty
+        # transcript, not an error, and the verification
+        # still covers the whole log.
+        result = self._read_analyze(
+            5, base + "?until=2020-01-01T00:00:00Z")
+        self.assertNotIn("gpt-5", result["transcript"])
+        self.assertNotIn("other-model", result["transcript"])
+        self.assertTrue(result["verification"]["ok"])
+        self.assertEqual(result["verification"]["records"], 3)
+        # A relative window: the steps are an hour old, so
+        # the last 30 minutes keeps none and the last
+        # 2 hours all; focus and a window combine.
+        result = self._read_analyze(6, base + "?last=30m")
+        self.assertNotIn("gpt-5", result["transcript"])
+        result = self._read_analyze(
+            7, base + "?focus=errors&last=2h")
+        self.assertIn("look like errors", result["focus_line"])
+        self.assertIn("gpt-5", result["transcript"])
+        self.assertIn("error: timeout", result["transcript"])
+
+    def test_analyze_resource_rejects_bad_query(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/analyze"
+        for query in ("?since=not-a-time", "?since=",
+                      "?until=", "?last=",
+                      "?since=2026-11-24T11:00:00",
+                      "?since=" + self._t2
+                      + "&until=" + self._t0,
+                      "?last=10m&since=" + self._t0,
+                      "?last=10m&until=" + self._t0,
+                      "?last=10x", "?focus=errors&last=10x"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + query}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             query)
+
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()
         capabilities = response["result"]["capabilities"]
@@ -3991,7 +4130,8 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session/anomalies",
                                 "blackbox://session/sampling",
                                 "blackbox://session/query",
-                                "blackbox://session/verify"])
+                                "blackbox://session/verify",
+                                "blackbox://session/analyze"])
         for resource in response["result"]["resources"]:
             self.assertIn("mimeType", resource)
 

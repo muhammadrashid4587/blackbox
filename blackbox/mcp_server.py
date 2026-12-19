@@ -2574,7 +2574,8 @@ RESOURCES = [
                         "`model` / `tool` argument returns, the "
                         "summarize_aggregates prompt's `model` / "
                         "`tool` argument summarises and `blackbox "
-                        "costs --model` / `--tool --json` prints, "
+                        "aggregates --model` / `--tool --json` "
+                        "prints, "
                         "through the shared `cost_slice` over "
                         "`cost_totals`; at most one of the two "
                         "filters may be given, and the window is "
@@ -5821,8 +5822,9 @@ class MCPServer:
         'model' or 'tool' only that model's or tool's slice is
         returned — the same entry the
         blackbox://session/aggregates/model/{model} and
-        .../tool/{tool} templates serve and `blackbox costs
-        --model` / `--tool --json` prints, through the shared
+        .../tool/{tool} templates serve and `blackbox
+        aggregates --model` / `--tool --json` prints, through
+        the shared
         `cost_slice` over `cost_totals`, so the tool, the
         templates and the command always agree and an unpriced
         call costs None, never a guessed number; at most one of
@@ -8258,7 +8260,8 @@ class MCPServer:
         `blackbox://session/aggregates/model/{model}` /
         `.../tool/{tool}` template serves, the
         `blackbox_aggregates` tool's `model` / `tool` argument
-        returns and `blackbox costs --model` / `--tool` prints,
+        returns and `blackbox aggregates --model` / `--tool`
+        prints,
         through the shared `cost_slice` over `cost_totals` and the
         same `format_cost_slice` line the full report prints for
         that model or tool — so the prompt, the tool, the
@@ -9269,7 +9272,8 @@ class MCPServer:
             # blackbox_aggregates tool's 'model' / 'tool'
             # argument returns, the summarize_aggregates
             # prompt's 'model' / 'tool' argument summarises and
-            # `blackbox costs --model` / `--tool --json` prints,
+            # `blackbox aggregates --model` / `--tool --json`
+            # prints,
             # through the shared cost_slice over cost_totals, so
             # every surface always agrees and an unpriced call
             # costs None, never a guessed number. At most one of

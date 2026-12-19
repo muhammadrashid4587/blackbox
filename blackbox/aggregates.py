@@ -320,8 +320,9 @@ def cost_slice(totals, kind, name):
     and the `blackbox://session/costs?model=` / `?tool=`
     query read it through this
     helper, and
-    `blackbox costs --tool` prints it, so the report, the
-    templates, the tools and the command always agree; an unpriced
+    `blackbox costs --tool` and `blackbox aggregates --tool`
+    print it, so the report, the
+    templates, the tools and the commands always agree; an unpriced
     call costs None, never a guessed number. kind is "model" or
     "tool". Returns {"model": name, ...} or {"tool": name, ...},
     or None when the session has no such model or tool. Read-only
@@ -701,7 +702,7 @@ def format_aggregates(agg):
 
 
 def aggregates_log(path, as_json=False, last=None, since=None,
-                   until=None, now=None):
+                   until=None, model=None, tool=None, now=None):
     """Compute a log's session aggregates and print them.
 
     --json prints the aggregates dict as JSON; otherwise a short
@@ -715,12 +716,43 @@ def aggregates_log(path, as_json=False, last=None, since=None,
     as `blackbox query --since` / `--until`; a value that does not
     parse or carries no timezone raises ValueError, as does --since
     after --until, and --last cannot be combined with --since or
-    --until. The summary and checkpoint records are kept, so
-    `sampled_out` and `compacted_count` still describe the whole log.
-    Returns the aggregates dict."""
+    --until. model or tool narrows the report to that model's or
+    tool's slice — the same entry the
+    `blackbox://session/aggregates/model/{model}` /
+    `.../tool/{tool}` template serves, the `blackbox_aggregates`
+    tool's `model` / `tool` argument returns, the
+    `summarize_aggregates` prompt's `model` / `tool` argument
+    summarises, `blackbox://session/aggregates?model=` / `?tool=`
+    returns and `blackbox costs --model` / `--tool` prints, through
+    the shared `cost_slice` over `cost_totals`, so the command, the
+    templates, the tool, the prompt and the resource always agree
+    and an unpriced call costs None, never a guessed number; the
+    window is applied before the slice is read, like the templates,
+    so a model or tool with no steps in the window is not in the
+    session. A model or tool the session does not have, an empty
+    name, or both model and tool raises ValueError. The summary and
+    checkpoint records are kept, so `sampled_out` and
+    `compacted_count` still describe the whole log. Returns the
+    aggregates dict, or the one model's or one tool's slice dict
+    when model or tool is given."""
+    if model is not None and tool is not None:
+        raise ValueError("--model and --tool cannot be combined")
     records = load_records(path)
     records = _window_records(records, last=last, since=since,
                               until=until, now=now)
+    if model is not None or tool is not None:
+        kind, name = (("model", model) if model is not None
+                      else ("tool", tool))
+        entry = cost_slice(cost_totals(records), kind, name)
+        if entry is None:
+            raise ValueError("no %s %r in this session"
+                             % (kind, name))
+        if as_json:
+            print(json.dumps(entry, indent=2, sort_keys=True))
+            return entry
+        print("aggregates for %s %s:" % (kind, name))
+        print(format_cost_slice(kind, name, entry))
+        return entry
     agg = session_aggregates(records)
     if as_json:
         print(json.dumps(agg, indent=2, sort_keys=True))

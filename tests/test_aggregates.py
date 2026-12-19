@@ -213,6 +213,132 @@ class AggregatesLogTest(unittest.TestCase):
         self.assertEqual(agg["total_cost_usd"], 0.00625)
 
 
+class AggregatesSliceLogTest(unittest.TestCase):
+    # `blackbox aggregates --model` / `--tool`: the slice every
+    # other aggregates surface already had (the blackbox_aggregates
+    # tool's model/tool argument, the summarize_aggregates prompt,
+    # the aggregates/model and aggregates/tool templates and the
+    # ?model= / ?tool= resource query), through the shared
+    # cost_slice — so it is the same entry `blackbox costs
+    # --model` / `--tool` prints.
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "run.jsonl")
+        with Recorder(self.path, task="test") as rec:
+            rec.record("model_call", {"model": "gpt-5", "prompt": "plan"},
+                       tokens={"input": 1000, "output": 500})
+            rec.record("tool_call", {"tool": "search",
+                                     "args": {"query": "x"}})
+            rec.record("tool_call", {"tool": "fetch",
+                                     "args": {"url": "y"}})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_model_report_prints_only_that_model(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            entry = aggregates_log(self.path, model="gpt-5")
+        text = out.getvalue()
+        self.assertEqual(entry,
+                         {"model": "gpt-5", "calls": 1,
+                          "input_tokens": 1000, "output_tokens": 500,
+                          "tokens": 0, "cost_usd": 0.00625})
+        self.assertIn("aggregates for model gpt-5:", text)
+        self.assertIn("gpt-5: 1 calls, 1000 in / 500 out / 0 tokens "
+                      "-> $0.006250", text)
+        self.assertNotIn("session:", text)
+        self.assertNotIn("search:", text)
+
+    def test_tool_json_round_trips_and_matches_costs(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            aggregates_log(self.path, tool="search", as_json=True)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data, {"tool": "search", "calls": 1,
+                                "input_tokens": 1000,
+                                "output_tokens": 500, "tokens": 0,
+                                "cost_usd": 0.00625,
+                                "unpriced_calls": 0})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                data, cost_totals_log(self.path, tool="search",
+                                      as_json=True))
+
+    def test_unknown_or_empty_name_is_an_error(self):
+        for kwargs in ({"model": "nope"}, {"model": ""},
+                       {"tool": "nope"}, {"tool": ""}):
+            with self.assertRaises(ValueError):
+                aggregates_log(self.path, **kwargs)
+
+    def test_model_and_tool_cannot_be_combined(self):
+        with self.assertRaises(ValueError):
+            aggregates_log(self.path, model="gpt-5", tool="search")
+
+    def test_window_that_drops_the_slice_is_an_error(self):
+        # The window is applied before the slice is read, like the
+        # aggregates templates: a window after the run drops every
+        # step, so the model and the tool are not in the session.
+        with self.assertRaises(ValueError):
+            aggregates_log(self.path, model="gpt-5",
+                           since="2027-01-01T00:00:00Z")
+        with self.assertRaises(ValueError):
+            aggregates_log(self.path, tool="search",
+                           since="2027-01-01T00:00:00Z")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            entry = aggregates_log(
+                self.path, model="gpt-5",
+                since="2026-11-01T00:00:00Z",
+                until="2027-01-01T00:00:00Z")
+        self.assertEqual(entry["cost_usd"], 0.00625)
+
+    def test_unpriced_model_says_unpriced_never_a_guess(self):
+        path = os.path.join(self.tmp.name, "unpriced.jsonl")
+        with Recorder(path, task="test") as rec:
+            rec.record("model_call", {"model": "unknown-model",
+                                      "prompt": "p"},
+                       tokens={"input": 100, "output": 50})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            entry = aggregates_log(path, model="unknown-model")
+        self.assertIsNone(entry["cost_usd"])
+        self.assertIn("unknown-model: 1 calls, 100 in / 50 out / "
+                      "0 tokens -> unpriced", out.getvalue())
+
+    def test_cli_aggregates_model_and_tool(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["aggregates", self.path, "--model", "gpt-5"]), 0)
+        self.assertIn("aggregates for model gpt-5:", out.getvalue())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["aggregates", self.path, "--tool", "search",
+                      "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["tool"], "search")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["aggregates", self.path, "--model", "nope"]), 2)
+            self.assertEqual(
+                main(["aggregates", self.path, "--tool", ""]), 2)
+            self.assertEqual(
+                main(["aggregates", self.path, "--model", "gpt-5",
+                      "--tool", "search"]), 2)
+
+    def test_works_on_sqlite_store(self):
+        db_path = os.path.join(self.tmp.name, "run.db")
+        with Recorder(db_path, task="test") as rec:
+            rec.record("model_call", {"model": "gpt-5", "prompt": "plan"},
+                       tokens={"input": 1000, "output": 500})
+            rec.record("tool_call", {"tool": "search",
+                                     "args": {"query": "x"}})
+        with redirect_stdout(io.StringIO()):
+            entry = aggregates_log(db_path, tool="search")
+        self.assertEqual(entry["cost_usd"], 0.00625)
+
+
 class CostTotalsTest(unittest.TestCase):
     def setUp(self):
         # seq 0: an orphan tool_call with no model call before it.

@@ -691,6 +691,24 @@ def main(argv=None):
     p_aggregates.add_argument("--json", action="store_true", dest="as_json",
                               help="print the aggregates as JSON instead "
                               "of a report")
+    p_aggregates.add_argument("--model", help="print only one model's "
+                              "totals — the same slice the "
+                              "blackbox://session/aggregates/model/"
+                              "{model} template serves and the "
+                              "blackbox_aggregates tool's model "
+                              "argument returns, so the command, the "
+                              "template and the tool always agree; a "
+                              "model the session does not have is an "
+                              "error; cannot be combined with --tool")
+    p_aggregates.add_argument("--tool", help="print only one tool's "
+                              "totals — the same slice the "
+                              "blackbox://session/aggregates/tool/"
+                              "{tool} template serves and the "
+                              "blackbox_aggregates tool's tool "
+                              "argument returns, so the command, the "
+                              "template and the tool always agree; a "
+                              "tool the session does not have is an "
+                              "error; cannot be combined with --model")
     p_aggregates.add_argument("--last", help="keep steps from the last "
                               "this long, e.g. 10m, 2h, 1d, 1h30m "
                               "(the same relative window as query --last)")
@@ -1256,11 +1274,13 @@ def main(argv=None):
         try:
             aggregates_log(args.logfile, as_json=args.as_json,
                            last=args.last, since=args.since,
-                           until=args.until)
+                           until=args.until, model=args.model,
+                           tool=args.tool)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
-            # --since after --until, or --last combined with --since /
-            # --until.
+            # --since after --until, --last combined with --since /
+            # --until, a model or tool the session does not have,
+            # or --model combined with --tool.
             print("aggregates: %s" % exc, file=sys.stderr)
             return 2
         return 0

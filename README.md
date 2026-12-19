@@ -266,9 +266,10 @@ compaction removed or sampling dropped, the same totals
 arguments the whole session, with `model` or `tool` just that
 model's or tool's slice — the same entry the
 `blackbox://session/aggregates/model/{model}` /
-`.../tool/{tool}` template serves and `blackbox costs --model` /
-`--tool --json` prints, through the shared `cost_slice` over
-`cost_totals`, so the tool, the templates and the command
+`.../tool/{tool}` template serves and `blackbox aggregates
+--model` / `--tool --json` prints, through the shared
+`cost_slice` over `cost_totals`, so the tool, the templates
+and the command
 always agree and an unpriced call costs `None`, never a guessed
 number; at most one of `model` / `tool` may be given, since
 each names one slice, the same rule as `blackbox costs --model`
@@ -797,8 +798,10 @@ the query string too, e.g.
 the totals are computed; `?model=` / `?tool=` returns only
 that model's or tool's totals, the same slice the matching
 aggregates template serves, the `blackbox_aggregates` tool's
-`model` / `tool` argument returns and the
-`summarize_aggregates` prompt summarises, through the shared
+`model` / `tool` argument returns, the
+`summarize_aggregates` prompt summarises and `blackbox
+aggregates --model` / `--tool --json` prints, through the
+shared
 `cost_slice` over `cost_totals`, with the window applied
 before the slice is read, so a model or tool with no steps
 in the window is not in the session; a model or tool the
@@ -1170,9 +1173,10 @@ templates name one slice each:
 `blackbox://session/aggregates/model/{model}` and
 `blackbox://session/aggregates/tool/{tool}` (one model's or one
 tool's totals — the same slice the `blackbox_aggregates` tool's
-`model` / `tool` argument returns; with `?since=` / `?until=` /
+`model` / `tool` argument returns and `blackbox aggregates
+--model` / `--tool` prints; with `?since=` / `?until=` /
 `?last=` in the query string the session is narrowed first, the
-same window as `blackbox costs`, so a model or tool with no
+same window as `blackbox aggregates`, so a model or tool with no
 steps in the window is not in the session), `blackbox://session/record/{seq}` (one step's raw
 record — with `?before=` / `?after=` in the query string it returns
 a bounded window of consecutive records around the step instead, the
@@ -1395,8 +1399,9 @@ the client can see the totals in context. It takes an optional
 tool's totals — the same slice the `blackbox_aggregates`
 tool's `model` / `tool` argument returns, the
 `blackbox://session/aggregates/model/{model}` /
-`.../tool/{tool}` template serves and `blackbox costs --model`
-/ `--tool` prints, through the shared `cost_slice` over
+`.../tool/{tool}` template serves and `blackbox aggregates
+--model` / `--tool` prints, through the shared `cost_slice`
+over
 `cost_totals`, so the prompt, the tool, the templates and the
 command always agree; the transcript is that model's or
 tool's steps, at most one of `model` / `tool` may be given,
@@ -1950,6 +1955,22 @@ per-type and per-tool counts, per-model calls, tokens and cost (cost
 never a guessed number), total tokens and priced cost, error steps,
 the slowest step (time until the next step), and how many records an
 earlier compaction removed. `--json` prints the same totals as JSON.
+`blackbox aggregates --model gpt-5` prints only that model's
+totals — the same slice the
+`blackbox://session/aggregates/model/{model}` template serves,
+the `blackbox_aggregates` tool's `model` argument returns, the
+`summarize_aggregates` prompt's `model` argument summarises and
+`blackbox://session/aggregates?model=` returns, through the
+shared `cost_slice` over `cost_totals`, so the command, the
+template, the tool, the prompt and the resource always agree —
+and `blackbox aggregates --tool search` prints only that tool's
+totals the same way, charging the model call that invoked it in
+full; `--since` / `--until` / `--last` narrow the session before
+the slice is read, like the templates, so a model or tool with
+no steps in the window is not in the session. A model or tool
+the session does not have, an empty name, or `--model` combined
+with `--tool` is an error, exit code 2, and a model whose calls
+are all unpriced prints `unpriced`.
 `session_aggregates` in `aggregates.py` is the same computation as a
 pure function over a list of records, read-only — it removes or
 changes nothing — so a later MCP prompt can hand the client the
@@ -5255,6 +5276,28 @@ and `max_records` counts printed steps, not skipped ones.
   integer is an error (CLI exit 2, INVALID_PARAMS on the
   tool and resource). Works on `.jsonl` logs and `.db`
   stores, done (v0.176.0).
+- Aggregates slice CLI parity: `blackbox aggregates
+  --model NAME` / `--tool NAME` print only that model's
+  or tool's totals (the re-scan after the errors limit
+  parity, v0.176.0, found the aggregates slice on every
+  MCP surface — the `blackbox_aggregates` tool's
+  `model` / `tool` argument, the `summarize_aggregates`
+  prompt, the aggregates/model and aggregates/tool
+  templates and the resource's `?model=` / `?tool=` —
+  but not on the aggregates command itself, which could
+  only print the whole session; the slice was reachable
+  from the shell only as `blackbox costs --model` /
+  `--tool`). The same entry every other surface serves,
+  through the shared `cost_slice` over `cost_totals` in
+  `aggregates_log`, so `--json` is byte-identical to the
+  costs slice and the report line is the shared
+  `format_cost_slice` line; the window is applied before
+  the slice is read, like the templates, so a model or
+  tool with no steps in the window is not in the
+  session, and an unknown or empty name or `--model`
+  combined with `--tool` is an error, exit code 2, the
+  CLI analogue of the tool's INVALID_PARAMS. Works on
+  `.jsonl` logs and `.db` stores, done (v0.177.0).
   Next: re-scan the tool / resource / prompt parity
   table for the next gap the code shows.
 

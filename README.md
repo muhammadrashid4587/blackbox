@@ -2152,6 +2152,21 @@ code 2. It calls no model: analysing the bundle is the reader's
 job. `session_analyze` is the same bundle as a Python API,
 read-only. It works on `.jsonl` logs and `.db` stores.
 
+**Raw session JSON.** `python -m blackbox session-json
+data/run.jsonl` prints the session's raw records as a JSON
+array, hash chain included, in log order — the same records
+the `blackbox_session_json` tool returns and the
+`blackbox://session.json` resource serves, through the shared
+`session_records` in `session_json.py`, so the command, the
+tool and the resource always agree byte for byte.
+`--since` / `--until` / `--last` narrow the steps to one
+window, the same window as `blackbox replay`; the summary and
+checkpoint records are kept untouched, so the bookkeeping
+still describes the whole log, and an empty window leaves just
+those records, not an error. A bad bound, a reversed window or
+`--last` combined with `--since` / `--until` is an error, exit
+code 2. Read-only. It works on `.jsonl` logs and `.db` stores.
+
 **Live tail.** `python -m blackbox watch data/run.jsonl` follows a
 live log and prints each new step as it lands, in the same format as
 the `blackbox replay` transcript, so a running agent's flight
@@ -2219,7 +2234,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1153 tests, all passing (`make test`).
+- 1160 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5520,9 +5535,27 @@ and `max_records` counts printed steps, not skipped ones.
   non-integer `seq`, a step either the slice or the window
   dropped, a step the session does not have, or the summary
   record is an INVALID_PARAMS error. Read-only. Works on
-  `.jsonl` logs and `.db` stores, done (v0.183.0). Next:
-  re-scan the parity table — `blackbox_session_json` /
-  `session.json` still have no CLI command or prompt.
+  `.jsonl` logs and `.db` stores, done (v0.183.0).
+
+- Session-json CLI parity: `blackbox session-json` prints
+  the session's raw records as a JSON array (the next gap
+  from the v0.183.0 re-scan: `blackbox_session_json` /
+  `session.json` had the tool and the resource, but no CLI
+  command or prompt — the raw session was not readable from
+  the shell). The read moved into the shared
+  `session_records` / `session_json_log` in
+  `session_json.py`, and the tool and the resource now
+  delegate to it, so the command prints the same records,
+  dumped the same way, byte for byte; `--since` / `--until`
+  / `--last` narrow the steps through the shared
+  `_window_records`, the summary and checkpoint records are
+  kept untouched, an empty window leaves just those records,
+  and a bad bound, a reversed window or `--last` combined
+  with `--since` / `--until` is an error, exit code 2.
+  Read-only. Works on `.jsonl` logs and `.db` stores, done
+  (v0.184.0). Next: re-scan the parity table —
+  `blackbox_session_json` / `session.json` still have no
+  prompt.
 
 ## Layout
 
@@ -5655,9 +5688,14 @@ blackbox/
                   tool and the
                   blackbox://session/record/{seq} template,
                   with --type / --model / --tool slice filters)
+  session_json.py raw session records as JSON: `session_records`
+                  shared by the `blackbox session-json` command,
+                  the blackbox_session_json tool and the
+                  blackbox://session.json resource
   __main__.py     CLI: verify | replay | diff | mcp | record | otel
                   | export | metrics | tail-sample | query | trace
                   | compact | aggregates | costs | span | watch | show
+                  | anomalies | sampling | analyze | session-json
   watch.py        live tail: follow a log and print new steps as
                   they land, in the replay transcript format —
                   .jsonl by byte offset, .db by polling past the
@@ -5679,5 +5717,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1153 tests, all passing
+tests/            1160 tests, all passing
 ```

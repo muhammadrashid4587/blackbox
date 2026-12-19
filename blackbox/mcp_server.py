@@ -863,6 +863,7 @@ from .live_export import (DEFAULT_MAX_RETRIES, DEFAULT_OTLP_ENDPOINT,
 from .otel import (MAX_SPAN_WINDOW, SERVICE_NAME, export_otlp,
                    export_otlp_metrics, session_span, span_window)
 from .query import _parse_bound, _record_cost, query_records
+from .session_json import session_records
 from .recorder import Recorder, _normalize_ts, _tokens_total
 from .replay import (MAX_SHOW_WINDOW, MAX_TRANSCRIPT_WINDOW, _short,
                     diff_records, format_record, load_records,
@@ -2442,9 +2443,10 @@ TOOLS = [
                         "array, hash chain included, in log "
                         "order — the same records the "
                         "blackbox://session.json resource "
-                        "serves, through the shared "
-                        "`load_records` and `_window_records`, "
-                        "so the tool and the resource always "
+                        "serves and `blackbox session-json` "
+                        "prints, through the shared "
+                        "`session_records`, so the tool, the "
+                        "resource and the command always "
                         "agree (blackbox_replay is the readable "
                         "transcript, blackbox_show is one "
                         "step's record or a bounded window "
@@ -7469,9 +7471,10 @@ class MCPServer:
         """The session's raw records, as JSON, hash chain included.
 
         The same records the blackbox://session.json resource
-        serves — `load_records` narrowed through the shared
-        `_window_records`, dumped the same way — so the tool and
-        the resource always agree, byte for byte: every record
+        serves and `blackbox session-json` prints — through the
+        shared `session_records`, dumped the same way — so the
+        tool, the resource and the command always agree, byte
+        for byte: every record
         in log order, summary and checkpoint included. With
         `since` / `until` / `last` only the steps in that
         window, the same window as `blackbox replay`; the
@@ -7495,9 +7498,8 @@ class MCPServer:
                               "blackbox_session_json %r must "
                               "be a string" % flag)
         try:
-            records = _window_records(
-                load_records(self.log_path),
-                last=last, since=since, until=until)
+            records = session_records(
+                self.log_path, last=last, since=since, until=until)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         return self._tool_result(msg_id, json.dumps(
@@ -9151,11 +9153,10 @@ class MCPServer:
             # window, or --last combined with --since / --until is
             # an INVALID_PARAMS error — the resource-read analogue
             # of the CLI replay's exit code 2.
-            records = load_records(self.log_path)
             query = parse_qs(urlparse(uri).query)
             try:
-                records = _window_records(
-                    records,
+                records = session_records(
+                    self.log_path,
                     last=query.get("last", [None])[0],
                     since=query.get("since", [None])[0],
                     until=query.get("until", [None])[0])

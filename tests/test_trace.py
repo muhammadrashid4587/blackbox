@@ -449,5 +449,85 @@ class TraceLogFilterTest(unittest.TestCase):
                       err.getvalue())
 
 
+class TraceLogSeqTest(unittest.TestCase):
+    """--seq: the subtree the blackbox_trace_tree tool's seq
+    argument returns and the trace/{seq} template serves, from
+    the shell."""
+
+    def _trace(self, path, **kwargs):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            trace_log(path, **kwargs)
+        return buf.getvalue()
+
+    def test_seq_prints_only_that_subtree(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            self.assertEqual(self._trace(path, seq=2),
+                             "[2] tool_result search\n"
+                             "  [3] model_call gpt-5\n"
+                             "    [4] tool_call fetch\n"
+                             "      [5] tool_result fetch\n")
+
+    def test_seq_json_is_the_subtree_node(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            node = json.loads(self._trace(path, seq=1, as_json=True))
+            self.assertEqual(node, trace_subtree(_demo_records(), 1))
+
+    def test_unknown_and_summary_seq_raise(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            for seq in (99, 6, -1):
+                with self.assertRaises(ValueError):
+                    trace_log(path, seq=seq)
+
+    def test_non_integer_seq_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            for seq in ("1", 1.0, True):
+                with self.assertRaises(ValueError):
+                    trace_log(path, seq=seq)
+
+    def test_seq_read_after_window_and_filter(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            # The window drops seq 1; the slice keeps it.
+            with self.assertRaises(ValueError):
+                trace_log(path, seq=1,
+                          since="2026-11-22T10:03:00Z")
+            self.assertEqual(
+                self._trace(path, seq=1, tool="search"),
+                "[1] tool_call search\n  [2] tool_result search\n")
+            with self.assertRaises(ValueError):
+                trace_log(path, seq=4, tool="search")
+
+    def test_seq_works_on_a_db_store(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "run.db")
+            with Recorder(path, task="t") as rec:
+                rec.record("model_call", {"model": "gpt-5"})
+                rec.record("tool_call", {"tool": "search", "args": {}})
+                rec.record("tool_result",
+                           {"tool": "search", "result": "ok"})
+            self.assertEqual(self._trace(path, seq=1),
+                             "[1] tool_call search\n"
+                             "  [2] tool_result search\n")
+
+    def test_cli_trace_seq_and_bad_seq_exit_code(self):
+        buf = io.StringIO()
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            with redirect_stdout(buf):
+                self.assertEqual(main(["trace", path, "--seq", "3"]), 0)
+            self.assertTrue(buf.getvalue().startswith(
+                "[3] model_call gpt-5\n"))
+            with redirect_stderr(err):
+                self.assertEqual(main(["trace", path, "--seq", "99"]), 2)
+                self.assertEqual(main(["trace", path, "--seq", "6"]), 2)
+        self.assertIn("no step 99 in this session", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -37,7 +37,11 @@ model's or one tool's steps before the trace is built, for the
 `blackbox://session/trace` MCP resource, the `type` / `model` /
 `tool` arguments on the `summarize_trace` MCP prompt and the
 `--type` / `--model` / `--tool` filters on the `blackbox trace`
-CLI. `trace_log` prints it, indented, or as JSON with `--json`,
+CLI. `trace_log` prints it, indented, or as JSON with `--json`;
+with `seq` (`blackbox trace --seq N`) just the subtree rooted at
+that step — the same node the `blackbox_trace_tree` tool's `seq`
+argument returns and the `blackbox://session/trace/{seq}` template
+serves, through the shared `trace_subtree`.
 and `--since` / `--until` (or `--last`) narrow it to a window, the
 same window as `blackbox query`, applied before the links are
 rebuilt — a kept step whose parent fell outside the window
@@ -270,7 +274,7 @@ def _print_node(node, depth, lines):
 
 
 def trace_log(path, as_json=False, last=None, since=None, until=None,
-              now=None, type=None, model=None, tool=None):
+              now=None, type=None, model=None, tool=None, seq=None):
     """Print a log's causal trace: indented tree, or JSON with
     as_json. Works on .jsonl logs and .db stores.
 
@@ -301,7 +305,17 @@ def trace_log(path, as_json=False, last=None, since=None, until=None,
     matching step still leaves a known name with the empty trace.
     A type, model or tool the session does not have (the summary
     record is not a step, so its type and its session model do
-    not count), or an empty name, raises ValueError.
+    not count), or an empty name, raises ValueError. seq roots
+    the trace at one step: only the subtree under it is printed
+    — the same node the `blackbox_trace_tree` tool's `seq`
+    argument returns and the `blackbox://session/trace/{seq}`
+    template serves, through the shared `trace_subtree`, read
+    after the window and the slice filter, so a step either of
+    those dropped is not in the tree. A seq that is not an
+    integer, or a step the (windowed, filtered) session does not
+    have — including the summary record, which is bookkeeping,
+    not a step — raises ValueError, the CLI's exit code 2, like
+    the tool's INVALID_PARAMS error.
     """
     # Deferred: aggregates imports link_parents from this module,
     # so importing it at the top would be circular.
@@ -326,9 +340,20 @@ def trace_log(path, as_json=False, last=None, since=None, until=None,
                               until=until, now=now)
     if kind is not None:
         records = filter_trace_records(records, kind, name)
-    roots = build_trace(records)
+    if seq is not None:
+        if isinstance(seq, bool) or not isinstance(seq, int):
+            raise ValueError("--seq must be an integer")
+        node = trace_subtree(records, seq)
+        if node is None:
+            raise ValueError("no step %d in this session" % seq)
+        roots = [node]
+    else:
+        roots = build_trace(records)
     if as_json:
-        print(json.dumps(roots, indent=2))
+        # A subtree is one node, like the tool and the template
+        # return; the whole trace is the list of roots.
+        print(json.dumps(roots[0] if seq is not None else roots,
+                         indent=2))
         return
     lines = []
     for root in roots:

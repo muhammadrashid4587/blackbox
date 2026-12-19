@@ -1884,6 +1884,14 @@ step before it — usually the tool_result it is reacting to. A rule
 that finds nothing falls back to the previous step, so an orphaned
 result from a resumed or truncated log still lands somewhere instead
 of being dropped. `--json` prints the nested tree as JSON.
+`--seq N` prints only the subtree rooted at step N — the same node
+the `blackbox_trace_tree` tool's `seq` argument returns and the
+`blackbox://session/trace/{seq}` template serves, through the shared
+`trace_subtree`, read after the `--since` / `--until` / `--last`
+window and any `--type` / `--model` / `--tool` slice, so a step
+either dropped, a step the session does not have, or the summary
+record (bookkeeping, not a step) exits with code 2, like the tool's
+INVALID_PARAMS error; `--seq N --json` prints that one node as JSON.
 `blackbox trace data/run.jsonl --type tool_call` (or `--model
 gpt-5`, or `--tool search`) traces only that step type's, model's
 or tool's steps — the same exact name match and rebuilt links as
@@ -2204,7 +2212,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1146 tests, all passing (`make test`).
+- 1153 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5474,6 +5482,24 @@ and `max_records` counts printed steps, not skipped ones.
   logs and `.db` stores, done (v0.181.0). Next: re-scan the
   parity table for any remaining CLI-only or MCP-only flag.
 
+- Trace subtree CLI parity: the `blackbox_trace_tree` tool's
+  `seq` argument and the `blackbox://session/trace/{seq}`
+  template returned just the subtree rooted at one step, but
+  `blackbox trace` could only print the whole (windowed,
+  sliced) tree — the gap the v0.181.0 re-scan found.
+  `blackbox trace --seq N` now prints that subtree, indented,
+  or as the one JSON node with `--json`, through the shared
+  `trace_subtree` in `trace.py` (`trace_log(seq=...)` is the
+  same read as a Python API), read after the `--since` /
+  `--until` / `--last` window and any `--type` / `--model` /
+  `--tool` slice like the tool, so a step either dropped, a
+  step the session does not have, or the summary record exits
+  with code 2. Read-only. Works on `.jsonl` logs and `.db`
+  stores, done (v0.182.0). Next: re-scan the parity table —
+  `summarize_trace` still has no `seq` argument, and
+  `blackbox_session_json` / `session.json` still have no CLI
+  command or prompt.
+
 ## Layout
 
 ```
@@ -5629,5 +5655,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1146 tests, all passing
+tests/            1153 tests, all passing
 ```

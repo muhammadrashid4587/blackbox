@@ -159,8 +159,8 @@ twenty-five tools:
                       the blackbox://session/trace resource
                       and the summarize_trace prompt — or,
                       with 'seq', just the subtree rooted at
-                      that step, like the
-                      blackbox://session/trace/{seq}
+                      that step, like `blackbox trace --seq`
+                      and the blackbox://session/trace/{seq}
                       template; with 'type' / 'model' /
                       'tool' only that slice's steps are
                       traced, and since / until / last narrow
@@ -2354,8 +2354,9 @@ TOOLS = [
                         "tool, the command, the resource "
                         "and the prompt always agree. With "
                         "'seq' just the subtree rooted at "
-                        "that step, the same node the "
-                        "blackbox://session/trace/{seq} "
+                        "that step, the same node "
+                        "`blackbox trace --seq` prints and "
+                        "the blackbox://session/trace/{seq} "
                         "template serves, through the "
                         "shared `trace_subtree`. With "
                         "'type', 'model' or 'tool' only "

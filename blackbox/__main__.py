@@ -31,6 +31,7 @@
     python -m blackbox query data/run.jsonl --model gpt-5 --min-cost 0.01
     python -m blackbox trace data/run.jsonl  # causal parent-child tree
     python -m blackbox trace data/run.jsonl --tool search  # one slice
+    python -m blackbox trace data/run.jsonl --seq 2  # one subtree
     python -m blackbox compact data/run.jsonl --keep-days 30  # retention
     python -m blackbox retention data/run.jsonl  # retention state
     python -m blackbox aggregates data/run.jsonl  # per-session totals
@@ -654,6 +655,16 @@ def main(argv=None):
     p_trace.add_argument("--json", action="store_true", dest="as_json",
                          help="print the nested tree as JSON instead of "
                          "an indented tree")
+    p_trace.add_argument("--seq", type=int, default=None,
+                         help="print only the subtree rooted at this "
+                         "step — the same node the blackbox_trace_tree "
+                         "tool's seq argument returns and the "
+                         "blackbox://session/trace/{seq} template "
+                         "serves, read after the --since / --until / "
+                         "--last window and any --type / --model / "
+                         "--tool slice, so a step either dropped is "
+                         "an error, like a step the session does not "
+                         "have (the summary record is not a step)")
     p_trace.add_argument("--type", help="trace only one step type's "
                          "steps — the same slice the "
                          "blackbox://session/trace?type= filter "
@@ -1371,12 +1382,14 @@ def main(argv=None):
         try:
             trace_log(args.logfile, as_json=args.as_json,
                       last=args.last, since=args.since, until=args.until,
-                      type=args.type, model=args.model, tool=args.tool)
+                      type=args.type, model=args.model, tool=args.tool,
+                      seq=args.seq)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
             # --since after --until, --last combined with --since /
             # --until, a type, model or tool the session does not
-            # have, or more than one of --type / --model / --tool.
+            # have, more than one of --type / --model / --tool, or
+            # a --seq step the windowed, filtered session lacks.
             print("trace: %s" % exc, file=sys.stderr)
             return 2
         return 0

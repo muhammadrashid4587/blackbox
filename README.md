@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes nineteen tools: `blackbox_record` (append one step — same
+exposes twenty tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain), `blackbox_replay` (read the transcript back — with `since` /
 `until` / `last` only the steps in that time window, the same
@@ -584,7 +584,33 @@ bad bound, a reversed window, `last` combined with
 `since` / `until`, or a wrongly typed argument is an
 INVALID_PARAMS error, the tool-call analogue of the CLI's
 exit code 2; works on `.jsonl` logs and `.db` stores,
-read-only, it removes or changes nothing).
+read-only, it removes or changes nothing), and
+`blackbox_sampling` (the session's tail-sampling decision as
+JSON — kept vs sampled-out spans, which triggers fired,
+parent gaps, the kept and sampled-out step numbers, and a
+per-model / per-type breakdown of the sampled-out spans —
+the same decision the `summarize_sampling` prompt lists,
+through the shared `_sampling_summary` over
+`tail_sample_records`, so the tool and the prompt always
+agree; with optional `keepRate` (default 0.5), `seed`
+(default 0, so the choice is reproducible rather than the
+CLI's random default, like the prompt), `slowMs` (default
+5000) and `maxCostUsd` (default 1.0) as the decision
+parameters, and `since` / `until` / `last` narrowing the
+session before the decision, the same window as `blackbox
+tail-sample`, so the triggers are judged on the windowed
+steps only; an empty session or window is a zeroed
+decision, not an error, and an unpriced session costs
+`None`, never a guessed number; the decision describes an
+export only, sampled-out spans are still in the log; a
+`keepRate` outside (0, 1], a non-integer `seed`, a decision
+parameter that is not a finite number, a bad bound, a
+reversed window, `last` combined with `since` / `until`,
+or a wrongly typed argument is an INVALID_PARAMS error,
+the tool-call analogue of the CLI's exit code 2; works on
+`.jsonl` logs and `.db` stores, read-only, it removes or
+changes nothing; not `blackbox_sample`, which asks the
+client for an LLM completion).
 The session is also readable as thirteen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
@@ -1029,7 +1055,10 @@ seed 0 so the decision is reproducible rather than the CLI's
 random default seed, a 5000 ms slow-span threshold and a $1 cost
 threshold, through the shared `tail_sample_records`; the prompt
 names the effective parameters and the decision lines name the
-effective thresholds. It takes
+effective thresholds. The same decision is the
+`blackbox_sampling` tool's JSON, through the shared
+`_sampling_summary` the prompt's lines now format, so the
+tool and the prompt always agree. It takes
 optional `since` / `until` / `last` arguments that narrow the
 decision to one window — the same window as `blackbox tail-sample`
 (triggers judged on the windowed steps only)
@@ -1789,7 +1818,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1049 tests, all passing (`make test`).
+- 1061 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -4634,8 +4663,42 @@ and `max_records` counts printed steps, not skipped ones.
   reversed window, or `?last=` combined with
   `?since=` / `?until=` is an error. Works on
   `.jsonl` logs and `.db` stores, done (v0.162.0).
+- MCP sampling tool: `blackbox_sampling` returns
+  the session's tail-sampling decision as JSON —
+  kept vs sampled-out spans, which triggers fired,
+  parent gaps, the kept and sampled-out step
+  numbers, and a per-model / per-type breakdown of
+  the sampled-out spans — the same decision the
+  `summarize_sampling` prompt lists, through the
+  shared `_sampling_summary` over
+  `tail_sample_records` the prompt's
+  `_sampling_lines` now formats, so the tool and
+  the prompt always agree; the twentieth tool, and
+  the next report that only had a prompt after
+  `blackbox_anomalies` (v0.161.0). `keepRate`
+  (default 0.5), `seed` (default 0, so the choice
+  is reproducible rather than the CLI's random
+  default, like the prompt), `slowMs` (default
+  5000) and `maxCostUsd` (default 1.0) are the
+  decision parameters under the tool wire names,
+  and the same `--since` / `--until` / `--last`
+  window as `blackbox tail-sample` narrows the
+  session before the decision, so the triggers are
+  judged on the windowed steps only; an empty
+  session or window is a zeroed decision, not an
+  error, and an unpriced session costs `None`,
+  never a guessed number. The decision describes
+  an export only: sampled-out spans are still in
+  the log. A `keepRate` outside (0, 1], a
+  non-integer `seed`, a decision parameter that is
+  not a finite number, a bad bound, a reversed
+  window, `last` combined with `since` / `until`,
+  or a wrongly typed argument is an error. Works
+  on `.jsonl` logs and `.db` stores, done
+  (v0.163.0).
   Next: the next parity gap the code shows — e.g.
-  a tool over the `summarize_sampling` report.
+  a `blackbox://session/sampling` resource over
+  the same decision.
 
 ## Layout
 
@@ -4648,8 +4711,8 @@ blackbox/
   mcp_server.py   MCP server on stdio: record / verify / replay /
                   query / cost / aggregates / trace / diff / span /
                   transcript / show / watch / retention /
-                  tail-sample / metrics / otel / anomalies
-                  tools, session resources, resource
+                  tail-sample / metrics / otel / anomalies /
+                  sampling tools, session resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
                   type's, one tool's or one model's error steps, one model's
@@ -4772,5 +4835,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1049 tests, all passing
+tests/            1061 tests, all passing
 ```

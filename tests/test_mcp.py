@@ -83,6 +83,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_metrics",
                                  "blackbox_otel",
                                  "blackbox_anomalies",
+                                 "blackbox_sampling",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -3279,6 +3280,185 @@ class MCPServerTest(unittest.TestCase):
                              "blackbox_anomalies", arguments)
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
+
+    def _call_sampling(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_sampling", arguments)
+        self.assertNotIn("error", response, arguments)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(
+            response["result"]["content"][0]["text"])
+
+    def test_sampling_tool_matches_prompt_decision(self):
+        self._init()
+        # The schema advertises the prompt's decision
+        # parameters under the tool wire names, plus the
+        # window.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_sampling")
+        self.assertEqual(
+            sorted(tool["inputSchema"]["properties"]),
+            ["keepRate", "last", "maxCostUsd", "seed", "since",
+             "slowMs", "until"])
+        # Four steps, no trigger, as in the prompt test: seed 0
+        # keeps steps 2 and 3, so the model_call and the search
+        # call are sampled out and step 2 has a parent gap.
+        _call(self.server, 3, "blackbox_record",
+              {"type": "model_call",
+               "payload": {"model": "gpt-5", "prompt": "hi"},
+               "tokens": 100})
+        _call(self.server, 4, "blackbox_record",
+              {"type": "tool_call",
+               "payload": {"tool": "search",
+                           "args": {"query": "mcp"}}})
+        _call(self.server, 5, "blackbox_record",
+              {"type": "tool_call",
+               "payload": {"tool": "fetch",
+                           "args": {"url": "https://example.com"}}})
+        _call(self.server, 6, "blackbox_record",
+              {"type": "tool_result",
+               "payload": {"tool": "fetch", "result": "ok"}})
+        result = self._call_sampling(7, {})
+        self.assertEqual(result["decision"], "sampled")
+        self.assertEqual(result["reasons"], [])
+        self.assertEqual(result["keep_rate"], 0.5)
+        self.assertEqual(result["seed"], 0)
+        self.assertEqual(result["slow_ms"], 5000)
+        self.assertEqual(result["max_cost_usd"], 1.0)
+        self.assertEqual(result["total_spans"], 4)
+        self.assertEqual(result["kept_spans"], 2)
+        self.assertEqual(result["dropped_spans"], 2)
+        self.assertEqual(result["kept_seqs"], [2, 3])
+        self.assertEqual(result["dropped_seqs"], [0, 1])
+        self.assertEqual(result["parent_gaps"], 1)
+        self.assertIsNone(result["total_cost_usd"])
+        self.assertEqual(result["dropped_by_label"],
+                         {"model_call (gpt-5)": 1,
+                          "tool_call (search)": 1})
+        # The prompt lists the same decision, verbatim lines.
+        prompt = self.server.handle_message(
+            _request(8, "prompts/get",
+                     {"name": "summarize_sampling"}))
+        text = prompt["result"]["messages"][0]["content"]["text"]
+        self.assertIn("Decision: sampled", text)
+        self.assertIn("Kept 2 of 4 spans, 2 sampled out", text)
+        self.assertIn("Parent gaps: 1 kept span(s)", text)
+        self.assertIn("model_call (gpt-5): 1", text)
+        # keepRate 1 keeps every span of the sampled trace and
+        # names the effective parameters, like the prompt.
+        result = self._call_sampling(
+            9, {"keepRate": 1, "seed": 7, "slowMs": 123456,
+                "maxCostUsd": 100})
+        self.assertEqual(result["decision"], "sampled")
+        self.assertEqual(result["kept_seqs"], [0, 1, 2, 3])
+        self.assertEqual(result["dropped_seqs"], [])
+        self.assertEqual(result["dropped_by_label"], {})
+        self.assertEqual(result["seed"], 7)
+        self.assertEqual(result["slow_ms"], 123456)
+
+    def test_sampling_tool_window_empty_and_db_store(self):
+        self._init()
+        # An empty log is a zeroed decision, not an error.
+        result = self._call_sampling(2, {})
+        self.assertEqual(result["total_spans"], 0)
+        self.assertEqual(result["kept_seqs"], [])
+        self.assertEqual(result["dropped_seqs"], [])
+        self.assertEqual(result["dropped_by_label"], {})
+        self.assertIsNone(result["max_span_ms"])
+        # Five steps an hour ago, one second apart, an error
+        # first, as in the prompt window test: the error keeps
+        # the whole trace until the window drops it.
+        from datetime import timedelta
+        base = datetime.now(timezone.utc) - timedelta(hours=1)
+        stamps = [(base + timedelta(seconds=i)).isoformat()
+                  .replace("+00:00", "Z") for i in range(5)]
+        rec = self.server.recorder
+        rec.record("tool_result",
+                   {"tool": "search", "error": "upstream 500"},
+                   ts=stamps[0])
+        rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                   tokens=100, ts=stamps[1])
+        rec.record("tool_call",
+                   {"tool": "search", "args": {"query": "mcp"}},
+                   ts=stamps[2])
+        rec.record("tool_call",
+                   {"tool": "fetch",
+                    "args": {"url": "https://example.com"}},
+                   ts=stamps[3])
+        rec.record("tool_result",
+                   {"tool": "fetch", "result": "ok"}, ts=stamps[4])
+        result = self._call_sampling(3, {})
+        self.assertEqual(result["decision"], "kept_all")
+        self.assertEqual(result["reasons"], ["error"])
+        self.assertEqual(result["kept_seqs"], [0, 1, 2, 3, 4])
+        result = self._call_sampling(4, {"since": stamps[1]})
+        self.assertEqual(result["decision"], "sampled")
+        self.assertEqual(result["total_spans"], 4)
+        self.assertEqual(result["kept_seqs"], [3, 4])
+        self.assertEqual(result["dropped_seqs"], [1, 2])
+        self.assertEqual(result["parent_gaps"], 1)
+        self.assertEqual(result["max_span_ms"], 1000.0)
+        self.assertEqual(
+            self._call_sampling(
+                5, {"until": "2020-01-01T00:00:00Z"})
+            ["total_spans"], 0)
+        self.assertEqual(
+            self._call_sampling(6, {"last": "30m"})
+            ["total_spans"], 0)
+        self.assertEqual(
+            self._call_sampling(7, {"last": "2h"})["decision"],
+            "kept_all")
+        # A .db session decides the same way.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path,
+                           task="mcp sampling tool db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            server.recorder.record(
+                "tool_result", {"tool": "search",
+                                "error": "upstream 500"})
+            result = self._call_sampling(2, {}, server=server)
+            self.assertEqual(result["decision"], "kept_all")
+            self.assertEqual(result["reasons"], ["error"])
+            self.assertEqual(result["kept_seqs"], [0, 1])
+        finally:
+            server.close()
+
+    def test_sampling_tool_rejects_bad_args(self):
+        self._init()
+        # Empty session: a bad keepRate is still rejected,
+        # like the prompt, even though no decision is reached.
+        for arguments in ({"keepRate": 0}, {"keepRate": 1.5},
+                          {"keepRate": "0.5"},
+                          {"keepRate": True},
+                          {"keepRate": float("nan")},
+                          {"seed": "0"}, {"seed": 1.5},
+                          {"seed": True},
+                          {"slowMs": "5000"},
+                          {"slowMs": float("inf")},
+                          {"maxCostUsd": float("nan")},
+                          {"maxCostUsd": False},
+                          {"since": 3}, {"until": True},
+                          {"last": 10},
+                          {"since": "not-a-time"},
+                          {"since": "2026-11-24T11:00:00"},
+                          {"last": "10m",
+                           "since": "2026-11-24T01:00:00Z"},
+                          {"last": "10"}, {"last": ""}):
+            response = _call(self.server, 2,
+                             "blackbox_sampling", arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        self._seed_query_log()
+        response = _call(self.server, 3, "blackbox_sampling",
+                         {"since": self._t2, "until": self._t0})
+        self.assertEqual(response["error"]["code"], -32602)
 
     def _read_anomalies(self, msg_id, uri, server=None):
         response = (server or self.server).handle_message(

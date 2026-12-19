@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-nineteen tools:
+twenty tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -105,6 +105,18 @@ nineteen tools:
                       the summarize_anomalies prompt lists,
                       with the same since / until / last
                       window
+    blackbox_sampling
+                      the session's tail-sampling decision
+                      as JSON — kept vs sampled-out spans,
+                      which triggers fired, parent gaps, and
+                      a per-model / per-type breakdown of
+                      the sampled-out spans, the same
+                      decision the summarize_sampling
+                      prompt lists, with the same keepRate /
+                      seed / slowMs / maxCostUsd decision
+                      parameters and since / until / last
+                      window (not blackbox_sample, which
+                      asks the client for a completion)
 
 It also exposes the session as thirteen resources, fourteen
 resource templates, and nineteen prompts:
@@ -1653,6 +1665,94 @@ TOOLS = [
         },
     },
     {
+        "name": "blackbox_sampling",
+        "description": ("The session's tail-sampling decision as "
+                        "JSON: kept vs sampled-out spans, which "
+                        "triggers fired, parent gaps, the kept "
+                        "and sampled-out step numbers, and a "
+                        "per-model / per-type breakdown of the "
+                        "sampled-out spans — the same decision "
+                        "the summarize_sampling prompt lists, "
+                        "through the shared `_sampling_summary` "
+                        "over `tail_sample_records`, so the "
+                        "tool and the prompt always agree. "
+                        "'keepRate' (default 0.5), 'seed' "
+                        "(default 0, so the choice is "
+                        "reproducible rather than the CLI's "
+                        "random default, like the prompt), "
+                        "'slowMs' (default 5000) and "
+                        "'maxCostUsd' (default 1.0) are the "
+                        "decision parameters, and with "
+                        "'since' / 'until' / 'last' only the "
+                        "steps in that window are decided on, "
+                        "the same window as `blackbox "
+                        "tail-sample`, so the triggers are "
+                        "judged on the windowed steps only; "
+                        "an empty session or window is a "
+                        "zeroed decision, not an error, and "
+                        "an unpriced session costs None, "
+                        "never a guessed number. The decision "
+                        "describes an export only: sampled-out "
+                        "spans are still in the log. A "
+                        "'keepRate' outside (0, 1], a "
+                        "non-integer 'seed', a decision "
+                        "parameter that is not a finite "
+                        "number, a bad bound, a reversed "
+                        "window, 'last' combined with "
+                        "'since' / 'until', or a wrongly "
+                        "typed argument is an INVALID_PARAMS "
+                        "error."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keepRate": {"type": "number",
+                             "description": "Probability of "
+                                            "keeping a span of "
+                                            "a boring trace, "
+                                            "in (0, 1] (default "
+                                            "0.5), like "
+                                            "`--keep-rate`"},
+                "seed": {"type": "integer",
+                         "description": "Seed the keep/drop "
+                                        "choice (default 0, "
+                                        "so the decision is "
+                                        "reproducible), like "
+                                        "`--seed`"},
+                "slowMs": {"type": "number",
+                           "description": "A span slower than "
+                                          "this many "
+                                          "milliseconds keeps "
+                                          "the whole trace "
+                                          "(default 5000), "
+                                          "like `--slow-ms`"},
+                "maxCostUsd": {"type": "number",
+                               "description": "A trace costing "
+                                              "more than this "
+                                              "many USD keeps "
+                                              "the whole trace "
+                                              "(default 1.0), "
+                                              "like "
+                                              "`--max-cost-usd`"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
+            },
+        },
+    },
+    {
         "name": "blackbox_sample",
         "description": ("Ask the connected client for an LLM completion "
                         "(MCP sampling). The prompt is redacted before "
@@ -2052,7 +2152,7 @@ RESOURCES = [
                         "span ids from the hash chain, span "
                         "attributes for model and tool calls "
                         "and a USD cost attribute on a priced "
-                        "model_call, never a guessed number \u2014 "
+                        "model_call, never a guessed number — "
                         "the same dict `blackbox otel` "
                         "exports and the summarize_otel "
                         "prompt summarises, through the shared "
@@ -2090,12 +2190,12 @@ RESOURCES = [
         "name": "session/tail-sample",
         "description": ("The recorded session's tail-sampled OTLP "
                         "span export as JSON: only the spans the "
-                        "tail decision keeps \u2014 a trace with an "
+                        "tail decision keeps — a trace with an "
                         "error, a slow span or a high cost kept "
-                        "whole, a boring trace sampled down \u2014 "
+                        "whole, a boring trace sampled down — "
                         "with the `tail_sampling` decision "
                         "recorded alongside, so the export is "
-                        "honest about what it kept and why \u2014 "
+                        "honest about what it kept and why — "
                         "the same dict `blackbox tail-sample` "
                         "exports and the summarize_tail_sample "
                         "prompt summarises, through the shared "
@@ -2152,7 +2252,7 @@ RESOURCES = [
                         "called with identical arguments more "
                         "than once, tool calls with no matching "
                         "result, and steps that had a secret "
-                        "redacted before writing \u2014 the same "
+                        "redacted before writing — the same "
                         "findings the blackbox_anomalies tool "
                         "returns and the summarize_anomalies "
                         "prompt lists, through the shared "
@@ -4432,6 +4532,8 @@ class MCPServer:
             return self._tool_otel(msg_id, arguments)
         if name == "blackbox_anomalies":
             return self._tool_anomalies(msg_id, arguments)
+        if name == "blackbox_sampling":
+            return self._tool_sampling(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -5815,6 +5917,90 @@ class MCPServer:
             {"count": len(findings), "findings": findings},
             indent=2, sort_keys=True))
 
+    def _tool_sampling(self, msg_id, arguments):
+        """The session's tail-sampling decision, as JSON.
+
+        The same decision the summarize_sampling prompt
+        lists, through the shared `_sampling_summary` the
+        prompt's `_sampling_lines` now formats, so the tool
+        and the prompt always agree: kept vs sampled-out
+        spans, which triggers fired, parent gaps, the kept
+        and sampled-out step numbers, and a per-model /
+        per-type breakdown of the sampled-out spans.
+        Arguments use the tool wire names (camelCase, like
+        blackbox_tail_sample's `keepRate`): `keepRate`
+        (default 0.5), `seed` (default 0, so the choice is
+        reproducible rather than the CLI's random default,
+        like the prompt), `slowMs` (default
+        DEFAULT_SLOW_MS) and `maxCostUsd` (default
+        DEFAULT_MAX_COST_USD) are the decision parameters,
+        and `since` / `until` / `last` narrow the session
+        before the decision, the same window as `blackbox
+        tail-sample`, so the triggers are judged on the
+        windowed steps only; an empty session or window is
+        a zeroed decision, not an error, and an unpriced
+        session costs None, never a guessed number. The
+        decision describes an export only: sampled-out
+        spans are still in the log, and nothing is removed
+        or changed. A `keepRate` outside (0, 1], a
+        non-integer `seed`, a decision parameter that is
+        not a finite number, a bad bound, a reversed
+        window, `last` combined with `since` / `until`, or
+        a wrongly typed argument is an INVALID_PARAMS
+        error, the tool-call analogue of the CLI's exit
+        code 2 — checked here too, not only in
+        `tail_sample_records`, so an empty session still
+        rejects a bad `keepRate`, like the prompt.
+        Read-only, and works on `.jsonl` logs and `.db`
+        stores. Not `blackbox_sample`, which asks the
+        client for an LLM completion.
+        """
+        seed = arguments.get("seed", 0)
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_sampling 'seed' must be "
+                          "an integer")
+        numbers = {}
+        for wire, default in (("keepRate", 0.5),
+                              ("slowMs", DEFAULT_SLOW_MS),
+                              ("maxCostUsd",
+                               DEFAULT_MAX_COST_USD)):
+            value = arguments.get(wire, default)
+            if (isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or value != value
+                    or value in (float("inf"), float("-inf"))):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_sampling %r must "
+                              "be a finite number" % wire)
+            numbers[wire] = value
+        if not 0 < numbers["keepRate"] <= 1:
+            return _error(msg_id, INVALID_PARAMS,
+                          "keepRate must be in (0, 1]")
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_sampling %r must "
+                              "be a string" % flag)
+        try:
+            summary = self._sampling_summary(
+                last=last, since=since, until=until,
+                keep_rate=numbers["keepRate"], seed=seed,
+                slow_ms=numbers["slowMs"],
+                max_cost_usd=numbers["maxCostUsd"])
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        except OSError as exc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "cannot read session: %s" % exc)
+        return self._tool_result(msg_id, json.dumps(
+            summary, indent=2, sort_keys=True))
+
     def _tool_sample(self, msg_id, arguments):
         messages = arguments.get("messages")
         if messages is None:
@@ -6144,12 +6330,11 @@ class MCPServer:
                     "redacted secrets.")
         return "\n".join(finding["message"] for finding in findings)
 
-    def _sampling_lines(self, last=None, since=None, until=None,
-                        keep_rate=0.5, seed=0,
-                        slow_ms=DEFAULT_SLOW_MS,
-                        max_cost_usd=DEFAULT_MAX_COST_USD):
-        """The tail-sampling decision for the session, as readable
-        lines.
+    def _sampling_summary(self, last=None, since=None, until=None,
+                          keep_rate=0.5, seed=0,
+                          slow_ms=DEFAULT_SLOW_MS,
+                          max_cost_usd=DEFAULT_MAX_COST_USD):
+        """The tail-sampling decision for the session, as data.
 
         The same decision `blackbox tail-sample` makes with its
         --keep-rate / --seed / --slow-ms / --max-cost-usd
@@ -6170,17 +6355,74 @@ class MCPServer:
         trace whole, and the transcript the prompt prints is the
         window's steps too. A bad bound, a reversed window, or
         --last combined with --since / --until raises ValueError.
+
+        The dict is the `tail_sample_records` decision (decision,
+        reasons, keep_rate, span counts, longest span, priced
+        cost — None when unpriced, never guessed — and parent
+        gaps) plus the effective seed / slow_ms / max_cost_usd,
+        the kept and sampled-out step numbers in log order, and
+        `dropped_by_label`: the sampled-out spans grouped by
+        type, naming the model on a model_call and the tool on
+        a tool_call / tool_result, the breakdown the
+        summarize_sampling prompt lists. An empty session or
+        window is the zeroed decision, not an error.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
         steps = [r for r in records
                  if r["type"] not in ("summary", "checkpoint")]
-        if not steps:
-            return "No steps recorded yet."
         kept, decision = tail_sample_records(
             records, keep_rate=keep_rate, seed=seed,
             slow_ms=slow_ms, max_cost_usd=max_cost_usd)
-        kept_seqs = {r["seq"] for r in kept}
+        kept_seqs = [r["seq"] for r in kept]
+        kept_set = set(kept_seqs)
+        dropped = [r for r in steps if r["seq"] not in kept_set]
+        by_label = {}
+        for record in dropped:
+            payload = record.get("payload") or {}
+            label = record["type"]
+            if record["type"] == "model_call":
+                model = payload.get("model")
+                if model:
+                    label = "model_call (%s)" % model
+            elif record["type"] in ("tool_call", "tool_result"):
+                tool = payload.get("tool")
+                if tool:
+                    label = "%s (%s)" % (record["type"], tool)
+            by_label[label] = by_label.get(label, 0) + 1
+        summary = dict(decision)
+        summary.update({
+            "seed": seed,
+            "slow_ms": slow_ms,
+            "max_cost_usd": max_cost_usd,
+            "kept_seqs": kept_seqs,
+            "dropped_seqs": [r["seq"] for r in dropped],
+            "dropped_by_label": {label: by_label[label]
+                                 for label in sorted(by_label)},
+        })
+        return summary
+
+    def _sampling_lines(self, last=None, since=None, until=None,
+                        keep_rate=0.5, seed=0,
+                        slow_ms=DEFAULT_SLOW_MS,
+                        max_cost_usd=DEFAULT_MAX_COST_USD):
+        """The tail-sampling decision for the session, as readable
+        lines.
+
+        The `_sampling_summary` decision, formatted — the same
+        summary the blackbox_sampling tool returns as JSON, so
+        the summarize_sampling prompt and the tool always
+        agree; an empty session or window says so instead of
+        listing a zeroed decision. A bad bound, a reversed
+        window, or --last combined with --since / --until
+        raises ValueError.
+        """
+        decision = self._sampling_summary(
+            last=last, since=since, until=until,
+            keep_rate=keep_rate, seed=seed, slow_ms=slow_ms,
+            max_cost_usd=max_cost_usd)
+        if not decision["total_spans"]:
+            return "No steps recorded yet."
         lines = []
         if decision["decision"] == "kept_all":
             lines.append(
@@ -6210,26 +6452,15 @@ class MCPServer:
             lines.append(
                 "Parent gaps: %d kept span(s) whose chain parent was "
                 "sampled out" % decision["parent_gaps"])
-        dropped = [r for r in steps if r["seq"] not in kept_seqs]
-        if not dropped:
+        if not decision["dropped_seqs"]:
             lines.append("Nothing sampled out: every span was kept.")
         else:
-            lines.append("Sampled out (%d):" % len(dropped))
-            by_label = {}
-            for record in dropped:
-                payload = record.get("payload") or {}
-                label = record["type"]
-                if record["type"] == "model_call":
-                    model = payload.get("model")
-                    if model:
-                        label = "model_call (%s)" % model
-                elif record["type"] in ("tool_call", "tool_result"):
-                    tool = payload.get("tool")
-                    if tool:
-                        label = "%s (%s)" % (record["type"], tool)
-                by_label[label] = by_label.get(label, 0) + 1
-            for label in sorted(by_label):
-                lines.append("  %s: %d" % (label, by_label[label]))
+            lines.append("Sampled out (%d):"
+                         % len(decision["dropped_seqs"]))
+            for label in sorted(decision["dropped_by_label"]):
+                lines.append("  %s: %d"
+                             % (label,
+                                decision["dropped_by_label"][label]))
         return "\n".join(lines)
 
     def _trace_lines(self, last=None, since=None, until=None,
@@ -8477,7 +8708,7 @@ class MCPServer:
             # and non-boolean causal. An empty window is an
             # empty span list, not an error. A bad bound, a
             # reversed window, or ?last= combined with
-            # ?since= / ?until= is an INVALID_PARAMS error \u2014
+            # ?since= / ?until= is an INVALID_PARAMS error —
             # the resource-read analogue of the CLI otel's
             # exit code 2.
             query = parse_qs(urlparse(uri).query,
@@ -8544,7 +8775,7 @@ class MCPServer:
             # not an integer, a decision parameter that is
             # not a finite number, a bad bound, a reversed
             # window, or ?last= combined with ?since= /
-            # ?until= is an INVALID_PARAMS error \u2014 the
+            # ?until= is an INVALID_PARAMS error — the
             # resource-read analogue of the CLI
             # tail-sample's exit code 2.
             query = parse_qs(urlparse(uri).query,
@@ -8634,7 +8865,7 @@ class MCPServer:
             # an empty window is an empty findings list, not
             # an error. A bad bound, a reversed window, or
             # ?last= combined with ?since= / ?until= is an
-            # INVALID_PARAMS error \u2014 the resource-read
+            # INVALID_PARAMS error — the resource-read
             # analogue of the CLI query's exit code 2.
             query = parse_qs(urlparse(uri).query,
                              keep_blank_values=True)

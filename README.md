@@ -223,7 +223,9 @@ code 2),
 tool, minimum tokens, minimum USD cost, errors only, and time range
 — the same filter as `blackbox query`, returning the matching raw
 records as JSON with the match count, token total and priced cost
-total; a bad bound, a reversed window, `--last` combined with
+total, through the shared `_query_summary`, so the tool, the
+`blackbox://session/query` resource and the `summarize_query`
+prompt always agree; a bad bound, a reversed window, `--last` combined with
 `--since` / `--until`, or a wrongly typed argument is an
 INVALID_PARAMS error, the tool-call analogue of the CLI's exit
 code 2), `blackbox_cost` (cost totals per model and per tool —
@@ -612,7 +614,7 @@ the tool-call analogue of the CLI's exit code 2; works on
 `.jsonl` logs and `.db` stores, read-only, it removes or
 changes nothing; not `blackbox_sample`, which asks the
 client for an LLM completion).
-The session is also readable as fourteen resources:
+The session is also readable as fifteen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -915,6 +917,30 @@ is not an integer, a decision parameter that is not a
 finite number, a bad bound, a reversed window, or
 `?last=` combined with `?since=` / `?until=` is an error.
 Works on `.jsonl` logs and `.db` stores, read-only.
+A fifteenth resource, `blackbox://session/query`, serves the
+steps matching a query as JSON — the matching raw records with
+the match count, token total, priced cost total and unpriced
+count — the same dict the `blackbox_query` tool returns and the
+`summarize_query` prompt lists, through the shared
+`_query_summary`, so the resource, the tool and the prompt
+always agree; the next report that had a tool and a prompt but
+no resource after sampling (v0.164.0). The filters ride in the
+query string: repeatable `?type=` (like the repeatable
+`--type`), `?model=`, `?tool=`, `?errors_only=true`,
+`?min_tokens=`, `?min_cost=` and the `?since=` / `?until=` /
+`?last=` window, e.g.
+`blackbox://session/query?type=model_call&model=gpt-5`, all
+combining with AND, model and tool matched case-insensitively.
+The summary record is excluded unless `?type=` lists summary,
+an unpriced call never matches `?min_cost=` and costs `None`,
+never a guessed number, and a type, model or tool the session
+does not have is an empty match, not an error. An empty
+`?type=` / `?model=` / `?tool=`, an `?errors_only=` that is
+not true/false, a `?min_tokens=` that is not an integer, a
+`?min_cost=` that is not a finite number, a bad bound, a
+reversed window, or `?last=` combined with `?since=` /
+`?until=` is an error. Works on `.jsonl` logs and `.db`
+stores, read-only.
 A second resource template, `blackbox://session/trace/{seq}`,
 exposes one branch of the session's causal trace: the subtree
 rooted at step seq — the same node the
@@ -1250,9 +1276,10 @@ An eleventh prompt, `summarize_query`, hands the client a prompt
 for the steps matching a query: the records passing the filter,
 in log order, with the match count, token total, priced cost
 total and unpriced count — the same filter the `blackbox_query`
-tool returns and `blackbox query` prints, through the shared
-`query_records`, so the prompt, the tool and the command always
-agree. It takes the same optional filters as the tool, combining
+tool returns, the `blackbox://session/query` resource serves and
+`blackbox query` prints, through the shared `_query_summary` over
+`query_records`, so the prompt, the tool, the resource and the
+command always agree. It takes the same optional filters as the tool, combining
 with AND: `type` (one step type name, or a list of them, like
 the tool's list; the summary record is included only when
 `summary` is listed), `model`, `tool`, `errors_only`,
@@ -1846,7 +1873,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1061 tests, all passing (`make test`).
+- 1067 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -4756,6 +4783,30 @@ and `max_records` counts printed steps, not skipped ones.
   or `?last=` combined with `?since=` / `?until=`
   is an error. Works on `.jsonl` logs and `.db`
   stores, done (v0.164.0).
+- MCP query resource: a fifteenth resource,
+  `blackbox://session/query`, serves the steps matching a
+  query as JSON — the matching raw records with the match
+  count, token total, priced cost total and unpriced count
+  — the same dict the `blackbox_query` tool returns and the
+  `summarize_query` prompt lists, through the shared
+  `_query_summary` over `query_records` the tool and the
+  prompt's `_query_lines` now format, so the resource, the
+  tool and the prompt always agree; the next report that
+  had a tool and a prompt but no resource after sampling
+  (v0.164.0). Repeatable `?type=`, `?model=`, `?tool=`,
+  `?errors_only=true`, `?min_tokens=`, `?min_cost=` and the
+  `?since=` / `?until=` / `?last=` window ride in the query
+  string, combining with AND; the summary is excluded
+  unless `?type=` lists summary, an unpriced call never
+  matches `?min_cost=` and costs `None`, never a guessed
+  number, and an unknown type, model or tool is an empty
+  match, not an error. An empty filter, an
+  `?errors_only=` that is not true/false, a
+  `?min_tokens=` that is not an integer, a `?min_cost=`
+  that is not a finite number, a bad bound, a reversed
+  window, or `?last=` combined with `?since=` / `?until=`
+  is an error. Works on `.jsonl` logs and `.db` stores,
+  done (v0.165.0).
   Next: the next parity gap the code shows.
 
 ## Layout
@@ -4770,7 +4821,7 @@ blackbox/
                   query / cost / aggregates / trace / diff / span /
                   transcript / show / watch / retention /
                   tail-sample / metrics / otel / anomalies /
-                  sampling tools, session resources, resource
+                  sampling / query tools, session resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
                   type's, one tool's or one model's error steps, one model's
@@ -4893,5 +4944,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1061 tests, all passing
+tests/            1067 tests, all passing
 ```

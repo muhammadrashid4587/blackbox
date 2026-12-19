@@ -12,7 +12,10 @@ twenty tools:
     blackbox_replay   read the log back as a transcript, like
                       `blackbox replay`, with the same since /
                       until / last time window
-    blackbox_query    filter the log's steps, like `blackbox query`
+    blackbox_query    filter the log's steps, like `blackbox query`,
+                      the same matches the
+                      blackbox://session/query resource serves
+                      and the summarize_query prompt lists
     blackbox_cost     cost totals per model and per tool, like
                       `blackbox costs`
     blackbox_aggregates
@@ -120,7 +123,7 @@ twenty tools:
                       window (not blackbox_sample, which
                       asks the client for a completion)
 
-It also exposes the session as fourteen resources, fourteen
+It also exposes the session as fifteen resources, fourteen
 resource templates, and nineteen prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -399,6 +402,35 @@ resource templates, and nineteen prompts:
                               reversed window, or `last`
                               combined with `since` / `until`
                               is an error
+    blackbox://session/query  the steps matching a query as JSON —
+                              repeatable `?type=`, `?model=`,
+                              `?tool=`, `?errors_only=true`,
+                              `?min_tokens=`, `?min_cost=` and the
+                              `?since=` / `?until=` / `?last=`
+                              window, combining with AND — the
+                              same matches, count, token total,
+                              priced cost total and unpriced
+                              count the blackbox_query tool
+                              returns and the summarize_query
+                              prompt lists, through the shared
+                              `_query_summary`, so the resource,
+                              the tool and the prompt always
+                              agree; the summary is excluded
+                              unless `?type=` lists summary, an
+                              unpriced call never matches
+                              `?min_cost=` and costs None, never
+                              a guessed number, and a type,
+                              model or tool the session does
+                              not have is an empty match, not an
+                              error. An empty `?type=` /
+                              `?model=` / `?tool=`, an
+                              `?errors_only=` that is not
+                              true/false, a `?min_tokens=` that
+                              is not an integer, a `?min_cost=`
+                              that is not a finite number, a bad
+                              bound, a reversed window, or
+                              `last` combined with `since` /
+                              `until` is an error
     blackbox://session/diff/{other_path}
                               the same diff as a resource template:
                               a client lists it with
@@ -619,6 +651,8 @@ resource templates, and nineteen prompts:
     summarize_query           a prompt template for summarising the
                               steps matching a query: the same
                               filter as the blackbox_query tool
+                              and the blackbox://session/query
+                              resource
     summarize_verify          a prompt template for summarising the
                               session's hash-chain verification:
                               intact, or the first broken record
@@ -807,7 +841,11 @@ TOOLS = [
                         "by type, model, tool, minimum tokens, minimum "
                         "USD cost, errors only, and time range. Returns "
                         "the matching steps as JSON, with the match "
-                        "count, token total and priced cost total."),
+                        "count, token total and priced cost total — "
+                        "the same dict the blackbox://session/query "
+                        "resource serves and the summarize_query "
+                        "prompt lists, through the shared "
+                        "`_query_summary`."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2370,6 +2408,53 @@ RESOURCES = [
                         "--until is an error."),
         "mimeType": "application/json",
     },
+    {
+        "uri": "blackbox://session/query",
+        "name": "session/query",
+        "description": ("The recorded session's steps matching a "
+                        "query as JSON: the matching raw "
+                        "records with the match count, token "
+                        "total, priced cost total and how "
+                        "many matched model calls were "
+                        "unpriced \u2014 the same dict the "
+                        "blackbox_query tool returns and the "
+                        "summarize_query prompt lists, "
+                        "through the shared `_query_summary` "
+                        "over `query_records`, so the "
+                        "resource, the tool, the prompt and "
+                        "`blackbox query` always agree. The "
+                        "filters ride in the query string, "
+                        "e.g. blackbox://session/query"
+                        "?type=model_call&type=tool_call"
+                        "&model=gpt-5: repeatable `?type=` "
+                        "(like the repeatable --type), "
+                        "`?model=`, `?tool=`, "
+                        "`?errors_only=true`, "
+                        "`?min_tokens=`, `?min_cost=` and "
+                        "the `?since=` / `?until=` / "
+                        "`?last=` time window, all "
+                        "combining with AND, model and tool "
+                        "matched case-insensitively. The "
+                        "summary record is excluded unless "
+                        "`?type=` lists summary; a plain int "
+                        "token count or an unknown model "
+                        "has no cost, never matches "
+                        "`?min_cost=`, and costs None, "
+                        "never a guessed number. A type, "
+                        "model or tool the session does not "
+                        "have is an empty match, not an "
+                        "error, like the tool and the "
+                        "prompt. An empty `?type=` / "
+                        "`?model=` / `?tool=`, an "
+                        "`?errors_only=` that is not "
+                        "true/false, a `?min_tokens=` that "
+                        "is not an integer, a `?min_cost=` "
+                        "that is not a finite number, a bad "
+                        "bound, a reversed window, or "
+                        "`?last=` combined with `?since=` / "
+                        "`?until=` is an error."),
+        "mimeType": "application/json",
+    },
 ]
 
 # Resource templates: the diff against a named run, one branch of
@@ -3430,8 +3515,9 @@ PROMPTS = [
         "name": "summarize_query",
         "description": ("Summarise the steps of the recorded "
                         "session matching a query: the same "
-                        "filter blackbox_query and `blackbox "
-                        "query` apply."),
+                        "filter blackbox_query, the "
+                        "blackbox://session/query resource and "
+                        "`blackbox query` apply."),
         "arguments": [
             {
                 "name": "type",
@@ -4697,6 +4783,61 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         return self._tool_result(msg_id, text)
 
+    def _query_summary(self, types=None, errors_only=False,
+                       model=None, tool=None, min_tokens=None,
+                       min_cost=None, since=None, until=None,
+                       last=None):
+        """The steps matching a query, as JSON-able data.
+
+        The same filter the blackbox_query tool returns, the
+        blackbox://session/query resource serves, the
+        summarize_query prompt lists (through `_query_lines`)
+        and `blackbox query` prints, through the shared
+        `query_records` from query.py \u2014 so every surface always
+        agrees on which steps pass the type / model / tool /
+        errors-only / min-tokens / min-cost filters and the
+        since / until / last window, combining with AND, model
+        and tool matched case-insensitively. The result carries
+        the matching raw records plus the match count, the
+        session's step total, the token total, the priced cost
+        total and how many matched model calls were unpriced \u2014
+        the same footer the CLI prints; an unpriced call (a
+        plain int token count or an unknown model) costs None,
+        never a guessed number, and never matches min_cost.
+        The summary record is excluded unless types lists
+        summary, and a type, model or tool the session does not
+        have is an empty match, not an error. Read-only. A bad
+        bound, a reversed window, or last combined with since /
+        until raises ValueError.
+        """
+        since_dt = (_parse_bound(since, "--since")
+                    if since is not None else None)
+        until_dt = (_parse_bound(until, "--until")
+                    if until is not None else None)
+        if (since_dt is not None and until_dt is not None
+                and since_dt > until_dt):
+            raise ValueError("--since must not be after --until")
+        records = load_records(self.log_path)
+        matched = query_records(
+            records, types=types, model=model, tool=tool,
+            min_tokens=min_tokens, min_cost=min_cost,
+            errors_only=errors_only, since=since, until=until,
+            last=last)
+        steps = [r for r in records if r["type"] != "summary"]
+        costs = [_record_cost(r) for r in matched]
+        priced = [c for c in costs if c is not None]
+        return {
+            "matched": len(matched),
+            "total": len(steps),
+            "tokens": sum(_tokens_total(r.get("tokens"))
+                          for r in matched),
+            "cost_usd": sum(priced) if priced else None,
+            "unpriced": sum(
+                1 for r, c in zip(matched, costs)
+                if r["type"] == "model_call" and c is None),
+            "records": matched,
+        }
+
     def _tool_query(self, msg_id, arguments):
         """Filter the session's steps, like `blackbox query`.
 
@@ -4712,7 +4853,9 @@ class MCPServer:
         exit code 2. The result is JSON: the matching raw records
         plus the match count, token total, priced cost total and how
         many matched model calls were unpriced — the same footer the
-        CLI prints.
+        CLI prints, through the shared `_query_summary`, so the
+        tool, the blackbox://session/query resource and the
+        summarize_query prompt always agree.
         """
         types = arguments.get("type")
         if types is not None:
@@ -4753,36 +4896,15 @@ class MCPServer:
                               "blackbox_query %r must be a string"
                               % flag)
         try:
-            since_dt = (_parse_bound(since, "--since")
-                        if since is not None else None)
-            until_dt = (_parse_bound(until, "--until")
-                        if until is not None else None)
-            if (since_dt is not None and until_dt is not None
-                    and since_dt > until_dt):
-                raise ValueError("--since must not be after --until")
-            records = load_records(self.log_path)
-            matched = query_records(
-                records, types=types, model=model, tool=tool,
+            summary = self._query_summary(
+                types=types, model=model, tool=tool,
                 min_tokens=min_tokens, min_cost=min_cost,
                 errors_only=errors_only, since=since, until=until,
                 last=last)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
-        steps = [r for r in records if r["type"] != "summary"]
-        total_tokens = sum(_tokens_total(r.get("tokens"))
-                           for r in matched)
-        costs = [_record_cost(r) for r in matched]
-        priced = [c for c in costs if c is not None]
-        unpriced = sum(1 for r, c in zip(matched, costs)
-                       if r["type"] == "model_call" and c is None)
-        return self._tool_result(msg_id, json.dumps({
-            "matched": len(matched),
-            "total": len(steps),
-            "tokens": total_tokens,
-            "cost_usd": sum(priced) if priced else None,
-            "unpriced": unpriced,
-            "records": matched,
-        }, indent=2, sort_keys=True))
+        return self._tool_result(
+            msg_id, json.dumps(summary, indent=2, sort_keys=True))
 
     def _tool_cost(self, msg_id, arguments):
         """Cost totals for the session, like `blackbox costs`.
@@ -7041,8 +7163,10 @@ class MCPServer:
 
         The same filter the blackbox_query tool returns and
         `blackbox query` prints, through the shared
-        `query_records` from query.py — so the summarize_query
-        prompt, the tool and the command always agree on which
+        `_query_summary` over `query_records` from query.py — so
+        the summarize_query prompt, the tool, the
+        blackbox://session/query resource and the command
+        always agree on which
         steps pass the type / model / tool / errors-only /
         min-tokens / min-cost filters and the since / until /
         last window, combining with AND, model and tool matched
@@ -7057,36 +7181,23 @@ class MCPServer:
         window, or last combined with since / until raises
         ValueError.
         """
-        since_dt = (_parse_bound(since, "--since")
-                    if since is not None else None)
-        until_dt = (_parse_bound(until, "--until")
-                    if until is not None else None)
-        if (since_dt is not None and until_dt is not None
-                and since_dt > until_dt):
-            raise ValueError("--since must not be after --until")
-        records = load_records(self.log_path)
-        matched = query_records(
-            records, types=types, model=model, tool=tool,
+        summary = self._query_summary(
+            types=types, model=model, tool=tool,
             min_tokens=min_tokens, min_cost=min_cost,
             errors_only=errors_only, since=since, until=until,
             last=last)
-        steps = [r for r in records if r["type"] != "summary"]
-        total_tokens = sum(_tokens_total(r.get("tokens"))
-                           for r in matched)
-        costs = [_record_cost(r) for r in matched]
-        priced = [c for c in costs if c is not None]
-        unpriced = sum(1 for r, c in zip(matched, costs)
-                       if r["type"] == "model_call" and c is None)
+        matched = summary["records"]
         lines = []
         if not matched:
             lines.append("No steps matched this query.")
         lines.extend(format_record(record) for record in matched)
         footer = "matched: %d of %d records, %d tokens" % (
-            len(matched), len(steps), total_tokens)
-        if priced:
-            footer += ", $%.6f cost" % sum(priced)
-        if unpriced:
-            footer += " (%d unpriced)" % unpriced
+            summary["matched"], summary["total"],
+            summary["tokens"])
+        if summary["cost_usd"] is not None:
+            footer += ", $%.6f cost" % summary["cost_usd"]
+        if summary["unpriced"]:
+            footer += " (%d unpriced)" % summary["unpriced"]
         lines.append(footer)
         return "\n".join(lines)
 
@@ -9047,6 +9158,107 @@ class MCPServer:
                     keep_rate=numbers["keep_rate"], seed=seed,
                     slow_ms=numbers["slow_ms"],
                     max_cost_usd=numbers["max_cost_usd"])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = json.dumps(summary, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/query"
+                or uri.startswith(
+                    "blackbox://session/query?")):
+            # The steps matching a query: the same dict the
+            # blackbox_query tool returns and the
+            # summarize_query prompt lists, through the shared
+            # `_query_summary`, so the resource, the tool and
+            # the prompt always agree. A resource read takes no
+            # arguments, so the filters ride in the query
+            # string with snake_case names, like ?keep_days= on
+            # the retention resource: repeatable ?type= (like
+            # the repeatable --type), ?model=, ?tool=,
+            # ?errors_only=true/false, ?min_tokens=,
+            # ?min_cost= and the ?since= / ?until= / ?last=
+            # time window, combining with AND;
+            # keep_blank_values, so an empty ?type= / ?model= /
+            # ?tool= is seen and rejected, not ignored. The
+            # summary is excluded unless ?type= lists summary,
+            # an unpriced call never matches ?min_cost= and
+            # costs None, never a guessed number, and a type,
+            # model or tool the session does not have is an
+            # empty match, not an error, like the tool and the
+            # prompt. An empty filter, an ?errors_only= that
+            # is not true/false, a ?min_tokens= that is not an
+            # integer, a ?min_cost= that is not a finite
+            # number, a bad bound, a reversed window, or
+            # ?last= combined with ?since= / ?until= is an
+            # INVALID_PARAMS error — the resource-read analogue
+            # of the CLI query's exit code 2.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            min_tokens = None
+            min_tokens_text = query.get("min_tokens", [None])[0]
+            if min_tokens_text is not None:
+                try:
+                    min_tokens = int(min_tokens_text)
+                except ValueError:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/query "
+                        "?min_tokens= must be an integer")
+            min_cost = None
+            min_cost_text = query.get("min_cost", [None])[0]
+            if min_cost_text is not None:
+                try:
+                    min_cost = float(min_cost_text)
+                except ValueError:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/query ?min_cost= "
+                        "must be a number")
+                if min_cost != min_cost or min_cost in (
+                        float("inf"), float("-inf")):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/query ?min_cost= "
+                        "must be a finite number")
+            errors_only_text = query.get("errors_only", [None])[0]
+            if errors_only_text is None:
+                errors_only = False
+            elif errors_only_text in ("true", "1"):
+                errors_only = True
+            elif errors_only_text in ("false", "0"):
+                errors_only = False
+            else:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/query ?errors_only= "
+                    "must be 'true' or 'false'")
+            types = query.get("type")
+            if types is not None and not all(types):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/query ?type= must not "
+                    "be empty")
+            model = query.get("model", [None])[0]
+            tool = query.get("tool", [None])[0]
+            for label, value in (("model", model),
+                                 ("tool", tool)):
+                if value is not None and not value:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/query ?%s= must "
+                        "not be empty" % label)
+            try:
+                summary = self._query_summary(
+                    types=types, model=model, tool=tool,
+                    min_tokens=min_tokens, min_cost=min_cost,
+                    errors_only=errors_only,
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0],
+                    last=query.get("last", [None])[0])
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:

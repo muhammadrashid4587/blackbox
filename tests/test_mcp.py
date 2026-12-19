@@ -3713,6 +3713,136 @@ class MCPServerTest(unittest.TestCase):
                              + "&until=" + self._t0}))
         self.assertEqual(response["error"]["code"], -32602)
 
+    def _read_query(self, msg_id, uri, server=None):
+        response = (server or self.server).handle_message(
+            _request(msg_id, "resources/read", {"uri": uri}))
+        self.assertNotIn("error", response, uri)
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_query_resource_matches_tool_and_prompt(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/query"
+        # No filters: every step, summary excluded, unpriced
+        # other-model call counted, never a guessed cost.
+        result = self._read_query(2, base)
+        self.assertEqual(result, self._query(3, {}))
+        self.assertEqual(result["matched"], 3)
+        self.assertEqual(result["total"], 3)
+        self.assertEqual(result["unpriced"], 1)
+        self.assertAlmostEqual(result["cost_usd"], 0.0049,
+                               places=6)
+        # Filters ride in the query string, snake_case, and
+        # agree with the tool's camelCase arguments.
+        result = self._read_query(
+            4, base + "?type=model_call&type=tool_result"
+                      "&model=GPT-5")
+        self.assertEqual(
+            result,
+            self._query(5, {"type": ["model_call", "tool_result"],
+                            "model": "GPT-5"}))
+        self.assertEqual(result["matched"], 1)
+        self.assertEqual(result["tokens"], 1540)
+        result = self._read_query(
+            6, base + "?tool=search&errors_only=true")
+        self.assertEqual(
+            result, self._query(7, {"tool": "search",
+                                    "errorsOnly": True}))
+        self.assertEqual(result["records"][0]["type"],
+                         "tool_result")
+        # min_cost skips the unpriced call; min_tokens and the
+        # window narrow the same way as the tool.
+        result = self._read_query(8, base + "?min_cost=0.001")
+        self.assertEqual(result, self._query(9, {"minCost": 0.001}))
+        self.assertEqual(result["matched"], 1)
+        result = self._read_query(
+            10, base + "?min_tokens=100&since=" + self._t0
+                       + "&until=" + self._t1)
+        self.assertEqual(
+            result,
+            self._query(11, {"minTokens": 100, "since": self._t0,
+                             "until": self._t1}))
+        self.assertEqual(result["matched"], 1)
+        # The prompt lists the same matches and footer.
+        prompt = self.server.handle_message(
+            _request(12, "prompts/get",
+                     {"name": "summarize_query",
+                      "arguments": {"model": "gpt-5"}}))
+        text = prompt["result"]["messages"][0]["content"]["text"]
+        self.assertIn("matched: 1 of 3 records, 1540 tokens", text)
+        # A type/model/tool the session does not have is an
+        # empty match, not an error, like the tool.
+        result = self._read_query(13, base + "?model=nope")
+        self.assertEqual(result["matched"], 0)
+        self.assertEqual(result["records"], [])
+        self.assertIsNone(result["cost_usd"])
+
+    def test_query_resource_summary_window_and_db_store(self):
+        self._init()
+        base = "blackbox://session/query"
+        # An empty log is an empty match, not an error.
+        result = self._read_query(2, base)
+        self.assertEqual(result["matched"], 0)
+        self.assertEqual(result["total"], 0)
+        self.assertIsNone(result["cost_usd"])
+        self._seed_query_log()
+        self.server.close()
+        # The summary is included only when ?type= lists it.
+        result = self._read_query(3, base + "?type=summary")
+        self.assertEqual(result["matched"], 1)
+        self.assertEqual(result["records"][0]["type"], "summary")
+        self.assertEqual(
+            self._read_query(
+                4, base + "?until=2020-01-01T00:00:00Z")
+            ["matched"], 0)
+        self.assertEqual(
+            self._read_query(5, base + "?last=30m")["matched"], 0)
+        self.assertEqual(
+            self._read_query(6, base + "?last=2h")["matched"], 3)
+        # A .db session queries the same way.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp query resource db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            server.recorder.record(
+                "tool_result", {"tool": "search",
+                                "error": "upstream 500"})
+            result = self._read_query(
+                2, base + "?errors_only=true", server=server)
+            self.assertEqual(result["matched"], 1)
+            self.assertEqual(result["total"], 2)
+        finally:
+            server.close()
+
+    def test_query_resource_rejects_bad_query(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/query"
+        for query in ("?type=", "?type=model_call&type=",
+                      "?model=", "?tool=",
+                      "?errors_only=yes", "?errors_only=",
+                      "?min_tokens=1.5", "?min_tokens=",
+                      "?min_tokens=abc", "?min_cost=",
+                      "?min_cost=nan", "?min_cost=inf",
+                      "?min_cost=abc", "?since=not-a-time",
+                      "?since=", "?since=2026-11-24T11:00:00",
+                      "?since=" + self._t2 + "&until=" + self._t0,
+                      "?last=10m&since=" + self._t0,
+                      "?last=10m&until=" + self._t0,
+                      "?last=10", "?last="):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + query}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             query)
+
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()
         capabilities = response["result"]["capabilities"]
@@ -3740,7 +3870,8 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session/otel",
                                 "blackbox://session/tail-sample",
                                 "blackbox://session/anomalies",
-                                "blackbox://session/sampling"])
+                                "blackbox://session/sampling",
+                                "blackbox://session/query"])
         for resource in response["result"]["resources"]:
             self.assertIn("mimeType", resource)
 

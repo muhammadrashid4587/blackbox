@@ -433,9 +433,9 @@ resource templates, and nineteen prompts:
                               tool returns and the
                               summarize_sampling prompt lists,
                               through the shared
-                              `_sampling_summary`, so the
-                              resource, the tool and the prompt
-                              always agree; `?keep_rate=`
+                              `session_sampling`, so the
+                              resource, the tool, the prompt and
+                              `blackbox sampling` always agree; `?keep_rate=`
                               (default 0.5), `?seed=` (default
                               0, so the choice is reproducible
                               rather than the CLI's random
@@ -862,6 +862,7 @@ from .sampling import (Sampler, SamplingDeclinedError, SamplingError,
 from .tail_sampling import (DEFAULT_MAX_COST_USD, DEFAULT_SLOW_MS,
                             _is_error, _span_durations_ms,
                             export_tail_sampled_otlp,
+                            format_sampling, session_sampling,
                             tail_sample_records)
 from .trace import (_label, _tree_depth, build_trace,
                     filter_trace_records, link_parents,
@@ -2175,11 +2176,12 @@ TOOLS = [
                         "sampled-out spans — the same decision "
                         "the summarize_sampling prompt lists "
                         "and the blackbox://session/sampling "
-                        "resource serves, through the shared "
-                        "`_sampling_summary` over "
+                        "resource serves and `blackbox "
+                        "sampling` prints, through the shared "
+                        "`session_sampling` over "
                         "`tail_sample_records`, so the tool, "
-                        "the resource and the prompt always "
-                        "agree. "
+                        "the resource, the prompt and the "
+                        "command always agree. "
                         "'keepRate' (default 0.5), 'seed' "
                         "(default 0, so the choice is "
                         "reproducible rather than the CLI's "
@@ -3015,9 +3017,11 @@ RESOURCES = [
                         "the sampled-out spans \u2014 the same "
                         "decision the blackbox_sampling tool "
                         "returns and the summarize_sampling "
-                        "prompt lists, through the shared "
-                        "`_sampling_summary`, so the resource, "
-                        "the tool and the prompt always agree. "
+                        "prompt lists and `blackbox sampling` "
+                        "prints, through the shared "
+                        "`session_sampling`, so the resource, "
+                        "the tool, the prompt and the command "
+                        "always agree. "
                         "`?keep_rate=` (default 0.5), "
                         "`?seed=` (default 0, so the choice "
                         "is reproducible rather than the "
@@ -7161,9 +7165,10 @@ class MCPServer:
 
         The same decision the summarize_sampling prompt
         lists and the blackbox://session/sampling resource
-        serves, through the shared `_sampling_summary` the
-        prompt's `_sampling_lines` now formats, so the tool,
-        the resource and the prompt always agree: kept vs sampled-out
+        serves and `blackbox sampling` prints, through the
+        shared `session_sampling` the prompt's
+        `_sampling_lines` formats, so the tool, the resource,
+        the prompt and the command always agree: kept vs sampled-out
         spans, which triggers fired, parent gaps, the kept
         and sampled-out step numbers, and a per-model /
         per-type breakdown of the sampled-out spans.
@@ -7706,71 +7711,25 @@ class MCPServer:
                           max_cost_usd=DEFAULT_MAX_COST_USD):
         """The tail-sampling decision for the session, as data.
 
-        The same decision `blackbox tail-sample` makes with its
-        --keep-rate / --seed / --slow-ms / --max-cost-usd
-        parameters (defaults keep rate 0.5, a slow span over 5 s
-        or a cost over $1 keeps the whole session), with a fixed
-        default seed (0) so the summary is reproducible, through
-        the shared `tail_sample_records` the
-        summarize_tail_sample prompt's export also decides with.
-        The summary record is skipped
-        — it is bookkeeping, not a span — and so is a checkpoint,
-        which is bookkeeping about compacted-away records, not a
-        span. The decision describes the export only: sampled-out
-        spans are still in the log. With last / since / until only
-        the steps in that window are decided on, through the shared
-        `_window_records` — the same window as `blackbox
-        tail-sample` — so the triggers are judged on the windowed
-        steps only, an error outside the window does not keep the
-        trace whole, and the transcript the prompt prints is the
-        window's steps too. A bad bound, a reversed window, or
-        --last combined with --since / --until raises ValueError.
-
-        The dict is the `tail_sample_records` decision (decision,
-        reasons, keep_rate, span counts, longest span, priced
-        cost — None when unpriced, never guessed — and parent
-        gaps) plus the effective seed / slow_ms / max_cost_usd,
-        the kept and sampled-out step numbers in log order, and
-        `dropped_by_label`: the sampled-out spans grouped by
-        type, naming the model on a model_call and the tool on
-        a tool_call / tool_result, the breakdown the
-        summarize_sampling prompt lists. An empty session or
-        window is the zeroed decision, not an error.
+        The shared `session_sampling` from `tail_sampling.py`
+        over the windowed records — the same decision
+        `blackbox sampling` prints, the `blackbox_sampling`
+        tool returns, the `blackbox://session/sampling`
+        resource serves and the `summarize_sampling` prompt
+        lists, so every surface always agrees. With last /
+        since / until only the steps in that window are
+        decided on, through the shared `_window_records` —
+        the same window as `blackbox tail-sample` — so the
+        triggers are judged on the windowed steps only and an
+        error outside the window does not keep the trace
+        whole. A bad bound, a reversed window, or --last
+        combined with --since / --until raises ValueError.
         """
-        records = _window_records(load_records(self.log_path),
-                                  last=last, since=since, until=until)
-        steps = [r for r in records
-                 if r["type"] not in ("summary", "checkpoint")]
-        kept, decision = tail_sample_records(
-            records, keep_rate=keep_rate, seed=seed,
-            slow_ms=slow_ms, max_cost_usd=max_cost_usd)
-        kept_seqs = [r["seq"] for r in kept]
-        kept_set = set(kept_seqs)
-        dropped = [r for r in steps if r["seq"] not in kept_set]
-        by_label = {}
-        for record in dropped:
-            payload = record.get("payload") or {}
-            label = record["type"]
-            if record["type"] == "model_call":
-                model = payload.get("model")
-                if model:
-                    label = "model_call (%s)" % model
-            elif record["type"] in ("tool_call", "tool_result"):
-                tool = payload.get("tool")
-                if tool:
-                    label = "%s (%s)" % (record["type"], tool)
-            by_label[label] = by_label.get(label, 0) + 1
-        summary = dict(decision)
-        summary.update({
-            "seed": seed,
-            "slow_ms": slow_ms,
-            "max_cost_usd": max_cost_usd,
-            "kept_seqs": kept_seqs,
-            "dropped_seqs": [r["seq"] for r in dropped],
-            "dropped_by_label": {label: by_label[label]
-                                 for label in sorted(by_label)},
-        })
-        return summary
+        return session_sampling(
+            _window_records(load_records(self.log_path),
+                            last=last, since=since, until=until),
+            keep_rate=keep_rate, seed=seed, slow_ms=slow_ms,
+            max_cost_usd=max_cost_usd)
 
     def _sampling_lines(self, last=None, since=None, until=None,
                         keep_rate=0.5, seed=0,
@@ -7779,60 +7738,20 @@ class MCPServer:
         """The tail-sampling decision for the session, as readable
         lines.
 
-        The `_sampling_summary` decision, formatted — the same
-        summary the blackbox_sampling tool returns as JSON
-        and the blackbox://session/sampling resource serves,
-        so the summarize_sampling prompt, the tool and the
-        resource always agree; an empty session or window says so instead of
-        listing a zeroed decision. A bad bound, a reversed
-        window, or --last combined with --since / --until
-        raises ValueError.
+        The shared `format_sampling` over `_sampling_summary`
+        — the same lines `blackbox sampling` prints, so the
+        summarize_sampling prompt, the command, the
+        blackbox_sampling tool and the
+        blackbox://session/sampling resource always agree; an
+        empty session or window says so instead of listing a
+        zeroed decision. A bad bound, a reversed window, or
+        --last combined with --since / --until raises
+        ValueError.
         """
-        decision = self._sampling_summary(
+        return format_sampling(self._sampling_summary(
             last=last, since=since, until=until,
             keep_rate=keep_rate, seed=seed, slow_ms=slow_ms,
-            max_cost_usd=max_cost_usd)
-        if not decision["total_spans"]:
-            return "No steps recorded yet."
-        lines = []
-        if decision["decision"] == "kept_all":
-            lines.append(
-                "Decision: kept_all — a trigger fired (%s), so every "
-                "span would be kept"
-                % ", ".join(decision["reasons"]))
-        else:
-            lines.append(
-                "Decision: sampled — no trigger fired, so the session "
-                "would be sampled down at keep rate %s (seed %s, "
-                "reproducible)" % (keep_rate, seed))
-        lines.append(
-            "Kept %d of %d spans, %d sampled out"
-            % (decision["kept_spans"], decision["total_spans"],
-               decision["dropped_spans"]))
-        if decision["max_span_ms"] is not None:
-            lines.append("Longest span: %.1f ms (slow threshold %s ms)"
-                         % (decision["max_span_ms"], slow_ms))
-        if decision["total_cost_usd"] is not None:
-            lines.append("Total priced cost: $%.6f (high-cost threshold "
-                         "$%s)" % (decision["total_cost_usd"],
-                                    max_cost_usd))
-        else:
-            lines.append("Total priced cost: unpriced (no model call "
-                         "with an input/output split and a known price)")
-        if decision["parent_gaps"]:
-            lines.append(
-                "Parent gaps: %d kept span(s) whose chain parent was "
-                "sampled out" % decision["parent_gaps"])
-        if not decision["dropped_seqs"]:
-            lines.append("Nothing sampled out: every span was kept.")
-        else:
-            lines.append("Sampled out (%d):"
-                         % len(decision["dropped_seqs"]))
-            for label in sorted(decision["dropped_by_label"]):
-                lines.append("  %s: %d"
-                             % (label,
-                                decision["dropped_by_label"][label]))
-        return "\n".join(lines)
+            max_cost_usd=max_cost_usd))
 
     def _trace_lines(self, last=None, since=None, until=None,
                      step_type=None, model=None, tool=None):
@@ -10267,8 +10186,9 @@ class MCPServer:
             # The session's tail-sampling decision: the same
             # decision the blackbox_sampling tool returns and
             # the summarize_sampling prompt lists, through
-            # the shared `_sampling_summary`, so the resource,
-            # the tool and the prompt always agree. A resource
+            # the shared `session_sampling`, so the resource,
+            # the tool, the prompt and `blackbox sampling`
+            # always agree. A resource
             # read takes no arguments, so ?keep_rate= /
             # ?seed= / ?slow_ms= / ?max_cost_usd= (the
             # decision parameters, seed defaulting to 0 like

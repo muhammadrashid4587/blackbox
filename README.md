@@ -2074,6 +2074,37 @@ are leads, not verdicts. `session_anomalies` is the same
 computation as a pure function over a list of records, read-only.
 It works on `.jsonl` logs and `.db` stores.
 
+**Sampling decision.** `python -m blackbox sampling
+data/run.jsonl` prints the session's tail-sampling decision
+without exporting anything: kept vs sampled-out spans, which
+triggers fired (error, slow span, high cost), parent gaps, and
+the sampled-out spans grouped by type, naming the model or tool
+— the same decision the `blackbox_sampling` tool returns, the
+`blackbox://session/sampling` resource serves and the
+`summarize_sampling` prompt lists, through the shared
+`session_sampling` in `tail_sampling.py`, so the command, the
+tool, the resource and the prompt always agree. `--json` prints
+the same decision dict the tool returns, including the kept and
+sampled-out step numbers. `--keep-rate` (default 0.5), `--seed`
+(default 0, so the choice is reproducible like the tool, the
+resource and the prompt — unlike `blackbox tail-sample`, whose
+export seed is random by default), `--slow-ms` (default 5000)
+and `--max-cost-usd` (default 1.0) are the decision parameters,
+and `--since` / `--until` / `--last` narrow the session before
+the decision, the same window as `blackbox tail-sample`, so the
+triggers are judged on the windowed steps only. An empty
+session or window says no steps were recorded yet instead of
+printing a zeroed decision (the `--json` dict is still the
+zeroed decision), an unpriced session costs `None`, never a
+guessed number, and a keep rate outside (0, 1], a decision
+parameter that is not a finite number, a bad bound, a reversed
+window or `--last` combined with `--since` / `--until` is an
+error, exit code 2. Read-only: the decision describes an export
+only, sampled-out spans are still in the log, and `blackbox
+tail-sample` is the export itself. `session_sampling` is the
+same computation as a pure function over a list of records. It
+works on `.jsonl` logs and `.db` stores.
+
 **Live tail.** `python -m blackbox watch data/run.jsonl` follows a
 live log and prints each new step as it lands, in the same format as
 the `blackbox replay` transcript, so a running agent's flight
@@ -5342,6 +5373,33 @@ and `max_records` counts printed steps, not skipped ones.
   `.jsonl` logs and `.db` stores, done (v0.178.0).
   Next: re-scan the parity table — sampling and analyze still
   have no CLI command, and `query --count` is still CLI-only.
+- Sampling CLI parity: `blackbox sampling` prints the session's
+  tail-sampling decision (the next gap from the anomalies
+  re-scan, v0.178.0: sampling had the `blackbox_sampling` tool,
+  the `blackbox://session/sampling` resource and the
+  `summarize_sampling` prompt, but the only CLI surface was
+  `blackbox tail-sample`, the span export itself — the decision
+  alone was not readable from the shell). The decision moved
+  out of the MCP server into the shared `session_sampling` /
+  `format_sampling` / `sampling_log` in `tail_sampling.py`,
+  and `_sampling_summary` / `_sampling_lines` now delegate to
+  them, so the command prints the same lines the
+  `summarize_sampling` prompt lists and `--json` prints the
+  same decision dict the `blackbox_sampling` tool returns and
+  the `blackbox://session/sampling` resource serves;
+  `--keep-rate` / `--seed` (default 0, reproducible like the
+  tool, unlike tail-sample's random default) / `--slow-ms` /
+  `--max-cost-usd` are the decision parameters, `--since` /
+  `--until` / `--last` narrow the session before the decision
+  through the shared `_window_records`, an empty session or
+  window says no steps were recorded yet, and a keep rate
+  outside (0, 1], a non-finite decision parameter, a bad bound,
+  a reversed window or `--last` combined with `--since` /
+  `--until` is an error, exit code 2. Read-only — sampled-out
+  spans stay in the log. Works on `.jsonl` logs and `.db`
+  stores, done (v0.179.0).
+  Next: re-scan the parity table — analyze still has no CLI
+  command, and `query --count` is still CLI-only.
 
 ## Layout
 
@@ -5390,7 +5448,10 @@ blackbox/
                   blackbox.parent_sampled_out and counts them as
                   parent_gaps in the decision; --since / --until /
                   --last narrow the sampled export to a window
-                  before the tail decision
+                  before the tail decision; `session_sampling`
+                  shared by the `blackbox sampling` command, the
+                  blackbox_sampling tool, the sampling resource
+                  and the summarize_sampling prompt
   query.py        query CLI: filter a session's steps by type,
                   model, tool, min tokens, min cost, errors only,
                   time range; --json and --count output modes

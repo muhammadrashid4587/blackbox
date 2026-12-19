@@ -318,3 +318,178 @@ def export_tail_sampled_otlp_file(path, out_path, keep_rate=0.5,
         json.dump(data, f, indent=2)
         f.write("\n")
     return data
+
+
+def session_sampling(records, keep_rate=0.5, seed=0,
+                     slow_ms=DEFAULT_SLOW_MS,
+                     max_cost_usd=DEFAULT_MAX_COST_USD):
+    """The tail-sampling decision for a list of records, as data.
+
+    The same decision `blackbox tail-sample` makes with its
+    --keep-rate / --seed / --slow-ms / --max-cost-usd parameters
+    (defaults keep rate 0.5, a slow span over 5 s or a cost over
+    $1 keeps the whole session), with a fixed default seed (0) so
+    the summary is reproducible, through the shared
+    `tail_sample_records`. The `blackbox sampling` command, the
+    `blackbox_sampling` MCP tool, the
+    `blackbox://session/sampling` resource and the
+    `summarize_sampling` prompt all read through it, so every
+    surface agrees. The summary and checkpoint records are
+    skipped — bookkeeping, not spans. The decision describes an
+    export only: sampled-out spans are still in the log, and
+    nothing is removed or changed.
+
+    The dict is the `tail_sample_records` decision (decision,
+    reasons, keep_rate, span counts, longest span, priced cost —
+    None when unpriced, never guessed — and parent gaps) plus
+    the effective seed / slow_ms / max_cost_usd, the kept and
+    sampled-out step numbers in log order, and
+    `dropped_by_label`: the sampled-out spans grouped by type,
+    naming the model on a model_call and the tool on a
+    tool_call / tool_result, the breakdown the
+    summarize_sampling prompt lists. An empty session is the
+    zeroed decision, not an error. A keep_rate outside (0, 1],
+    a non-integer seed, or a decision parameter that is not a
+    finite number raises ValueError — checked here, not only in
+    `tail_sample_records`, so an empty session still rejects a
+    bad parameter.
+    """
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError("seed must be an integer")
+    for name, value in (("keep_rate", keep_rate),
+                        ("slow_ms", slow_ms),
+                        ("max_cost_usd", max_cost_usd)):
+        if (isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or value != value
+                or value in (float("inf"), float("-inf"))):
+            raise ValueError("%s must be a finite number" % name)
+    if not 0 < keep_rate <= 1:
+        raise ValueError("keep_rate must be in (0, 1]")
+    steps = [r for r in records
+             if r["type"] not in ("summary", "checkpoint")]
+    kept, decision = tail_sample_records(
+        records, keep_rate=keep_rate, seed=seed,
+        slow_ms=slow_ms, max_cost_usd=max_cost_usd)
+    kept_seqs = [r["seq"] for r in kept]
+    kept_set = set(kept_seqs)
+    dropped = [r for r in steps if r["seq"] not in kept_set]
+    by_label = {}
+    for record in dropped:
+        payload = record.get("payload") or {}
+        label = record["type"]
+        if record["type"] == "model_call":
+            model = payload.get("model")
+            if model:
+                label = "model_call (%s)" % model
+        elif record["type"] in ("tool_call", "tool_result"):
+            tool = payload.get("tool")
+            if tool:
+                label = "%s (%s)" % (record["type"], tool)
+        by_label[label] = by_label.get(label, 0) + 1
+    summary = dict(decision)
+    summary.update({
+        "seed": seed,
+        "slow_ms": slow_ms,
+        "max_cost_usd": max_cost_usd,
+        "kept_seqs": kept_seqs,
+        "dropped_seqs": [r["seq"] for r in dropped],
+        "dropped_by_label": {label: by_label[label]
+                             for label in sorted(by_label)},
+    })
+    return summary
+
+
+def format_sampling(decision):
+    """A `session_sampling` decision as readable lines.
+
+    The same lines the summarize_sampling prompt lists, so the
+    `blackbox sampling` command and the prompt always agree; an
+    empty session or window says so instead of listing a zeroed
+    decision. Returns the report as one string.
+    """
+    if not decision["total_spans"]:
+        return "No steps recorded yet."
+    lines = []
+    if decision["decision"] == "kept_all":
+        lines.append(
+            "Decision: kept_all — a trigger fired (%s), so every "
+            "span would be kept"
+            % ", ".join(decision["reasons"]))
+    else:
+        lines.append(
+            "Decision: sampled — no trigger fired, so the session "
+            "would be sampled down at keep rate %s (seed %s, "
+            "reproducible)"
+            % (decision["keep_rate"], decision["seed"]))
+    lines.append(
+        "Kept %d of %d spans, %d sampled out"
+        % (decision["kept_spans"], decision["total_spans"],
+           decision["dropped_spans"]))
+    if decision["max_span_ms"] is not None:
+        lines.append("Longest span: %.1f ms (slow threshold %s ms)"
+                     % (decision["max_span_ms"],
+                        decision["slow_ms"]))
+    if decision["total_cost_usd"] is not None:
+        lines.append("Total priced cost: $%.6f (high-cost threshold "
+                     "$%s)" % (decision["total_cost_usd"],
+                                decision["max_cost_usd"]))
+    else:
+        lines.append("Total priced cost: unpriced (no model call "
+                     "with an input/output split and a known price)")
+    if decision["parent_gaps"]:
+        lines.append(
+            "Parent gaps: %d kept span(s) whose chain parent was "
+            "sampled out" % decision["parent_gaps"])
+    if not decision["dropped_seqs"]:
+        lines.append("Nothing sampled out: every span was kept.")
+    else:
+        lines.append("Sampled out (%d):"
+                     % len(decision["dropped_seqs"]))
+        for label in sorted(decision["dropped_by_label"]):
+            lines.append("  %s: %d"
+                         % (label,
+                            decision["dropped_by_label"][label]))
+    return "\n".join(lines)
+
+
+def sampling_log(path, as_json=False, keep_rate=0.5, seed=0,
+                 slow_ms=DEFAULT_SLOW_MS,
+                 max_cost_usd=DEFAULT_MAX_COST_USD,
+                 last=None, since=None, until=None, now=None):
+    """Compute a log's tail-sampling decision and print it.
+
+    --json prints the decision dict as JSON — the same dict the
+    `blackbox_sampling` MCP tool returns and the
+    `blackbox://session/sampling` resource serves; otherwise the
+    readable `format_sampling` lines the summarize_sampling
+    prompt lists, through the shared `session_sampling`, so the
+    command, the tool, the resource and the prompt always agree.
+    The seed defaults to 0, so the choice is reproducible rather
+    than the `blackbox tail-sample` export's random default,
+    like the tool, the resource and the prompt. last is a
+    relative window — a duration string like "10m" or a
+    timedelta — keeping only steps from the last that long (now
+    defaults to the current UTC time, and is a parameter so
+    tests can fix it); since / until are ISO 8601 timestamps
+    with a timezone, keeping only steps in the closed window
+    [since, until], the same window as `blackbox tail-sample`,
+    through the shared `_window_records`, so the triggers are
+    judged on the windowed steps only. A keep_rate outside
+    (0, 1], a decision parameter that is not a finite number, a
+    bad bound, a reversed window, or --last combined with
+    --since or --until raises ValueError. An empty session or
+    window is a zeroed decision, not an error. Read-only: the
+    decision describes an export only, and sampled-out spans
+    are still in the log. Returns the decision dict.
+    """
+    records = _window_records(load_records(path), last=last,
+                              since=since, until=until, now=now)
+    decision = session_sampling(
+        records, keep_rate=keep_rate, seed=seed, slow_ms=slow_ms,
+        max_cost_usd=max_cost_usd)
+    if as_json:
+        print(json.dumps(decision, indent=2, sort_keys=True))
+    else:
+        print(format_sampling(decision))
+    return decision

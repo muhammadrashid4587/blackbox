@@ -37,6 +37,7 @@
     python -m blackbox costs data/run.jsonl  # per-model/per-tool cost totals
     python -m blackbox errors data/run.jsonl  # grouped error steps
     python -m blackbox anomalies data/run.jsonl  # suspicious steps
+    python -m blackbox sampling data/run.jsonl  # tail-sampling decision
     python -m blackbox compact data/run.jsonl --keep-n 1000
 
 Any command takes a .jsonl log or a .db SQLite store.
@@ -58,7 +59,7 @@ from .recorder import Recorder, _normalize_ts
 from .replay import (diff, format_record, load_records, replay,
                      show_window, transcript_window)
 from .tail_sampling import (DEFAULT_MAX_COST_USD, DEFAULT_SLOW_MS,
-                            export_tail_sampled_otlp)
+                            export_tail_sampled_otlp, sampling_log)
 from .trace import trace_log
 from .verify import verify_cli
 from .watch import watch_log
@@ -830,6 +831,52 @@ def main(argv=None):
                              "2026-11-24T01:00:00Z; the same window as "
                              "query --until)")
 
+    p_sampling = sub.add_parser(
+        "sampling", help="print the session's tail-sampling "
+        "decision: kept vs sampled-out spans, which triggers "
+        "fired, parent gaps, and the sampled-out breakdown — the "
+        "same decision the blackbox_sampling MCP tool returns, "
+        "so it is readable without an MCP client; read-only, "
+        "sampled-out spans stay in the log (blackbox tail-sample "
+        "is the export)")
+    p_sampling.add_argument("logfile")
+    p_sampling.add_argument("--json", action="store_true",
+                            dest="as_json",
+                            help="print the decision as JSON instead "
+                            "of a report (the same dict the "
+                            "blackbox_sampling tool returns)")
+    p_sampling.add_argument("--keep-rate", type=float, default=0.5,
+                            help="probability of keeping a span of "
+                            "a boring trace (default: %(default)s)")
+    p_sampling.add_argument("--seed", type=int, default=0,
+                            help="seed the keep/drop choice "
+                            "(default: %(default)s, so the "
+                            "decision is reproducible, like the "
+                            "blackbox_sampling tool — unlike "
+                            "tail-sample's random default)")
+    p_sampling.add_argument("--slow-ms", type=float,
+                            default=DEFAULT_SLOW_MS,
+                            help="a span slower than this keeps "
+                            "the whole trace (default: "
+                            "%(default)s ms)")
+    p_sampling.add_argument("--max-cost-usd", type=float,
+                            default=DEFAULT_MAX_COST_USD,
+                            help="a trace costing more than this "
+                            "keeps the whole trace (default: "
+                            "$%(default)s)")
+    p_sampling.add_argument("--last", help="keep steps from the last "
+                            "this long, e.g. 10m, 2h, 1d, 1h30m "
+                            "(the same relative window as "
+                            "tail-sample --last)")
+    p_sampling.add_argument("--since", help="keep steps at or after "
+                            "this ISO timestamp (with a timezone, "
+                            "e.g. 2026-11-24T01:00:00Z; the same "
+                            "window as tail-sample --since)")
+    p_sampling.add_argument("--until", help="keep steps at or before "
+                            "this ISO timestamp (with a timezone, "
+                            "e.g. 2026-11-24T01:00:00Z; the same "
+                            "window as tail-sample --until)")
+
     p_compact = sub.add_parser(
         "compact", help="retention: drop old records and anchor them "
         "with a hash-chain checkpoint, so verify still passes on the "
@@ -1350,6 +1397,22 @@ def main(argv=None):
             # --since after --until, or --last combined with
             # --since / --until.
             print("anomalies: %s" % exc, file=sys.stderr)
+            return 2
+        return 0
+    if args.command == "sampling":
+        try:
+            sampling_log(args.logfile, as_json=args.as_json,
+                         keep_rate=args.keep_rate, seed=args.seed,
+                         slow_ms=args.slow_ms,
+                         max_cost_usd=args.max_cost_usd,
+                         last=args.last, since=args.since,
+                         until=args.until)
+        except ValueError as exc:
+            # A --keep-rate outside (0, 1], a decision parameter
+            # that is not a finite number, a bad --last value, a
+            # bad --since / --until value, --since after --until,
+            # or --last combined with --since / --until.
+            print("sampling: %s" % exc, file=sys.stderr)
             return 2
         return 0
     if args.command == "compact":

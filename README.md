@@ -207,7 +207,10 @@ minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
 exposes twenty tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
-(check the chain), `blackbox_replay` (read the transcript back — with `since` /
+(check the chain — the same shared `verify` result the
+`blackbox://session/verify` resource serves as JSON and the
+`summarize_verify` prompt lists; takes no arguments, the whole
+log is verified), `blackbox_replay` (read the transcript back — with `since` /
 `until` / `last` only the steps in that time window, the same
 window as `blackbox replay`, through the shared `_transcript`
 over `_window_records`, so the tool, the command, the
@@ -614,7 +617,7 @@ the tool-call analogue of the CLI's exit code 2; works on
 `.jsonl` logs and `.db` stores, read-only, it removes or
 changes nothing; not `blackbox_sample`, which asks the
 client for an LLM completion).
-The session is also readable as fifteen resources:
+The session is also readable as sixteen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -941,6 +944,21 @@ not true/false, a `?min_tokens=` that is not an integer, a
 reversed window, or `?last=` combined with `?since=` /
 `?until=` is an error. Works on `.jsonl` logs and `.db`
 stores, read-only.
+A sixteenth resource, `blackbox://session/verify`, serves the
+session's hash-chain verification as JSON — whether the chain
+is intact (`ok`), the record count, the first broken seq and
+why, and for a compacted log how many records the checkpoint
+removed and its head hash — the same shared `verify` result
+the `blackbox_verify` tool reports and the `summarize_verify`
+prompt lists, so the resource, the tool and the prompt always
+agree; the next report that had a tool and a prompt but no
+resource after query (v0.165.0). It takes no query parameters:
+the whole log is verified, like the tool and the prompt, so a
+`?since=` / `?until=` / `?last=` window, or any other
+parameter, is an error, not a narrowed check. A tampered or
+torn log is a FAIL result (`ok` false, `first_bad_seq` set),
+not a resource error, and an empty log verifies with zero
+records. Works on `.jsonl` logs and `.db` stores, read-only.
 A second resource template, `blackbox://session/trace/{seq}`,
 exposes one branch of the session's causal trace: the subtree
 rooted at step seq — the same node the
@@ -1297,8 +1315,10 @@ is an INVALID_PARAMS error.
 A twelfth prompt, `summarize_verify`, hands the client a prompt
 for the session's hash-chain verification: whether the chain is
 intact, or the first broken record and why — the same shared
-`verify` the `blackbox_verify` tool returns and `blackbox verify`
-prints, so the prompt, the tool and the command always agree,
+`verify` the `blackbox_verify` tool returns, the
+`blackbox://session/verify` resource serves and `blackbox verify`
+prints, so the prompt, the tool, the resource and the command
+always agree,
 headline and full result (`ok`, `records`, `first_bad_seq`,
 `error`, and for a compacted log `compacted` and
 `checkpoint_hash`). It takes no arguments — the whole log is
@@ -4807,6 +4827,25 @@ and `max_records` counts printed steps, not skipped ones.
   window, or `?last=` combined with `?since=` / `?until=`
   is an error. Works on `.jsonl` logs and `.db` stores,
   done (v0.165.0).
+- MCP verify resource: a sixteenth resource,
+  `blackbox://session/verify`, serves the session's
+  hash-chain verification as JSON — `ok`, the record
+  count, `first_bad_seq` and `error`, and for a
+  compacted log `compacted` and `checkpoint_hash` —
+  the same shared `verify` result the
+  `blackbox_verify` tool reports and the
+  `summarize_verify` prompt lists, so the resource,
+  the tool and the prompt always agree; the next
+  report that had a tool and a prompt but no
+  resource after query (v0.165.0). It takes no query
+  parameters: the whole log is verified, like the
+  tool and the prompt, so a `?since=` / `?until=` /
+  `?last=` window, or any other parameter, is an
+  error, not a narrowed check. A tampered or torn
+  log is a FAIL result, not a resource error, and
+  an empty log verifies with zero records. Works
+  on `.jsonl` logs and `.db` stores, done
+  (v0.166.0).
   Next: the next parity gap the code shows.
 
 ## Layout

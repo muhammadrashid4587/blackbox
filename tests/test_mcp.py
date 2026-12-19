@@ -3843,6 +3843,124 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              query)
 
+    def _read_verify(self, msg_id, uri, server=None):
+        response = (server or self.server).handle_message(
+            _request(msg_id, "resources/read", {"uri": uri}))
+        self.assertNotIn("error", response, uri)
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_verify_resource_matches_tool_and_prompt(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/verify"
+        result = self._read_verify(2, base)
+        # The resource, the tool, the prompt and the shared
+        # verify() always agree.
+        self.assertEqual(result, verify(self.path))
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["records"], 3)
+        self.assertIsNone(result["first_bad_seq"])
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["compacted"], 0)
+        self.assertIsNone(result["checkpoint_hash"])
+        response = _call(self.server, 3, "blackbox_verify", {})
+        self.assertFalse(response["result"]["isError"])
+        self.assertIn("OK: 3 records, hash chain intact",
+                      response["result"]["content"][0]["text"])
+        prompt = self.server.handle_message(
+            _request(4, "prompts/get",
+                     {"name": "summarize_verify"}))
+        text = prompt["result"]["messages"][0]["content"]["text"]
+        self.assertIn("OK: 3 records, hash chain intact", text)
+        self.assertIn('"records": 3', text)
+        # A closed log verifies with its summary counted.
+        self.server.close()
+        result = self._read_verify(5, base)
+        self.assertEqual(result["records"], 4)
+        self.assertTrue(result["ok"])
+
+    def test_verify_resource_empty_tampered_torn_and_db(self):
+        self._init()
+        base = "blackbox://session/verify"
+        # An empty log verifies with zero records, not an error.
+        result = self._read_verify(2, base)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["records"], 0)
+        self._seed_query_log()
+        # A tampered record is a FAIL result naming the first
+        # bad seq, not a resource error, like the prompt.
+        with open(self.path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        record = json.loads(lines[1])
+        record["payload"]["prompt"] = "tampered"
+        lines[1] = json.dumps(record)
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        result = self._read_verify(3, base)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["first_bad_seq"], 1)
+        self.assertIn("hash mismatch at seq 1", result["error"])
+        self.assertEqual(result, verify(self.path))
+        # A torn final line fails at its position.
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write('{"seq": 3, "type": "note", "payl')
+        result = self._read_verify(4, base)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["first_bad_seq"], 3)
+        self.assertIn("unparseable line at position 3",
+                      result["error"])
+        # A .db session verifies the same way.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp verify resource db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            result = self._read_verify(2, base, server=server)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["records"], 1)
+            self.assertEqual(result, verify(db_path))
+        finally:
+            server.close()
+
+    def test_verify_resource_compacted(self):
+        self._init()
+        self._record_session()
+        self.server.close()
+        from blackbox.compact import compact_log
+        compacted = compact_log(self.path, keep_n=2)
+        self.assertEqual(compacted["compacted"], 2)
+        self.server = MCPServer(self.path, task="mcp test")
+        self._init()
+        result = self._read_verify(2, "blackbox://session/verify")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["compacted"], 2)
+        self.assertEqual(result, verify(self.path))
+
+    def test_verify_resource_rejects_query_parameters(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/verify"
+        # The whole log is verified, like the tool and the
+        # prompt: any parameter, window included, is an error,
+        # not a narrowed check.
+        for query in ("?since=" + self._t0,
+                      "?until=" + self._t0,
+                      "?last=10m", "?since=", "?last=",
+                      "?focus=errors", "?limit=1"):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + query}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             query)
+            self.assertIn("takes no query parameters",
+                          response["error"]["message"])
+
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()
         capabilities = response["result"]["capabilities"]
@@ -3871,7 +3989,8 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session/tail-sample",
                                 "blackbox://session/anomalies",
                                 "blackbox://session/sampling",
-                                "blackbox://session/query"])
+                                "blackbox://session/query",
+                                "blackbox://session/verify"])
         for resource in response["result"]["resources"]:
             self.assertIn("mimeType", resource)
 

@@ -123,7 +123,7 @@ twenty tools:
                       window (not blackbox_sample, which
                       asks the client for a completion)
 
-It also exposes the session as fifteen resources, fourteen
+It also exposes the session as sixteen resources, fourteen
 resource templates, and nineteen prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -431,6 +431,30 @@ resource templates, and nineteen prompts:
                               bound, a reversed window, or
                               `last` combined with `since` /
                               `until` is an error
+    blackbox://session/verify
+                              the session's hash-chain
+                              verification as JSON — ok, the
+                              record count, the first broken
+                              seq and why, and for a compacted
+                              log how many records the
+                              checkpoint removed and its head
+                              hash — the same shared `verify`
+                              result the blackbox_verify tool
+                              reports and the summarize_verify
+                              prompt lists, so the resource,
+                              the tool and the prompt always
+                              agree. It takes no query
+                              parameters: the whole log is
+                              verified, like the tool and the
+                              prompt, so any `?since=` /
+                              `?until=` / `?last=` window (or
+                              any other parameter) is an error,
+                              not a narrowed check. A tampered
+                              or torn log is a FAIL result
+                              (ok false, first_bad_seq set),
+                              not a resource error, and an
+                              empty log verifies with zero
+                              records
     blackbox://session/diff/{other_path}
                               the same diff as a resource template:
                               a client lists it with
@@ -800,7 +824,12 @@ TOOLS = [
     {
         "name": "blackbox_verify",
         "description": ("Check the log's hash chain and report whether "
-                        "it is intact, or the first broken record."),
+                        "it is intact, or the first broken record — "
+                        "the same shared `verify` result the "
+                        "blackbox://session/verify resource serves "
+                        "as JSON and the summarize_verify prompt "
+                        "lists. Takes no arguments; the whole log "
+                        "is verified."),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -2455,6 +2484,34 @@ RESOURCES = [
                         "`?until=` is an error."),
         "mimeType": "application/json",
     },
+    {
+        "uri": "blackbox://session/verify",
+        "name": "session/verify",
+        "description": ("The recorded session's hash-chain "
+                        "verification as JSON: whether the "
+                        "chain is intact (ok), the record "
+                        "count, the first broken seq and "
+                        "why, and for a compacted log how "
+                        "many records the checkpoint "
+                        "removed and its head hash — the "
+                        "same shared `verify` result the "
+                        "blackbox_verify tool reports and "
+                        "the summarize_verify prompt lists, "
+                        "so the resource, the tool and the "
+                        "prompt always agree. It takes no "
+                        "query parameters: the whole log "
+                        "is verified, like the tool and "
+                        "the prompt, so a `?since=` / "
+                        "`?until=` / `?last=` window, or "
+                        "any other parameter, is an "
+                        "error, not a narrowed check. A "
+                        "tampered or torn log is a FAIL "
+                        "result (ok false, first_bad_seq "
+                        "set), not a resource error, and "
+                        "an empty log verifies with zero "
+                        "records."),
+        "mimeType": "application/json",
+    },
 ]
 
 # Resource templates: the diff against a named run, one branch of
@@ -3595,7 +3652,9 @@ PROMPTS = [
                         "chain is intact, or the first broken "
                         "record and why. Takes no arguments; "
                         "the whole log is verified, like "
-                        "blackbox_verify and `blackbox verify`."),
+                        "blackbox_verify, the "
+                        "blackbox://session/verify resource "
+                        "and `blackbox verify`."),
         "arguments": [],
     },
     {
@@ -4296,10 +4355,11 @@ SUMMARIZE_VERIFY_PROMPT = (
     "Summarise the verification of this blackbox session: whether "
     "its hash chain is intact, and if not, where it first breaks "
     "and what that means. The result below is the shared "
-    "`verify` — the same check the blackbox_verify tool returns "
-    "and `blackbox verify` prints, so the prompt, the tool and "
-    "the command always agree. Verification replays the chain "
-    "from scratch: every record's seq is its position in the "
+    "`verify` — the same check the blackbox_verify tool returns, "
+    "the blackbox://session/verify resource serves and "
+    "`blackbox verify` prints, so the prompt, the tool, the "
+    "resource and the command always agree. Verification replays "
+    "the chain from scratch: every record's seq is its position in the "
     "log, its prev_hash is the previous record's hash (64 zeros "
     "for the first), its stored hash equals the hash recomputed "
     "from its content, and a trailing summary's event count "
@@ -9265,6 +9325,38 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS,
                               "cannot read session: %s" % exc)
             text = json.dumps(summary, indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/verify"
+                or uri.startswith(
+                    "blackbox://session/verify?")):
+            # The session's hash-chain verification: the same
+            # shared `verify` result the blackbox_verify tool
+            # reports and the summarize_verify prompt lists, so
+            # the resource, the tool and the prompt always
+            # agree. It takes no query parameters — the whole
+            # log is verified, like the tool and the prompt —
+            # so any parameter (a ?since= / ?until= / ?last=
+            # window included) is an INVALID_PARAMS error, the
+            # resource-read analogue of the prompt's
+            # takes-no-arguments error, not a narrowed check;
+            # keep_blank_values, so an empty ?since= is seen
+            # and rejected, not ignored. A tampered or torn
+            # log is a FAIL result (ok false, first_bad_seq
+            # set), not a resource error, like the prompt, and
+            # an empty log verifies with zero records. Works
+            # on `.jsonl` logs and `.db` stores, read-only.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            if query:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/verify takes no query "
+                    "parameters: the whole log is verified, "
+                    "like blackbox_verify")
+            result = verify(self.log_path)
+            text = json.dumps(result, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})

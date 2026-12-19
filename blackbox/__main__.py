@@ -36,6 +36,7 @@
     python -m blackbox aggregates data/run.jsonl  # per-session totals
     python -m blackbox costs data/run.jsonl  # per-model/per-tool cost totals
     python -m blackbox errors data/run.jsonl  # grouped error steps
+    python -m blackbox anomalies data/run.jsonl  # suspicious steps
     python -m blackbox compact data/run.jsonl --keep-n 1000
 
 Any command takes a .jsonl log or a .db SQLite store.
@@ -47,6 +48,7 @@ import os
 import sys
 
 from .aggregates import aggregates_log, cost_totals_log, errors_log
+from .anomalies import anomalies_log
 from .compact import compact_log, retention_log
 from .live_export import DEFAULT_OTLP_ENDPOINT, OtlpHttpExporter
 from .mcp_server import serve_stdio
@@ -804,6 +806,30 @@ def main(argv=None):
                           "and reporting how many groups were "
                           "omitted; must be a positive integer")
 
+    p_anomalies = sub.add_parser(
+        "anomalies", help="print the session's suspicious steps: "
+        "error results, repeated tool calls, unanswered tool calls, "
+        "redacted secrets — the same findings the blackbox_anomalies "
+        "MCP tool returns, so they are readable without an MCP client")
+    p_anomalies.add_argument("logfile")
+    p_anomalies.add_argument("--json", action="store_true",
+                             dest="as_json",
+                             help="print the findings as JSON instead "
+                             "of a report (the same count/findings "
+                             "dict the blackbox_anomalies tool "
+                             "returns)")
+    p_anomalies.add_argument("--last", help="keep steps from the last "
+                             "this long, e.g. 10m, 2h, 1d, 1h30m "
+                             "(the same relative window as query --last)")
+    p_anomalies.add_argument("--since", help="keep steps at or after "
+                             "this ISO timestamp (with a timezone, e.g. "
+                             "2026-11-24T01:00:00Z; the same window as "
+                             "query --since)")
+    p_anomalies.add_argument("--until", help="keep steps at or before "
+                             "this ISO timestamp (with a timezone, e.g. "
+                             "2026-11-24T01:00:00Z; the same window as "
+                             "query --until)")
+
     p_compact = sub.add_parser(
         "compact", help="retention: drop old records and anchor them "
         "with a hash-chain checkpoint, so verify still passes on the "
@@ -1312,6 +1338,18 @@ def main(argv=None):
             # have, more than one of --type / --tool / --model, or a
             # --limit that is not a positive integer.
             print("errors: %s" % exc, file=sys.stderr)
+            return 2
+        return 0
+    if args.command == "anomalies":
+        try:
+            anomalies_log(args.logfile, as_json=args.as_json,
+                          last=args.last, since=args.since,
+                          until=args.until)
+        except ValueError as exc:
+            # A bad --last value, a bad --since / --until value,
+            # --since after --until, or --last combined with
+            # --since / --until.
+            print("anomalies: %s" % exc, file=sys.stderr)
             return 2
         return 0
     if args.command == "compact":

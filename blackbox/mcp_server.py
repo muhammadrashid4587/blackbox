@@ -840,6 +840,7 @@ from .aggregates import (_window_records, cost_slice, cost_totals,
                         format_cost_slice, format_errors,
                         limit_errors, session_aggregates,
                         session_errors)
+from .anomalies import format_anomalies, session_anomalies
 from .compact import (compact_log, format_retention,
                       format_retention_projection, retention_slice,
                       session_retention)
@@ -850,7 +851,6 @@ from .otel import (MAX_SPAN_WINDOW, SERVICE_NAME, export_otlp,
                    export_otlp_metrics, session_span, span_window)
 from .query import _parse_bound, _record_cost, query_records
 from .recorder import Recorder, _normalize_ts, _tokens_total
-from .redact import REDACTED
 from .replay import (MAX_SHOW_WINDOW, MAX_TRANSCRIPT_WINDOW, _short,
                     diff_records, format_record, load_records,
                     model_usage,
@@ -7660,140 +7660,45 @@ class MCPServer:
     def _anomaly_findings(self, last=None, since=None, until=None):
         """Suspicious steps in the session, as finding dicts.
 
-        Four heuristics, computed from the log (the summary record
-        is skipped — it is bookkeeping, not agent behaviour):
-        tool results that look like errors, the same tool called
-        with identical arguments more than once, tool calls with no
-        matching result, and steps that had a secret redacted before
-        writing. Each finding carries its `kind`, the step
-        number(s), the tool or step type where the heuristic names
-        one, and a readable `message` — the line the
-        summarize_anomalies prompt lists, through `_anomaly_lines`,
-        so the blackbox_anomalies tool, the
+        The shared `session_anomalies` from `anomalies.py` over
+        the windowed records — the same findings the
+        `blackbox anomalies` command prints, so the command, the
+        blackbox_anomalies tool, the
         blackbox://session/anomalies resource and the
-        prompt always agree. A repeated call may be a legitimate retry, so the
-        prompt says to treat these as leads, not verdicts. With
-        last / since / until only the steps in that window are
-        checked, through the shared `_window_records` — the same
-        window as `blackbox query` — so a suspicious step outside
-        the window is not in these findings, and the transcript
-        the prompt prints is the window's steps too. A bad bound,
-        a reversed window, or --last combined with --since /
-        --until raises ValueError.
+        summarize_anomalies prompt always agree: error results,
+        the same tool called with identical arguments more than
+        once, tool calls with no matching result, and steps that
+        had a secret redacted before writing (the summary record
+        is skipped — it is bookkeeping, not agent behaviour).
+        Each finding carries its `kind`, the step number(s), the
+        tool or step type where the heuristic names one, and a
+        readable `message`. A repeated call may be a legitimate
+        retry, so these are leads, not verdicts. With last /
+        since / until only the steps in that window are checked,
+        through the shared `_window_records` — the same window
+        as `blackbox query` — so a suspicious step outside the
+        window is not in these findings. A bad bound, a reversed
+        window, or --last combined with --since / --until raises
+        ValueError.
         """
-        records = [r for r in _window_records(
-                       load_records(self.log_path),
-                       last=last, since=since, until=until)
-                   if r.get("type") != "summary"]
-        findings = []
-        for record in records:
-            if record.get("type") != "tool_result":
-                continue
-            payload = record.get("payload") or {}
-            result = payload.get("result", "")
-            if "error" in payload:
-                findings.append({
-                    "kind": "error_result",
-                    "seq": record["seq"],
-                    "tool": payload.get("tool", "?"),
-                    "message": (
-                        "step %d: %s returned a result with an "
-                        "'error' field"
-                        % (record["seq"], payload.get("tool", "?"))),
-                })
-            elif (isinstance(result, str)
-                    and re.search(r"error|fail", result, re.IGNORECASE)):
-                findings.append({
-                    "kind": "error_result",
-                    "seq": record["seq"],
-                    "tool": payload.get("tool", "?"),
-                    "message": (
-                        "step %d: %s returned an error result: %s"
-                        % (record["seq"], payload.get("tool", "?"),
-                           _short(result))),
-                })
-        calls = {}
-        for record in records:
-            if record.get("type") != "tool_call":
-                continue
-            payload = record.get("payload") or {}
-            key = json.dumps({"tool": payload.get("tool"),
-                              "args": payload.get("args", {})},
-                             sort_keys=True)
-            calls.setdefault(key, []).append(record["seq"])
-        for key, seqs in calls.items():
-            if len(seqs) > 1:
-                signature = json.loads(key)
-                findings.append({
-                    "kind": "repeated_tool_call",
-                    "seqs": seqs,
-                    "count": len(seqs),
-                    "tool": signature.get("tool"),
-                    "args": signature.get("args"),
-                    "message": (
-                        "tool %s called %d times with identical "
-                        "arguments %s (steps %s) — possible retry "
-                        "loop"
-                        % (signature.get("tool"), len(seqs),
-                           json.dumps(signature.get("args"),
-                                      sort_keys=True),
-                           ", ".join(str(s) for s in seqs))),
-                })
-        pending = {}
-        for record in records:
-            payload = record.get("payload") or {}
-            tool = payload.get("tool")
-            if record.get("type") == "tool_call":
-                pending.setdefault(tool, []).append(record["seq"])
-            elif record.get("type") == "tool_result":
-                queue = pending.get(tool)
-                if queue:
-                    queue.pop(0)
-                    if not queue:
-                        del pending[tool]
-        for tool in sorted(pending, key=lambda t: pending[t][0]):
-            for seq in pending[tool]:
-                findings.append({
-                    "kind": "unanswered_tool_call",
-                    "seq": seq,
-                    "tool": tool,
-                    "message": (
-                        "step %d: tool_call %s has no matching "
-                        "tool_result" % (seq, tool)),
-                })
-        for record in records:
-            payload = record.get("payload") or {}
-            if REDACTED in json.dumps(payload):
-                findings.append({
-                    "kind": "redacted_secret",
-                    "seq": record["seq"],
-                    "type": record.get("type"),
-                    "message": (
-                        "step %d: %s contained a secret that was "
-                        "redacted before writing"
-                        % (record["seq"], record.get("type"))),
-                })
-        return findings
+        return session_anomalies(_window_records(
+            load_records(self.log_path),
+            last=last, since=since, until=until))
 
     def _anomaly_lines(self, last=None, since=None, until=None):
         """Suspicious steps in the session, as readable lines.
 
-        The `message` of each `_anomaly_findings` finding, in
-        the same order, so the summarize_anomalies prompt,
-        the blackbox_anomalies tool and the
-        blackbox://session/anomalies resource always
-        agree; a clean
-        session says so instead of listing nothing. A bad
+        The shared `format_anomalies` over `_anomaly_findings`
+        — the same lines `blackbox anomalies` prints, so the
+        summarize_anomalies prompt, the command, the
+        blackbox_anomalies tool and the
+        blackbox://session/anomalies resource always agree; a
+        clean session says so instead of listing nothing. A bad
         bound, a reversed window, or --last combined with
         --since / --until raises ValueError.
         """
-        findings = self._anomaly_findings(
-            last=last, since=since, until=until)
-        if not findings:
-            return ("No anomalies found: no error results, no repeated "
-                    "tool calls, no unanswered tool calls, and no "
-                    "redacted secrets.")
-        return "\n".join(finding["message"] for finding in findings)
+        return format_anomalies(self._anomaly_findings(
+            last=last, since=since, until=until))
 
     def _sampling_summary(self, last=None, since=None, until=None,
                           keep_rate=0.5, seed=0,

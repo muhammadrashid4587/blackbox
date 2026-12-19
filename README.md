@@ -2052,6 +2052,28 @@ not a positive integer is an error, exit code 2.
 list of records, read-only, and `limit_errors` bounds its
 result the same way.
 
+**Anomalies.** `python -m blackbox anomalies data/run.jsonl`
+prints the session's suspicious steps: tool results that look
+like errors, the same tool called with identical arguments more
+than once, tool calls with no matching result, and steps that
+had a secret redacted before writing — the same findings the
+`blackbox_anomalies` tool returns, the
+`blackbox://session/anomalies` resource serves and the
+`summarize_anomalies` prompt lists, through the shared
+`session_anomalies` in `anomalies.py`, so the command, the tool,
+the resource and the prompt always agree. `--json` prints the
+same `{"count": ..., "findings": [...]}` dict the tool returns,
+and `--since` / `--until` / `--last` narrow the checked steps to
+one window, the same window as `blackbox query`, so a suspicious
+step outside the window is not in the findings. A clean session
+or an empty window says no anomalies were found instead of
+printing nothing, and a bad bound, a reversed window or
+`--last` combined with `--since` / `--until` is an error, exit
+code 2. A repeated call may be a legitimate retry, so findings
+are leads, not verdicts. `session_anomalies` is the same
+computation as a pure function over a list of records, read-only.
+It works on `.jsonl` logs and `.db` stores.
+
 **Live tail.** `python -m blackbox watch data/run.jsonl` follows a
 live log and prints each new step as it lands, in the same format as
 the `blackbox replay` transcript, so a running agent's flight
@@ -5298,8 +5320,28 @@ and `max_records` counts printed steps, not skipped ones.
   combined with `--tool` is an error, exit code 2, the
   CLI analogue of the tool's INVALID_PARAMS. Works on
   `.jsonl` logs and `.db` stores, done (v0.177.0).
-  Next: re-scan the tool / resource / prompt parity
-  table for the next gap the code shows.
+- Anomalies CLI parity: `blackbox anomalies` prints the
+  session's suspicious steps (the re-scan after the aggregates
+  slice CLI parity, v0.177.0, found anomalies, sampling and
+  analyze on every MCP surface — tool, resource and prompt —
+  but with no CLI command at all, while aggregates / costs /
+  errors each had one; anomalies was the smallest gap, needing
+  only the window flags). The four heuristics moved out of the
+  MCP server into the shared `session_anomalies` /
+  `format_anomalies` / `anomalies_log` in `anomalies.py`, and
+  `_anomaly_findings` / `_anomaly_lines` now delegate to them,
+  so the command prints the same lines the
+  `summarize_anomalies` prompt lists and `--json` prints the
+  same count/findings dict the `blackbox_anomalies` tool
+  returns and the `blackbox://session/anomalies` resource
+  serves; `--since` / `--until` / `--last` narrow the checked
+  steps through the shared `_window_records`, a clean session
+  or empty window says no anomalies were found, and a bad
+  bound, a reversed window or `--last` combined with
+  `--since` / `--until` is an error, exit code 2. Works on
+  `.jsonl` logs and `.db` stores, done (v0.178.0).
+  Next: re-scan the parity table — sampling and analyze still
+  have no CLI command, and `query --count` is still CLI-only.
 
 ## Layout
 
@@ -5358,6 +5400,12 @@ blackbox/
                   `session_trace` for the blackbox://session/trace
                   MCP resource, `trace_subtree` for the
                   blackbox://session/trace/{seq} template
+  anomalies.py    suspicious steps: error results, repeated /
+                  unanswered tool calls, redacted secrets —
+                  `session_anomalies` shared by the
+                  `blackbox anomalies` command, the
+                  blackbox_anomalies tool, the anomalies
+                  resource and the summarize_anomalies prompt
   compact.py      retention / compaction: drop old records, anchor
                   them with a hash-chain checkpoint record (head
                   hash, removed count, cutoff); `blackbox compact` CLI
@@ -5441,5 +5489,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1095 tests, all passing
+tests/            1125 tests, all passing
 ```

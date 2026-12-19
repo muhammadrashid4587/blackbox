@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes twenty-four tools: `blackbox_record` (append one step, or a
+exposes twenty-five tools: `blackbox_record` (append one step, or a
 whole run at once with a bulk `steps` array — each step carrying its
 own type, payload, tokens and ts, the same steps `blackbox record
 --stdin` / `--file` reads as a JSON array, validated all-or-nothing
@@ -738,7 +738,27 @@ bound, a reversed window, `last` combined with `since`
 / `until`, or a wrongly typed argument is an
 INVALID_PARAMS error, the tool-call analogue of the
 CLI's exit code 2; works on `.jsonl` logs and `.db`
-stores, read-only, it removes or changes nothing).
+stores, read-only, it removes or changes nothing), and
+`blackbox_session_json` (the session's raw records as a
+JSON array, hash chain included, in log order — the same
+records the `blackbox://session.json` resource serves,
+through the shared `load_records` and `_window_records`,
+so the tool and the resource always agree; it was the one
+resource with no tool, so a client that only speaks tools
+could read the transcript (`blackbox_replay`), one step's
+record or a bounded window around it (`blackbox_show`),
+and one bounded poll after a cursor (`blackbox_watch`),
+but not the whole raw session. With `since` / `until` /
+`last` only the steps in that window, the same window as
+`blackbox replay`; the summary and checkpoint records are
+kept untouched, so the bookkeeping still describes the
+whole log, and an empty window leaves just those records,
+not an error; a bad bound, a reversed window, `last`
+combined with `since` / `until`, or a wrongly typed
+argument is an INVALID_PARAMS error, the tool-call
+analogue of the CLI's exit code 2; works on `.jsonl` logs
+and `.db` stores, read-only, it removes or changes
+nothing).
 The session is also readable as seventeen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
@@ -748,7 +768,8 @@ query string too, e.g.
 the transcript is built; a bad bound, a reversed window, or
 `--last` combined with `--since` / `--until` is an error),
 `blackbox://session.json`
-(the raw records, hash chain included), and the same `--since` /
+(the raw records, hash chain included — the same records
+the `blackbox_session_json` tool returns), and the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
 `blackbox://session.json?since=2026-11-24T01:00:00Z
@@ -5171,8 +5192,33 @@ and `max_records` counts printed steps, not skipped ones.
   `seq`, an unknown step, filter or bound is an
   INVALID_PARAMS error. Works on `.jsonl` logs and
   `.db` stores, done (v0.174.0).
+- MCP session-json tool: `blackbox_session_json`, the
+  twenty-fifth tool — the session's raw records as a JSON
+  array, hash chain included, like the
+  `blackbox://session.json` resource (the re-scan after
+  the trace-tree tool, v0.174.0, found it was the one
+  resource with no tool: every other resource had one,
+  and a tools-only client could read the transcript
+  (`blackbox_replay`), one step's record or a bounded
+  window around it (`blackbox_show`), and one bounded
+  poll after a cursor (`blackbox_watch`), but not the
+  whole raw session). The same records in log order
+  through the shared `load_records` and
+  `_window_records`, dumped the same way, so the tool
+  and the resource agree byte for byte; `since` /
+  `until` / `last` narrow the steps first, the same
+  window as `blackbox replay`, with the summary and
+  checkpoint records kept untouched so the bookkeeping
+  still describes the whole log, and an empty window
+  leaves just those records, not an error. A bad bound,
+  a reversed window, `last` combined with `since` /
+  `until`, or a wrongly typed argument is an
+  INVALID_PARAMS error. Works on `.jsonl` logs and
+  `.db` stores, done (v0.175.0).
   Next: re-scan the tool / resource / prompt parity
-  table for the next gap the code shows.
+  table for the next gap the code shows (the
+  `summarize_errors` prompt's `limit` bound has no
+  counterpart on the errors tool, resource or CLI).
 
 ## Layout
 
@@ -5187,7 +5233,8 @@ blackbox/
                   transcript / show / watch / retention /
                   compact / tail-sample / metrics / otel / export /
                   anomalies /
-                  sampling / query / analyze / trace-tree tools, session
+                  sampling / query / analyze / trace-tree /
+                  session-json tools, session
                   resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one

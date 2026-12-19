@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-twenty-four tools:
+twenty-five tools:
 
     blackbox_record   append one step to the log, or a bulk
                       'steps' array like `blackbox record --stdin`
@@ -165,6 +165,20 @@ twenty-four tools:
                       and window as `blackbox trace`
                       (blackbox_trace is one step's record,
                       not the tree)
+    blackbox_session_json
+                      the session's raw records as JSON,
+                      hash chain included, like the
+                      blackbox://session.json resource —
+                      the same records, in log order, with
+                      the same since / until / last window
+                      as `blackbox replay`; the summary and
+                      checkpoint records are kept untouched,
+                      so the bookkeeping still describes
+                      the whole log (blackbox_replay is the
+                      readable transcript, blackbox_show
+                      one step's record or a bounded window
+                      around it, and blackbox_watch one
+                      bounded poll after a cursor)
 
 It also exposes the session as seventeen resources, fourteen
 resource templates, and nineteen prompts:
@@ -177,7 +191,9 @@ resource templates, and nineteen prompts:
                               narrows the session before the
                               transcript is built
     blackbox://session.json   the session's raw records as JSON,
-                              hash chain included — the same
+                              hash chain included, the same
+                              records the blackbox_session_json
+                              tool returns — the same
                               --since / --until / --last window as
                               `blackbox replay` rides in the query
                               string too, and narrows the records
@@ -2386,6 +2402,58 @@ TOOLS = [
         },
     },
     {
+        "name": "blackbox_session_json",
+        "description": ("The session's raw records as a JSON "
+                        "array, hash chain included, in log "
+                        "order — the same records the "
+                        "blackbox://session.json resource "
+                        "serves, through the shared "
+                        "`load_records` and `_window_records`, "
+                        "so the tool and the resource always "
+                        "agree (blackbox_replay is the readable "
+                        "transcript, blackbox_show is one "
+                        "step's record or a bounded window "
+                        "around it, and blackbox_watch is one "
+                        "bounded poll after a cursor; a client "
+                        "that only speaks tools could not read "
+                        "the whole raw session before). With "
+                        "'since' / 'until' / 'last' only the "
+                        "steps in that window, the same window "
+                        "as `blackbox replay`; the summary and "
+                        "checkpoint records are kept untouched, "
+                        "so the bookkeeping still describes "
+                        "the whole log, and an empty window "
+                        "leaves just those records, not an "
+                        "error. A bad bound, a reversed "
+                        "window, 'last' combined with 'since' "
+                        "/ 'until', or a wrongly typed "
+                        "argument is an INVALID_PARAMS error, "
+                        "the tool-call analogue of the CLI's "
+                        "exit code 2. Read-only: it removes or "
+                        "changes nothing."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
+            },
+        },
+    },
+    {
         "name": "blackbox_sample",
         "description": ("Ask the connected client for an LLM completion "
                         "(MCP sampling). The prompt is redacted before "
@@ -2452,7 +2520,9 @@ RESOURCES = [
         "uri": "blackbox://session.json",
         "name": "session.json",
         "description": ("The recorded session's raw records as a JSON "
-                        "array, hash chain included. The same --since / "
+                        "array, hash chain included — the same "
+                        "records the blackbox_session_json tool "
+                        "returns. The same --since / "
                         "--until / --last window as `blackbox replay` "
                         "rides in the query string too, e.g. "
                         "blackbox://session.json"
@@ -5350,6 +5420,8 @@ class MCPServer:
             return self._tool_analyze(msg_id, arguments)
         if name == "blackbox_trace_tree":
             return self._tool_trace_tree(msg_id, arguments)
+        if name == "blackbox_session_json":
+            return self._tool_session_json(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -7307,6 +7379,44 @@ class MCPServer:
                               "no step %d in this session" % seq)
         return self._tool_result(msg_id, json.dumps(
             result, indent=2, sort_keys=True))
+
+    def _tool_session_json(self, msg_id, arguments):
+        """The session's raw records, as JSON, hash chain included.
+
+        The same records the blackbox://session.json resource
+        serves — `load_records` narrowed through the shared
+        `_window_records`, dumped the same way — so the tool and
+        the resource always agree, byte for byte: every record
+        in log order, summary and checkpoint included. With
+        `since` / `until` / `last` only the steps in that
+        window, the same window as `blackbox replay`; the
+        summary and checkpoint records are kept untouched, so
+        the bookkeeping still describes the whole log, and an
+        empty window leaves just those records, not an error.
+        A bad bound, a reversed window, `last` combined with
+        `since` / `until`, or a wrongly typed argument is an
+        INVALID_PARAMS error, the tool-call analogue of the
+        CLI's exit code 2. Read-only: it removes or changes
+        nothing, and works on `.jsonl` logs and `.db` stores.
+        """
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_session_json %r must "
+                              "be a string" % flag)
+        try:
+            records = _window_records(
+                load_records(self.log_path),
+                last=last, since=since, until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        return self._tool_result(msg_id, json.dumps(
+            records, indent=2, sort_keys=True))
 
     def _tool_sample(self, msg_id, arguments):
         messages = arguments.get("messages")

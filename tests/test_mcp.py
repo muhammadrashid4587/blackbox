@@ -90,6 +90,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_sampling",
                                  "blackbox_analyze",
                                  "blackbox_trace_tree",
+                                 "blackbox_session_json",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -12657,6 +12658,114 @@ class MCPServerTest(unittest.TestCase):
                          {"seq": 3})
         self.assertEqual(response["error"]["code"], -32602)
         self.assertIn("no step 3", response["error"]["message"])
+
+    def _session_json(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_session_json", arguments)
+        self.assertNotIn("error", response, arguments)
+        self.assertFalse(response["result"]["isError"])
+        return response["result"]["content"][0]["text"]
+
+    def test_session_json_tool_matches_resource(self):
+        self._init()
+        self._seed_trace_log()
+        # The schema advertises only the replay window.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_session_json")
+        self.assertEqual(
+            set(tool["inputSchema"]["properties"]),
+            {"since", "until", "last"})
+        self.assertNotIn("required", tool["inputSchema"])
+        # The whole raw session, hash chain included — the same
+        # text the blackbox://session.json resource serves, so a
+        # tools-only client reads exactly what a resources
+        # client reads.
+        text = self._session_json(3, {})
+        resource = self.server.handle_message(_request(
+            4, "resources/read",
+            {"uri": "blackbox://session.json"}))
+        self.assertEqual(
+            text, resource["result"]["contents"][0]["text"])
+        records = json.loads(text)
+        self.assertEqual(records, load_records(self.path))
+        self.assertEqual([r["type"] for r in records],
+                         ["model_call", "tool_call",
+                          "tool_result"])
+        self.assertIn("hash", records[0])
+        self.assertIn("prev_hash", records[0])
+        # A .db session reads the same way.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp session json db")
+        try:
+            server.handle_message(_request(
+                1, "initialize",
+                {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            text = self._session_json(2, {}, server=server)
+            resource = server.handle_message(_request(
+                3, "resources/read",
+                {"uri": "blackbox://session.json"}))
+            self.assertEqual(
+                text, resource["result"]["contents"][0]["text"])
+            self.assertEqual(
+                [r["type"] for r in json.loads(text)],
+                ["tool_call"])
+        finally:
+            server.close()
+
+    def test_session_json_tool_window(self):
+        self._init()
+        self._seed_trace_log()
+        # From t1 the model call is outside the window.
+        records = json.loads(
+            self._session_json(2, {"since": self._t1}))
+        self.assertEqual([r["seq"] for r in records], [1, 2])
+        records = json.loads(
+            self._session_json(3, {"until": self._t1}))
+        self.assertEqual([r["seq"] for r in records], [0, 1])
+        # The steps are an hour old.
+        self.assertEqual(
+            json.loads(self._session_json(4, {"last": "30m"})), [])
+        records = json.loads(
+            self._session_json(5, {"last": "2h"}))
+        self.assertEqual(len(records), 3)
+        # An empty window is not an error, and once the summary
+        # exists it is kept untouched, like the resource: the
+        # bookkeeping still describes the whole log.
+        self.server.close()
+        records = json.loads(self._session_json(
+            6, {"since": "2999-01-01T00:00:00Z"}))
+        self.assertEqual([r["type"] for r in records], ["summary"])
+        self.assertEqual(records[0]["payload"]["events"], 3)
+        resource = self.server.handle_message(_request(
+            7, "resources/read",
+            {"uri": "blackbox://session.json"
+                    "?since=2999-01-01T00:00:00Z"}))
+        self.assertEqual(
+            records, json.loads(
+                resource["result"]["contents"][0]["text"]))
+
+    def test_session_json_tool_rejects_bad_arguments(self):
+        self._init()
+        self._seed_trace_log()
+        for arguments in (
+                {"since": 123}, {"until": True}, {"last": 10},
+                {"since": ""}, {"until": ""}, {"last": ""},
+                {"since": "not-a-time"},
+                {"since": "2026-11-24T11:00:00"},  # no timezone
+                {"since": self._t2, "until": self._t0},  # reversed
+                {"last": "10m", "since": self._t0},
+                {"last": "10m", "until": self._t0},
+                {"last": "10x"},
+        ):
+            response = _call(self.server, 2,
+                             "blackbox_session_json", arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_resources_read_before_initialize_is_rejected(self):
         response = self.server.handle_message(

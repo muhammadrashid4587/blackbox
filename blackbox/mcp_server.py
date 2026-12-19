@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-twenty-three tools:
+twenty-four tools:
 
     blackbox_record   append one step to the log, or a bulk
                       'steps' array like `blackbox record --stdin`
@@ -150,6 +150,21 @@ twenty-three tools:
                       serves, with the same focus and
                       since / until / last window (it calls
                       no model; the client analyses it)
+    blackbox_trace_tree
+                      the session's reconstructed causal trace
+                      as JSON, like `blackbox trace --json`,
+                      the blackbox://session/trace resource
+                      and the summarize_trace prompt — or,
+                      with 'seq', just the subtree rooted at
+                      that step, like the
+                      blackbox://session/trace/{seq}
+                      template; with 'type' / 'model' /
+                      'tool' only that slice's steps are
+                      traced, and since / until / last narrow
+                      the session first, the same filters
+                      and window as `blackbox trace`
+                      (blackbox_trace is one step's record,
+                      not the tree)
 
 It also exposes the session as seventeen resources, fourteen
 resource templates, and nineteen prompts:
@@ -2256,6 +2271,101 @@ TOOLS = [
                                          "optional, defaults "
                                          "to the whole "
                                          "session"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
+            },
+        },
+    },
+    {
+        "name": "blackbox_trace_tree",
+        "description": ("The session's reconstructed causal "
+                        "trace as JSON — step count, root "
+                        "count and max depth, per-type "
+                        "counts, the slowest steps, error "
+                        "steps, parent gaps and the nested "
+                        "parent-child tree — the same trace "
+                        "`blackbox trace --json` prints, the "
+                        "blackbox://session/trace resource "
+                        "serves and the summarize_trace "
+                        "prompt summarises, through the "
+                        "shared `session_trace`, so the "
+                        "tool, the command, the resource "
+                        "and the prompt always agree. With "
+                        "'seq' just the subtree rooted at "
+                        "that step, the same node the "
+                        "blackbox://session/trace/{seq} "
+                        "template serves, through the "
+                        "shared `trace_subtree`. With "
+                        "'type', 'model' or 'tool' only "
+                        "that step type's, model's or "
+                        "tool's steps are traced — the same "
+                        "exact name match as `blackbox "
+                        "trace --type` / `--model` / "
+                        "`--tool`, through the shared "
+                        "`filter_trace_records`, with the "
+                        "links rebuilt among the kept "
+                        "steps; at most one of the three "
+                        "filters may be given, and the name "
+                        "is checked against the whole "
+                        "session before the window, like "
+                        "the trace resource, so a window "
+                        "that drops every matching step "
+                        "still leaves a known name with "
+                        "the empty trace. With 'since' / "
+                        "'until' / 'last' only the steps "
+                        "in that window are traced, the "
+                        "same window as `blackbox trace`. "
+                        "An empty window is an empty "
+                        "trace, not an error; a 'seq' that "
+                        "is not an integer, a step the "
+                        "session does not have — including "
+                        "the summary record, which is "
+                        "bookkeeping, not a step — a type, "
+                        "model or tool the session does "
+                        "not have, an empty filter, more "
+                        "than one filter, a bad bound, a "
+                        "reversed window, 'last' combined "
+                        "with 'since' / 'until', or a "
+                        "wrongly typed argument is an "
+                        "INVALID_PARAMS error, the "
+                        "tool-call analogue of the CLI's "
+                        "exit code 2. Read-only: it "
+                        "removes or changes nothing "
+                        "(blackbox_trace is one step's "
+                        "record, not the tree)."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "seq": {"type": "integer",
+                        "description": "Step number to root "
+                                       "the subtree at; "
+                                       "optional, without "
+                                       "it the whole "
+                                       "session's trace"},
+                "type": {"type": "string",
+                         "description": "Trace only this "
+                                        "step type's steps, "
+                                        "e.g. tool_call"},
+                "model": {"type": "string",
+                          "description": "Trace only this "
+                                         "model's steps"},
+                "tool": {"type": "string",
+                         "description": "Trace only this "
+                                        "tool's steps"},
                 "since": {"type": "string",
                           "description": "Keep steps at or "
                                          "after this ISO 8601 "
@@ -5238,6 +5348,8 @@ class MCPServer:
             return self._tool_sampling(msg_id, arguments)
         if name == "blackbox_analyze":
             return self._tool_analyze(msg_id, arguments)
+        if name == "blackbox_trace_tree":
+            return self._tool_trace_tree(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -7095,6 +7207,106 @@ class MCPServer:
                           "cannot read session: %s" % exc)
         return self._tool_result(msg_id, json.dumps(
             summary, indent=2, sort_keys=True))
+
+    def _tool_trace_tree(self, msg_id, arguments):
+        """The session's reconstructed causal trace, as JSON.
+
+        The same trace `blackbox trace --json` prints, the
+        blackbox://session/trace resource serves and the
+        summarize_trace prompt summarises, through the shared
+        `session_trace` from trace.py, so the tool, the
+        command, the resource and the prompt always agree:
+        step count, root count and max depth, per-type counts,
+        the slowest steps, error steps, parent gaps and the
+        nested parent-child tree. With `seq` just the subtree
+        rooted at that step — the same node the
+        blackbox://session/trace/{seq} template serves,
+        through the shared `trace_subtree`. With `type`,
+        `model` or `tool` only that step type's, model's or
+        tool's steps are traced before the tree is read — the
+        same exact name match as `blackbox trace --type` /
+        `--model` / `--tool`, through the shared
+        `filter_trace_records` after the window, with the
+        links rebuilt among the kept steps; at most one of
+        the three filters may be given, since each names one
+        slice. The name is validated against the whole
+        session before the window, like the trace resource,
+        so a window that drops every matching step still
+        leaves a known name with the empty trace. With
+        `since` / `until` / `last` the session is narrowed
+        first through the shared `_window_records`, the same
+        window as `blackbox trace`. An empty window is an
+        empty trace, not an error. A `seq` that is not an
+        integer, a step the session does not have (including
+        the summary record, which is bookkeeping, not a
+        step, and a step the window or the filter dropped),
+        a type, model or tool the session does not have (the
+        summary record is not a step, so its type and its
+        session model do not count), an empty filter, more
+        than one filter, a bad bound, a reversed window,
+        `last` combined with `since` / `until`, or a wrongly
+        typed argument is an INVALID_PARAMS error, the
+        tool-call analogue of the CLI's exit code 2.
+        Read-only: it removes or changes nothing, and works
+        on `.jsonl` logs and `.db` stores.
+        """
+        seq = arguments.get("seq")
+        if seq is not None and (isinstance(seq, bool)
+                                or not isinstance(seq, int)):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_trace_tree 'seq' must be "
+                          "an integer")
+        filters = [(kind, arguments.get(kind))
+                   for kind in ("type", "model", "tool")
+                   if arguments.get(kind) is not None]
+        for kind, name in filters:
+            if not isinstance(name, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_trace_tree %r must be "
+                              "a string" % kind)
+        if len(filters) > 1:
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_trace_tree 'type', "
+                          "'model' and 'tool' cannot be "
+                          "combined")
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_trace_tree %r must "
+                              "be a string" % flag)
+        records = load_records(self.log_path)
+        kind = name = None
+        if filters:
+            kind, name = filters[0]
+            known = any(
+                record.get("type") != "summary"
+                for record in filter_trace_records(
+                    records, kind, name))
+            if not name or not known:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no %s %r in this session"
+                              % (kind, name))
+        try:
+            records = _window_records(
+                records, last=last, since=since, until=until)
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        if kind is not None:
+            records = filter_trace_records(records, kind, name)
+        if seq is None:
+            result = session_trace(records)
+        else:
+            result = trace_subtree(records, seq)
+            if result is None:
+                return _error(msg_id, INVALID_PARAMS,
+                              "no step %d in this session" % seq)
+        return self._tool_result(msg_id, json.dumps(
+            result, indent=2, sort_keys=True))
 
     def _tool_sample(self, msg_id, arguments):
         messages = arguments.get("messages")

@@ -89,6 +89,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_anomalies",
                                  "blackbox_sampling",
                                  "blackbox_analyze",
+                                 "blackbox_trace_tree",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -12485,6 +12486,177 @@ class MCPServerTest(unittest.TestCase):
                      {"name": "summarize_transcript",
                       "arguments": {"seq": 3}}))
         self.assertEqual(response["error"]["code"], -32602)
+
+    def _seed_trace_log(self):
+        """A model call deciding a tool call that then fails."""
+        from datetime import timedelta
+        base = datetime.now(timezone.utc) - timedelta(hours=1)
+        self._t0 = base.isoformat().replace("+00:00", "Z")
+        self._t1 = (base + timedelta(minutes=1)).isoformat().replace(
+            "+00:00", "Z")
+        self._t2 = (base + timedelta(minutes=2)).isoformat().replace(
+            "+00:00", "Z")
+        rec = self.server.recorder
+        rec.record("model_call", {"model": "gpt-5", "prompt": "hi"},
+                   tokens={"input": 1200, "output": 340}, ts=self._t0)
+        rec.record("tool_call",
+                   {"tool": "search", "args": {"query": "mcp"}},
+                   ts=self._t1)
+        rec.record("tool_result",
+                   {"tool": "search", "error": "timeout"},
+                   ts=self._t2)
+
+    def _trace_tree(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_trace_tree", arguments)
+        self.assertNotIn("error", response, arguments)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(response["result"]["content"][0]["text"])
+
+    def test_trace_tree_tool_matches_resource_and_template(self):
+        self._init()
+        self._seed_trace_log()
+        # The schema advertises seq and the trace filters.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_trace_tree")
+        self.assertEqual(
+            set(tool["inputSchema"]["properties"]),
+            {"seq", "type", "model", "tool",
+             "since", "until", "last"})
+        self.assertNotIn("required", tool["inputSchema"])
+        # No seq: the whole causal trace, the same dict the
+        # session/trace resource serves.
+        result = self._trace_tree(3, {})
+        self.assertEqual(result["steps"], 3)
+        self.assertEqual(result["roots"], 1)
+        self.assertEqual(result["max_depth"], 3)
+        self.assertEqual(result["by_type"],
+                         {"model_call": 1, "tool_call": 1,
+                          "tool_result": 1})
+        self.assertEqual(result["error_seqs"], [2])
+        node = result["tree"][0]
+        self.assertEqual(node["seq"], 0)
+        self.assertEqual(node["children"][0]["seq"], 1)
+        self.assertEqual(
+            node["children"][0]["children"][0]["seq"], 2)
+        resource = self.server.handle_message(_request(
+            4, "resources/read",
+            {"uri": "blackbox://session/trace"}))
+        self.assertEqual(
+            result, json.loads(
+                resource["result"]["contents"][0]["text"]))
+        # With seq: just that step's subtree, the same node
+        # the trace/{seq} template serves.
+        subtree = self._trace_tree(5, {"seq": 1})
+        self.assertEqual(subtree["seq"], 1)
+        self.assertEqual(subtree["type"], "tool_call")
+        self.assertEqual(
+            [c["seq"] for c in subtree["children"]], [2])
+        resource = self.server.handle_message(_request(
+            6, "resources/read",
+            {"uri": "blackbox://session/trace/1"}))
+        self.assertEqual(
+            subtree, json.loads(
+                resource["result"]["contents"][0]["text"]))
+        # A .db session traces the same way.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp trace tree db")
+        try:
+            server.handle_message(_request(
+                1, "initialize",
+                {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            result = self._trace_tree(2, {}, server=server)
+            self.assertEqual(result["steps"], 1)
+            self.assertEqual(result["tree"][0]["type"],
+                             "tool_call")
+        finally:
+            server.close()
+
+    def test_trace_tree_tool_filters_and_window(self):
+        self._init()
+        self._seed_trace_log()
+        # One slice at a time, links rebuilt among kept steps,
+        # like `blackbox trace --type` / `--model` / `--tool`
+        # and the trace resource's filters.
+        result = self._trace_tree(2, {"type": "tool_call"})
+        self.assertEqual(result["steps"], 1)
+        self.assertEqual(result["tree"][0]["seq"], 1)
+        self.assertEqual(result["tree"][0]["children"], [])
+        result = self._trace_tree(3, {"model": "gpt-5"})
+        self.assertEqual(result["steps"], 1)
+        self.assertEqual(result["tree"][0]["seq"], 0)
+        result = self._trace_tree(4, {"tool": "search"})
+        self.assertEqual(result["steps"], 2)
+        self.assertEqual(result["tree"][0]["seq"], 1)
+        self.assertEqual(
+            result["tree"][0]["children"][0]["seq"], 2)
+        # The subtree is read within the slice too.
+        subtree = self._trace_tree(
+            5, {"seq": 1, "tool": "search"})
+        self.assertEqual(
+            [c["seq"] for c in subtree["children"]], [2])
+        # A window narrows first: from t1 the model call is
+        # gone and the tool call becomes a root.
+        result = self._trace_tree(6, {"since": self._t1})
+        self.assertEqual(result["steps"], 2)
+        self.assertEqual(result["tree"][0]["seq"], 1)
+        # A known filter whose steps the window drops is the
+        # empty trace, not an error (the name is checked
+        # against the whole session first).
+        result = self._trace_tree(
+            7, {"model": "gpt-5", "since": self._t1})
+        self.assertEqual(result["steps"], 0)
+        self.assertEqual(result["tree"], [])
+        # An empty window is an empty trace, not an error.
+        result = self._trace_tree(
+            8, {"until": "2020-01-01T00:00:00Z"})
+        self.assertEqual(result["steps"], 0)
+        self.assertEqual(result["max_depth"], 0)
+        # A relative window: the steps are an hour old.
+        result = self._trace_tree(9, {"last": "30m"})
+        self.assertEqual(result["steps"], 0)
+        result = self._trace_tree(10, {"last": "2h"})
+        self.assertEqual(result["steps"], 3)
+
+    def test_trace_tree_tool_rejects_bad_arguments(self):
+        self._init()
+        self._seed_trace_log()
+        for arguments in (
+                {"seq": True}, {"seq": "1"}, {"seq": 1.5},
+                {"seq": 99}, {"seq": -1},
+                # A step the window or the filter dropped.
+                {"seq": 0, "since": self._t1},
+                {"seq": 0, "tool": "search"},
+                {"type": ""}, {"type": "summary"},
+                {"type": "nope"}, {"model": ""},
+                {"model": "nope"}, {"tool": "nope"},
+                {"type": "tool_call", "tool": "search"},
+                {"model": "gpt-5", "tool": "search"},
+                {"type": 123}, {"model": True}, {"tool": ["x"]},
+                {"since": "not-a-time"}, {"since": ""},
+                {"since": "2026-11-24T11:00:00"},
+                {"since": self._t2, "until": self._t0},
+                {"last": "10m", "since": self._t0},
+                {"last": "10m", "until": self._t0},
+                {"last": "10x"},
+                {"since": 123}, {"until": True}, {"last": 10},
+        ):
+            response = _call(self.server, 2,
+                             "blackbox_trace_tree", arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        # The summary record is bookkeeping, not a step: it
+        # has no subtree.
+        self.server.close()
+        response = _call(self.server, 3, "blackbox_trace_tree",
+                         {"seq": 3})
+        self.assertEqual(response["error"]["code"], -32602)
+        self.assertIn("no step 3", response["error"]["message"])
 
     def test_resources_read_before_initialize_is_rejected(self):
         response = self.server.handle_message(

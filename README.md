@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes twenty-three tools: `blackbox_record` (append one step, or a
+exposes twenty-four tools: `blackbox_record` (append one step, or a
 whole run at once with a bulk `steps` array — each step carrying its
 own type, payload, tokens and ts, the same steps `blackbox record
 --stdin` / `--file` reads as a JSON array, validated all-or-nothing
@@ -706,7 +706,39 @@ bound, a reversed window, `last` combined with `since` /
 `until`, or a wrongly typed argument is an INVALID_PARAMS
 error, the tool-call analogue of the CLI's exit code 2;
 works on `.jsonl` logs and `.db` stores, read-only, it
-removes or changes nothing).
+removes or changes nothing), and `blackbox_trace_tree`
+(the session's reconstructed causal trace as JSON — step
+count, root count and max depth, per-type counts, the
+slowest steps, error steps, parent gaps and the nested
+parent-child tree — the same trace `blackbox trace
+--json` prints, the `blackbox://session/trace` resource
+serves and the `summarize_trace` prompt summarises,
+through the shared `session_trace`, so the tool, the
+command, the resource and the prompt always agree;
+`blackbox_trace` is one step's record, not the tree, so
+the whole trace had a command, a resource and a prompt
+but no tool. With `seq` just the subtree rooted at that
+step, the same node the `blackbox://session/trace/{seq}`
+template serves, through the shared `trace_subtree`.
+With `type` / `model` / `tool` only that step type's,
+model's or tool's steps are traced — the same exact
+name match as `blackbox trace --type` / `--model` /
+`--tool`, through the shared `filter_trace_records`,
+links rebuilt among the kept steps, at most one filter,
+the name checked against the whole session before the
+window like the trace resource — and with `since` /
+`until` / `last` only the steps in that window, the
+same window as `blackbox trace`. An empty window is an
+empty trace, not an error; a `seq` that is not an
+integer, a step the session does not have (including
+the summary record, and a step the window or filter
+dropped), a type, model or tool the session does not
+have, an empty filter, more than one filter, a bad
+bound, a reversed window, `last` combined with `since`
+/ `until`, or a wrongly typed argument is an
+INVALID_PARAMS error, the tool-call analogue of the
+CLI's exit code 2; works on `.jsonl` logs and `.db`
+stores, read-only, it removes or changes nothing).
 The session is also readable as seventeen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
@@ -2022,7 +2054,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1087 tests, all passing (`make test`).
+- 1098 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5116,6 +5148,29 @@ and `max_records` counts printed steps, not skipped ones.
   The result line is the CLI's (`recorded N steps (seqs
   A-B)`). Works on `.jsonl` logs and `.db` stores, done
   (v0.173.0).
+- MCP trace-tree tool: `blackbox_trace_tree`, the
+  twenty-fourth tool — the session's reconstructed
+  causal trace as JSON, like `blackbox trace --json`
+  (the re-scan after the bulk steps argument, v0.173.0,
+  found the whole trace was the report with a CLI
+  command, the `blackbox://session/trace` resource and
+  the `summarize_trace` prompt but no tool:
+  `blackbox_trace` is one step's record window, not the
+  tree, and the `trace/{seq}` subtree template had no
+  tool either). No `seq` returns the whole trace through
+  the shared `session_trace`; `seq` returns just that
+  step's subtree through the shared `trace_subtree`, the
+  same node the template serves. `type` / `model` /
+  `tool` trace only that slice (at most one, the name
+  checked against the whole session before the window,
+  like the trace resource) and `since` / `until` /
+  `last` narrow the session first, the same filters and
+  window as `blackbox trace`, through the shared
+  `filter_trace_records` and `_window_records`. An
+  empty window is an empty trace, not an error; a bad
+  `seq`, an unknown step, filter or bound is an
+  INVALID_PARAMS error. Works on `.jsonl` logs and
+  `.db` stores, done (v0.174.0).
   Next: re-scan the tool / resource / prompt parity
   table for the next gap the code shows.
 
@@ -5132,7 +5187,7 @@ blackbox/
                   transcript / show / watch / retention /
                   compact / tail-sample / metrics / otel / export /
                   anomalies /
-                  sampling / query / analyze tools, session
+                  sampling / query / analyze / trace-tree tools, session
                   resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one

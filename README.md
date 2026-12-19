@@ -1351,8 +1351,15 @@ the whole session before the window, and a type, model or
 tool the session does not have (the summary record is not a
 step, so its type and its session model do not count), an
 empty name, more than one filter, or a wrongly typed
-argument is an INVALID_PARAMS error. It also takes optional
-`since` / `until` / `last` arguments that narrow the trace to
+argument is an INVALID_PARAMS error. It also takes an
+optional `seq` argument summarising only the subtree rooted
+at that step — the same node `blackbox trace --seq` prints,
+through the shared `trace_subtree`, read after any slice and
+window, so the counts, cost lines and transcript cover only
+the subtree's steps, and a non-integer `seq`, a step dropped
+by the slice or window, a step the session does not have, or
+the summary record is an INVALID_PARAMS error. It also takes
+optional `since` / `until` / `last` arguments that narrow the trace to
 one window — the same window as `blackbox trace` — so a
 client can summarise one window's causal trace; the prompt
 says it covers only the window, and the transcript in it is
@@ -5495,10 +5502,27 @@ and `max_records` counts printed steps, not skipped ones.
   `--tool` slice like the tool, so a step either dropped, a
   step the session does not have, or the summary record exits
   with code 2. Read-only. Works on `.jsonl` logs and `.db`
-  stores, done (v0.182.0). Next: re-scan the parity table —
-  `summarize_trace` still has no `seq` argument, and
-  `blackbox_session_json` / `session.json` still have no CLI
-  command or prompt.
+  stores, done (v0.182.0).
+
+- `summarize_trace` prompt `seq` argument: `blackbox trace
+  --seq`, the `blackbox_trace_tree` tool's `seq` and the
+  `blackbox://session/trace/{seq}` template all read just
+  the subtree rooted at one step, but the `summarize_trace`
+  prompt could only summarise the whole (windowed, sliced)
+  trace — the gap the v0.182.0 re-scan found. `seq` on the
+  prompt now summarises only that subtree, through the
+  shared `trace_subtree`, read after any `type` / `model` /
+  `tool` slice and the `since` / `until` / `last` window
+  like the command, so the counts, slowest and error steps,
+  parent gaps, cost lines, tree and transcript cover only
+  the subtree's steps (the root's parent outside it is not
+  a gap), and the prompt says so in its scope. A
+  non-integer `seq`, a step either the slice or the window
+  dropped, a step the session does not have, or the summary
+  record is an INVALID_PARAMS error. Read-only. Works on
+  `.jsonl` logs and `.db` stores, done (v0.183.0). Next:
+  re-scan the parity table — `blackbox_session_json` /
+  `session.json` still have no CLI command or prompt.
 
 ## Layout
 

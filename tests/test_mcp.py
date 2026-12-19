@@ -8831,8 +8831,10 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[3]["arguments"][3]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[4]["arguments"]],
-            ["type", "model", "tool", "since", "until", "last"])
+            ["type", "model", "tool", "seq", "since", "until",
+             "last"])
         self.assertFalse(prompts[4]["arguments"][0]["required"])
+        self.assertFalse(prompts[4]["arguments"][3]["required"])
         self.assertEqual(prompts[5]["arguments"][0]["name"],
                          "other_path")
         self.assertTrue(prompts[5]["arguments"][0]["required"])
@@ -10001,6 +10003,69 @@ class MCPServerTest(unittest.TestCase):
                                     "model": "gpt-5"}}))
         self.assertIn("cannot be combined",
                       response["error"]["message"])
+
+    def test_prompts_get_summarize_trace_seq_subtree(self):
+        # seq summarises only the subtree rooted at that step —
+        # the same node `blackbox trace --seq` prints — with
+        # counts, cost lines and transcript covering only the
+        # subtree's steps.
+        self._init()
+        self._record_session()
+        text = self._prompt_trace(2, {"seq": 2})
+        self.assertIn("Trace: 2 steps, 1 root(s), max depth 2", text)
+        self.assertIn("By type: model_call: 1, tool_result: 1", text)
+        self.assertIn("covers only the subtree rooted at step 2", text)
+        self.assertIn("blackbox trace --seq 2", text)
+        self.assertIn("[2] tool_result search", text)
+        self.assertIn("[3] model_call gpt-5", text)
+        self.assertNotIn("[0] model_call", text)
+        self.assertNotIn("[1] tool_call", text)
+        # Only the subtree's model call is priced.
+        self.assertIn("gpt-5: 100 input + 50 output tokens", text)
+        self.assertNotIn("1300 input", text)
+        # A leaf subtree is just that step, transcript included.
+        text = self._prompt_trace(3, {"seq": 3})
+        self.assertIn("Trace: 1 steps, 1 root(s), max depth 1", text)
+        self.assertNotIn("tool_result search", text)
+        # seq composes with a slice and a window, read after
+        # both: the model slice keeps steps 0 and 3, so the
+        # subtree at 3 is that step alone.
+        text = self._prompt_trace(4, {"seq": 3, "model": "gpt-5",
+                                      "last": "1h"})
+        self.assertIn("Trace: 1 steps, 1 root(s), max depth 1", text)
+        self.assertIn("covers only model gpt-5", text)
+        self.assertIn("covers only the subtree rooted at step 3", text)
+
+    def test_prompts_get_summarize_trace_seq_rejects(self):
+        # A non-integer seq, a step the session does not have,
+        # the summary record, and a step dropped by the slice
+        # or the window are INVALID_PARAMS errors.
+        self._init()
+        self._record_session()
+        for arguments in (
+                {"seq": "2"}, {"seq": 2.0}, {"seq": True},
+                {"seq": [2]}, {"seq": 99}, {"seq": -1},
+                {"seq": 4},  # the summary record is not a step
+                {"seq": 1, "model": "gpt-5"},  # slice drops it
+                {"seq": 0, "until": "2020-01-01T00:00:00Z"},
+        ):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_trace",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        response = self.server.handle_message(
+            _request(3, "prompts/get",
+                     {"name": "summarize_trace",
+                      "arguments": {"seq": "2"}}))
+        self.assertIn("must be an integer",
+                      response["error"]["message"])
+        response = self.server.handle_message(
+            _request(4, "prompts/get",
+                     {"name": "summarize_trace",
+                      "arguments": {"seq": 99}}))
+        self.assertIn("no step 99", response["error"]["message"])
 
     def _write_other_run(self, path, query="mcp", result="3 results",
                          extra=False, error_result=False):

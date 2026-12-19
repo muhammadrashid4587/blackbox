@@ -732,7 +732,9 @@ resource templates, and nineteen prompts:
                               'tool', only that slice's trace, the
                               same slice the trace resource's
                               ?type= / ?model= / ?tool= filter
-                              returns
+                              returns, or, with 'seq', only the
+                              subtree rooted at that step, like
+                              `blackbox trace --seq`
     summarize_diff            a prompt template for summarising what
                               changed between this session and another
                               run: changed, added and removed steps,
@@ -3932,7 +3934,9 @@ PROMPTS = [
                         "the slowest steps, error steps, parent gaps, "
                         "and per-tool and per-model cost and token "
                         "totals — or, with type, model or tool, only "
-                        "that step type's, model's or tool's trace."),
+                        "that step type's, model's or tool's trace, "
+                        "or, with seq, only the subtree rooted at "
+                        "that step, like `blackbox trace --seq`."),
         "arguments": [
             {
                 "name": "type",
@@ -3956,6 +3960,15 @@ PROMPTS = [
                                 "e.g. search. Optional; defaults to "
                                 "all tools; cannot be combined with "
                                 "type or model."),
+                "required": False,
+            },
+            {
+                "name": "seq",
+                "description": ("Only the subtree rooted at this "
+                                "step number is summarised, like "
+                                "`blackbox trace --seq`, read after "
+                                "any type/model/tool slice and "
+                                "since/until/last window."),
                 "required": False,
             },
             {
@@ -7533,7 +7546,8 @@ class MCPServer:
         return self._tool_result(msg_id, result.text)
 
     def _transcript(self, last=None, since=None, until=None, model=None,
-                    tool=None, step_type=None, trace_filter=None):
+                    tool=None, step_type=None, trace_filter=None,
+                    trace_seq=None):
         """The session as a readable transcript, one step per line.
 
         last / since / until are the same --last / --since /
@@ -7566,6 +7580,12 @@ class MCPServer:
         use, unlike the query match above, which is
         case-insensitive and restricts model / tool to their own
         step types — with the summary and checkpoint records
+        still kept untouched. With trace_seq only the steps in
+        the subtree rooted at that step are kept — the same
+        node `blackbox trace --seq` prints, through the shared
+        `trace_subtree`, read after the window and any
+        trace_filter slice, so a step either dropped raises
+        ValueError; the summary and checkpoint records are
         still kept untouched.
         """
         records = _window_records(load_records(self.log_path),
@@ -7577,8 +7597,23 @@ class MCPServer:
             records = [r for r in records
                        if r["type"] in ("summary", "checkpoint")
                        or id(r) in kept]
-        elif (model is not None or tool is not None
-                or step_type is not None):
+        if trace_seq is not None:
+            node = trace_subtree(records, trace_seq)
+            if node is None:
+                raise ValueError("no step %d in this session"
+                                 % trace_seq)
+            seqs = set()
+            stack = [node]
+            while stack:
+                current = stack.pop()
+                seqs.add(current["seq"])
+                stack.extend(current["children"])
+            records = [r for r in records
+                       if r["type"] in ("summary", "checkpoint")
+                       or r["seq"] in seqs]
+        elif (trace_filter is None
+                and (model is not None or tool is not None
+                     or step_type is not None)):
             matched = query_records(
                 records, model=model, tool=tool,
                 types=[step_type] if step_type is not None else None)
@@ -7773,7 +7808,8 @@ class MCPServer:
             max_cost_usd=max_cost_usd))
 
     def _trace_lines(self, last=None, since=None, until=None,
-                     step_type=None, model=None, tool=None):
+                     step_type=None, model=None, tool=None,
+                     seq=None):
         """The session's reconstructed causal trace, as readable
         lines.
 
@@ -7802,7 +7838,17 @@ class MCPServer:
         name match and the same rebuilt links as the trace
         resource's ?type= / ?model= / ?tool= filters, so the
         prompt and the resource always agree; the cost lines
-        price only the kept steps too.
+        price only the kept steps too. With seq only the
+        subtree rooted at that step is traced — the same node
+        `blackbox trace --seq` prints and the
+        `blackbox_trace_tree` tool's `seq` returns, through
+        the shared `trace_subtree`, read after the window and
+        any slice, so a step either dropped, a step the
+        session does not have, or the summary record raises
+        ValueError; the counts, slowest and error steps,
+        parent gaps, cost lines and tree cover only the
+        subtree's steps, with the root's parent outside it
+        not counted as a gap.
         """
         records = _window_records(load_records(self.log_path),
                                   last=last, since=since, until=until)
@@ -7811,11 +7857,29 @@ class MCPServer:
                     ("tool", tool)) if name is not None]
         if filters:
             records = filter_trace_records(records, *filters[0])
+        subtree = None
+        parents = None
+        if seq is not None:
+            subtree = trace_subtree(records, seq)
+            if subtree is None:
+                raise ValueError("no step %d in this session" % seq)
+            parents = link_parents(records)
+            parents[seq] = None
+            seqs = set()
+            stack = [subtree]
+            while stack:
+                current = stack.pop()
+                seqs.add(current["seq"])
+                stack.extend(current["children"])
+            records = [r for r in records
+                       if r["type"] in ("summary", "checkpoint")
+                       or r["seq"] in seqs]
         steps = [r for r in records if r["type"] != "summary"]
         if not steps:
             return "No steps recorded yet."
-        parents = link_parents(records)
-        roots = build_trace(records)
+        if parents is None:
+            parents = link_parents(records)
+        roots = [subtree] if subtree is not None else build_trace(records)
         lines = []
         lines.append("Trace: %d steps, %d root(s), max depth %d"
                      % (len(steps), len(roots),
@@ -10703,6 +10767,12 @@ class MCPServer:
             step_type = arguments.get("type")
             model = arguments.get("model")
             tool = arguments.get("tool")
+            seq = arguments.get("seq")
+            if seq is not None and (isinstance(seq, bool)
+                                    or not isinstance(seq, int)):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_trace 'seq' must be an "
+                              "integer")
             since = arguments.get("since")
             until = arguments.get("until")
             last = arguments.get("last")
@@ -10775,6 +10845,17 @@ class MCPServer:
                            "the summary line at its end still totals "
                            "the whole log."
                            % ", ".join(parts))
+            if seq is not None:
+                window += ("\n\nThis summary covers only the "
+                           "subtree rooted at step %d — the same "
+                           "subtree `blackbox trace --seq %d` "
+                           "prints — read after any slice and "
+                           "window above, so steps outside that "
+                           "subtree are not in this trace. The "
+                           "transcript below is that subtree's "
+                           "steps; the summary line at its end "
+                           "still totals the whole log."
+                           % (seq, seq))
             try:
                 if filters:
                     # The name is checked against the whole
@@ -10795,10 +10876,12 @@ class MCPServer:
                 trace = self._trace_lines(last=last, since=since,
                                           until=until,
                                           step_type=step_type,
-                                          model=model, tool=tool)
+                                          model=model, tool=tool,
+                                          seq=seq)
                 transcript = self._transcript(
                     last=last, since=since, until=until,
-                    trace_filter=filters[0] if filters else None)
+                    trace_filter=filters[0] if filters else None,
+                    trace_seq=seq)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:

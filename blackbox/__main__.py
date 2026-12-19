@@ -640,7 +640,11 @@ def main(argv=None):
                          help="print each match as one raw JSON record "
                          "per line instead of a transcript")
     p_query.add_argument("--count", action="store_true",
-                         help="print only the number of matches")
+                         help="print only the number of matches "
+                         "(the same count the blackbox_query "
+                         "tool's countOnly, the query resource's "
+                         "?count_only= and the summarize_query "
+                         "prompt's count_only return)")
 
     p_trace = sub.add_parser(
         "trace", help="print a log as a causal parent-child tree: "

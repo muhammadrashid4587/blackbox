@@ -498,6 +498,31 @@ class MCPServerTest(unittest.TestCase):
         self.assertEqual(result["matched"], 1)
         self.assertEqual(result["records"][0]["type"], "summary")
 
+    def test_query_tool_count_only(self):
+        self._init()
+        self._seed_query_log()
+        # countOnly returns only the match count, like
+        # `blackbox query --count` prints only the number:
+        # no records, totals or cost.
+        self.assertEqual(self._query(2, {"countOnly": True}),
+                         {"matched": 3})
+        self.assertEqual(
+            self._query(3, {"model": "GPT-5", "countOnly": True}),
+            {"matched": 1})
+        self.assertEqual(
+            self._query(4, {"model": "nope", "countOnly": True}),
+            {"matched": 0})
+        # countOnly false is the full summary, unchanged.
+        result = self._query(5, {"countOnly": False})
+        self.assertEqual(result["matched"], 3)
+        self.assertEqual(len(result["records"]), 3)
+        # A non-boolean countOnly is INVALID_PARAMS.
+        for arguments in ({"countOnly": "yes"}, {"countOnly": 1}):
+            response = _call(self.server, 6, "blackbox_query",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
     def test_query_tool_rejects_bad_arguments(self):
         self._init()
         self._seed_query_log()
@@ -4125,6 +4150,33 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(result["total"], 2)
         finally:
             server.close()
+
+    def test_query_resource_count_only(self):
+        self._init()
+        self._seed_query_log()
+        base = "blackbox://session/query"
+        # ?count_only=true serves only the match count, the
+        # same dict the tool's countOnly returns and the number
+        # `blackbox query --count` prints.
+        result = self._read_query(2, base + "?count_only=true")
+        self.assertEqual(result, {"matched": 3})
+        self.assertEqual(result,
+                         self._query(3, {"countOnly": True}))
+        result = self._read_query(
+            4, base + "?tool=search&errors_only=true"
+                      "&count_only=1")
+        self.assertEqual(result, {"matched": 1})
+        # ?count_only=false is the full summary, unchanged.
+        result = self._read_query(5, base + "?count_only=false")
+        self.assertEqual(result["matched"], 3)
+        self.assertEqual(len(result["records"]), 3)
+        # A ?count_only= that is not true/false is an error.
+        for query in ("?count_only=yes", "?count_only="):
+            response = self.server.handle_message(
+                _request(6, "resources/read",
+                         {"uri": base + query}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             query)
 
     def test_query_resource_rejects_bad_query(self):
         self._init()
@@ -8801,8 +8853,8 @@ class MCPServerTest(unittest.TestCase):
         self.assertFalse(prompts[9]["arguments"][0]["required"])
         self.assertEqual(
             [a["name"] for a in prompts[10]["arguments"]],
-            ["type", "model", "tool", "errors_only", "min_tokens",
-             "min_cost", "since", "until", "last"])
+            ["type", "model", "tool", "errors_only", "count_only",
+             "min_tokens", "min_cost", "since", "until", "last"])
         self.assertFalse(prompts[10]["arguments"][0]["required"])
         self.assertEqual(prompts[11]["arguments"], [])
         self.assertEqual(
@@ -11596,6 +11648,33 @@ class MCPServerTest(unittest.TestCase):
         self.assertIn("matched: 1 of 3 records", text)
         result = self._query(4, {"type": ["summary"]})
         self.assertEqual(result["matched"], 1)
+
+    def test_prompts_get_summarize_query_count_only(self):
+        self._init()
+        self._seed_query_log()
+        # count_only lists only the match count, like
+        # `blackbox query --count`: no steps, no footer totals.
+        text = self._prompt_query(2, {"count_only": True})
+        self.assertIn("Only the match count is listed", text)
+        self.assertIn("matched: 3", text)
+        self.assertNotIn("of 3 records", text)
+        self.assertNotIn("error: timeout", text)
+        text = self._prompt_query(
+            3, {"model": "gpt-5", "count_only": True})
+        self.assertIn("matched: 1", text)
+        self.assertNotIn("other-model", text)
+        # count_only false lists the steps, unchanged.
+        text = self._prompt_query(4, {"count_only": False})
+        self.assertIn("matched: 3 of 3 records", text)
+        # A non-boolean count_only is INVALID_PARAMS.
+        for arguments in ({"count_only": "true"},
+                          {"count_only": 1}):
+            response = self.server.handle_message(
+                _request(5, "prompts/get",
+                         {"name": "summarize_query",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
 
     def test_prompts_get_summarize_query_rejects_bad_arguments(self):
         self._init()

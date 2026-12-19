@@ -243,7 +243,8 @@ tool, minimum tokens, minimum USD cost, errors only, and time range
 records as JSON with the match count, token total and priced cost
 total, through the shared `_query_summary`, so the tool, the
 `blackbox://session/query` resource and the `summarize_query`
-prompt always agree; a bad bound, a reversed window, `--last` combined with
+prompt always agree; `countOnly` returns only the match count,
+like `blackbox query --count`; a bad bound, a reversed window, `--last` combined with
 `--since` / `--until`, or a wrongly typed argument is an
 INVALID_PARAMS error, the tool-call analogue of the CLI's exit
 code 2), `blackbox_cost` (cost totals per model and per tool —
@@ -1089,7 +1090,8 @@ always agree; the next report that had a tool and a prompt but
 no resource after sampling (v0.164.0). The filters ride in the
 query string: repeatable `?type=` (like the repeatable
 `--type`), `?model=`, `?tool=`, `?errors_only=true`,
-`?min_tokens=`, `?min_cost=` and the `?since=` / `?until=` /
+`?count_only=true` (only the match count, like `blackbox query
+--count`), `?min_tokens=`, `?min_cost=` and the `?since=` / `?until=` /
 `?last=` window, e.g.
 `blackbox://session/query?type=model_call&model=gpt-5`, all
 combining with AND, model and tool matched case-insensitively.
@@ -1097,12 +1099,12 @@ The summary record is excluded unless `?type=` lists summary,
 an unpriced call never matches `?min_cost=` and costs `None`,
 never a guessed number, and a type, model or tool the session
 does not have is an empty match, not an error. An empty
-`?type=` / `?model=` / `?tool=`, an `?errors_only=` that is
-not true/false, a `?min_tokens=` that is not an integer, a
-`?min_cost=` that is not a finite number, a bad bound, a
-reversed window, or `?last=` combined with `?since=` /
-`?until=` is an error. Works on `.jsonl` logs and `.db`
-stores, read-only.
+`?type=` / `?model=` / `?tool=`, an `?errors_only=` /
+`?count_only=` that is not true/false, a `?min_tokens=` that
+is not an integer, a `?min_cost=` that is not a finite
+number, a bad bound, a reversed window, or `?last=` combined
+with `?since=` / `?until=` is an error. Works on `.jsonl`
+logs and `.db` stores, read-only.
 A sixteenth resource, `blackbox://session/verify`, serves the
 session's hash-chain verification as JSON — whether the chain
 is intact (`ok`), the record count, the first broken seq and
@@ -1492,7 +1494,8 @@ command always agree. It takes the same optional filters as the tool, combining
 with AND: `type` (one step type name, or a list of them, like
 the tool's list; the summary record is included only when
 `summary` is listed), `model`, `tool`, `errors_only`,
-`min_tokens` and `min_cost` (an unpriced call — a plain int
+`count_only` (only the match count is listed, like `blackbox
+query --count`), `min_tokens` and `min_cost` (an unpriced call — a plain int
 token count or an unknown model — has no cost, never a guessed
 number, so it never matches), and optional `since` / `until` /
 `last` arguments that narrow the query to one window — the same
@@ -1860,9 +1863,14 @@ combined with --since or --until, because it sets the lower bound
 itself, and a value that is not a duration is an error, exit code
 2). The summary record is never a match unless `--type
 summary` is given. `--json` prints each match as one raw JSON record
-per line, `--count` prints only the number of matches, and the
-default transcript output ends with a footer: matches, token total,
-priced cost total, and how many matched model calls were unpriced.
+per line, `--count` prints only the number of matches — the same
+count the `blackbox_query` tool's `countOnly`, the
+`blackbox://session/query` resource's `?count_only=` and the
+`summarize_query` prompt's `count_only` return, through the shared
+`_query_summary`, so a caller that only needs how many steps match
+does not pay for the records — and the default transcript output
+ends with a footer: matches, token total, priced cost total, and
+how many matched model calls were unpriced.
 `query_records` / `query_log` in `query.py` are the same filter as a
 Python API, and both work on `.jsonl` logs and `.db` stores.
 
@@ -2196,7 +2204,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1143 tests, all passing (`make test`).
+- 1146 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5447,6 +5455,25 @@ and `max_records` counts printed steps, not skipped ones.
   Next: re-scan the parity table — `query --count` is still
   CLI-only.
 
+- Query count parity: `blackbox query --count` printed only
+  the number of matches, but every MCP surface returned the
+  full records (the gap left by the analyze re-scan,
+  v0.180.0). The shared `_query_summary` now takes
+  `count_only` and returns only `{"matched": N}` — no
+  records, totals or cost — exposed as the `blackbox_query`
+  tool's `countOnly`, the `blackbox://session/query`
+  resource's `?count_only=true/false`, and the
+  `summarize_query` prompt's `count_only` (which lists only
+  the `matched: N` line and says so in its scope), so the
+  command, the tool, the resource and the prompt always
+  agree on the count and a caller that only needs how many
+  steps match does not pay for the records. A non-boolean
+  `countOnly` / `count_only`, or a `?count_only=` that is
+  not true/false, is an INVALID_PARAMS error; false is the
+  full summary, unchanged. Read-only. Works on `.jsonl`
+  logs and `.db` stores, done (v0.181.0). Next: re-scan the
+  parity table for any remaining CLI-only or MCP-only flag.
+
 ## Layout
 
 ```
@@ -5602,5 +5629,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1143 tests, all passing
+tests/            1146 tests, all passing
 ```

@@ -20,7 +20,9 @@ twenty-five tools:
     blackbox_query    filter the log's steps, like `blackbox query`,
                       the same matches the
                       blackbox://session/query resource serves
-                      and the summarize_query prompt lists
+                      and the summarize_query prompt lists;
+                      countOnly returns only the match count,
+                      like `blackbox query --count`
     blackbox_cost     cost totals per model and per tool, like
                       `blackbox costs`
     blackbox_aggregates
@@ -465,7 +467,10 @@ resource templates, and nineteen prompts:
     blackbox://session/query  the steps matching a query as JSON —
                               repeatable `?type=`, `?model=`,
                               `?tool=`, `?errors_only=true`,
-                              `?min_tokens=`, `?min_cost=` and the
+                              `?count_only=true` (only the match
+                              count, like `blackbox query
+                              --count`), `?min_tokens=`,
+                              `?min_cost=` and the
                               `?since=` / `?until=` / `?last=`
                               window, combining with AND — the
                               same matches, count, token total,
@@ -484,8 +489,9 @@ resource templates, and nineteen prompts:
                               not have is an empty match, not an
                               error. An empty `?type=` /
                               `?model=` / `?tool=`, an
-                              `?errors_only=` that is not
-                              true/false, a `?min_tokens=` that
+                              `?errors_only=` / `?count_only=`
+                              that is not true/false, a
+                              `?min_tokens=` that
                               is not an integer, a `?min_cost=`
                               that is not a finite number, a bad
                               bound, a reversed window, or
@@ -767,7 +773,9 @@ resource templates, and nineteen prompts:
                               steps matching a query: the same
                               filter as the blackbox_query tool
                               and the blackbox://session/query
-                              resource
+                              resource; count_only lists only the
+                              match count, like `blackbox query
+                              --count`
     summarize_verify          a prompt template for summarising the
                               session's hash-chain verification:
                               intact, or the first broken record
@@ -1097,7 +1105,9 @@ TOOLS = [
                         "the same dict the blackbox://session/query "
                         "resource serves and the summarize_query "
                         "prompt lists, through the shared "
-                        "`_query_summary`."),
+                        "`_query_summary`. With 'countOnly' only "
+                        "the match count is returned, like "
+                        "`blackbox query --count`."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1120,6 +1130,10 @@ TOOLS = [
                 "errorsOnly": {"type": "boolean",
                                "description": "Keep only steps that look "
                                               "like errors"},
+                "countOnly": {"type": "boolean",
+                              "description": "Return only the match "
+                                             "count, like `blackbox "
+                                             "query --count`"},
                 "since": {"type": "string",
                           "description": "Keep steps at or after this "
                                          "ISO 8601 timestamp with a "
@@ -3078,9 +3092,11 @@ RESOURCES = [
                         "(like the repeatable --type), "
                         "`?model=`, `?tool=`, "
                         "`?errors_only=true`, "
-                        "`?min_tokens=`, `?min_cost=` and "
-                        "the `?since=` / `?until=` / "
-                        "`?last=` time window, all "
+                        "`?count_only=true` (only the match "
+                        "count, like `blackbox query "
+                        "--count`), `?min_tokens=`, "
+                        "`?min_cost=` and the `?since=` / "
+                        "`?until=` / `?last=` time window, all "
                         "combining with AND, model and tool "
                         "matched case-insensitively. The "
                         "summary record is excluded unless "
@@ -3094,8 +3110,9 @@ RESOURCES = [
                         "error, like the tool and the "
                         "prompt. An empty `?type=` / "
                         "`?model=` / `?tool=`, an "
-                        "`?errors_only=` that is not "
-                        "true/false, a `?min_tokens=` that "
+                        "`?errors_only=` / `?count_only=` "
+                        "that is not true/false, a "
+                        "`?min_tokens=` that "
                         "is not an integer, a `?min_cost=` "
                         "that is not a finite number, a bad "
                         "bound, a reversed window, or "
@@ -4287,6 +4304,13 @@ PROMPTS = [
                 "name": "errors_only",
                 "description": ("Only steps that look like errors "
                                 "are summarised (true/false)."),
+                "required": False,
+            },
+            {
+                "name": "count_only",
+                "description": ("Only the match count is listed, "
+                                "like `blackbox query --count` "
+                                "(true/false)."),
                 "required": False,
             },
             {
@@ -5605,7 +5629,7 @@ class MCPServer:
     def _query_summary(self, types=None, errors_only=False,
                        model=None, tool=None, min_tokens=None,
                        min_cost=None, since=None, until=None,
-                       last=None):
+                       last=None, count_only=False):
         """The steps matching a query, as JSON-able data.
 
         The same filter the blackbox_query tool returns, the
@@ -5625,7 +5649,11 @@ class MCPServer:
         never a guessed number, and never matches min_cost.
         The summary record is excluded unless types lists
         summary, and a type, model or tool the session does not
-        have is an empty match, not an error. Read-only. A bad
+        have is an empty match, not an error. With count_only
+        only the match count is returned — no records, totals
+        or cost — the same number `blackbox query --count`
+        prints, so a caller that only needs how many steps
+        match does not pay for the records. Read-only. A bad
         bound, a reversed window, or last combined with since /
         until raises ValueError.
         """
@@ -5642,6 +5670,8 @@ class MCPServer:
             min_tokens=min_tokens, min_cost=min_cost,
             errors_only=errors_only, since=since, until=until,
             last=last)
+        if count_only:
+            return {"matched": len(matched)}
         steps = [r for r in records if r["type"] != "summary"]
         costs = [_record_cost(r) for r in matched]
         priced = [c for c in costs if c is not None]
@@ -5674,7 +5704,9 @@ class MCPServer:
         many matched model calls were unpriced — the same footer the
         CLI prints, through the shared `_query_summary`, so the
         tool, the blackbox://session/query resource and the
-        summarize_query prompt always agree.
+        summarize_query prompt always agree. With 'countOnly'
+        only the match count is returned, like `blackbox query
+        --count`.
         """
         types = arguments.get("type")
         if types is not None:
@@ -5705,6 +5737,10 @@ class MCPServer:
         if not isinstance(errors_only, bool):
             return _error(msg_id, INVALID_PARAMS,
                           "blackbox_query 'errorsOnly' must be a boolean")
+        count_only = arguments.get("countOnly", False)
+        if not isinstance(count_only, bool):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_query 'countOnly' must be a boolean")
         since = arguments.get("since")
         until = arguments.get("until")
         last = arguments.get("last")
@@ -5719,7 +5755,7 @@ class MCPServer:
                 types=types, model=model, tool=tool,
                 min_tokens=min_tokens, min_cost=min_cost,
                 errors_only=errors_only, since=since, until=until,
-                last=last)
+                last=last, count_only=count_only)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         return self._tool_result(
@@ -8199,7 +8235,8 @@ class MCPServer:
 
     def _query_lines(self, types=None, errors_only=False, model=None,
                      tool=None, min_tokens=None, min_cost=None,
-                     since=None, until=None, last=None):
+                     since=None, until=None, last=None,
+                     count_only=False):
         """The steps matching a query, as readable lines.
 
         The same filter the blackbox_query tool returns and
@@ -8217,16 +8254,20 @@ class MCPServer:
         and unpriced count — the same totals the tool returns.
         The summary record is excluded unless types lists
         summary, and a type, model or tool the session does not
-        have is an empty match, not an error. Read-only — asking
-        for the summary removes nothing. A bad bound, a reversed
-        window, or last combined with since / until raises
-        ValueError.
+        have is an empty match, not an error. With count_only
+        only the match count line is returned, like `blackbox
+        query --count` prints only the number. Read-only —
+        asking for the summary removes nothing. A bad bound, a
+        reversed window, or last combined with since / until
+        raises ValueError.
         """
         summary = self._query_summary(
             types=types, model=model, tool=tool,
             min_tokens=min_tokens, min_cost=min_cost,
             errors_only=errors_only, since=since, until=until,
-            last=last)
+            last=last, count_only=count_only)
+        if count_only:
+            return "matched: %d" % summary["matched"]
         matched = summary["records"]
         lines = []
         if not matched:
@@ -10253,8 +10294,10 @@ class MCPServer:
             # string with snake_case names, like ?keep_days= on
             # the retention resource: repeatable ?type= (like
             # the repeatable --type), ?model=, ?tool=,
-            # ?errors_only=true/false, ?min_tokens=,
-            # ?min_cost= and the ?since= / ?until= / ?last=
+            # ?errors_only=true/false, ?count_only=true/false
+            # (only the match count, like `blackbox query
+            # --count`), ?min_tokens=, ?min_cost= and the
+            # ?since= / ?until= / ?last=
             # time window, combining with AND;
             # keep_blank_values, so an empty ?type= / ?model= /
             # ?tool= is seen and rejected, not ignored. The
@@ -10263,8 +10306,9 @@ class MCPServer:
             # costs None, never a guessed number, and a type,
             # model or tool the session does not have is an
             # empty match, not an error, like the tool and the
-            # prompt. An empty filter, an ?errors_only= that
-            # is not true/false, a ?min_tokens= that is not an
+            # prompt. An empty filter, an ?errors_only= /
+            # ?count_only= that is not true/false, a
+            # ?min_tokens= that is not an
             # integer, a ?min_cost= that is not a finite
             # number, a bad bound, a reversed window, or
             # ?last= combined with ?since= / ?until= is an
@@ -10310,6 +10354,18 @@ class MCPServer:
                     msg_id, INVALID_PARAMS,
                     "blackbox://session/query ?errors_only= "
                     "must be 'true' or 'false'")
+            count_only_text = query.get("count_only", [None])[0]
+            if count_only_text is None:
+                count_only = False
+            elif count_only_text in ("true", "1"):
+                count_only = True
+            elif count_only_text in ("false", "0"):
+                count_only = False
+            else:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/query ?count_only= "
+                    "must be 'true' or 'false'")
             types = query.get("type")
             if types is not None and not all(types):
                 return _error(
@@ -10332,7 +10388,8 @@ class MCPServer:
                     errors_only=errors_only,
                     since=query.get("since", [None])[0],
                     until=query.get("until", [None])[0],
-                    last=query.get("last", [None])[0])
+                    last=query.get("last", [None])[0],
+                    count_only=count_only)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:
@@ -11303,6 +11360,12 @@ class MCPServer:
                     msg_id, INVALID_PARAMS,
                     "summarize_query 'errors_only' must be a "
                     "boolean")
+            count_only = arguments.get("count_only", False)
+            if not isinstance(count_only, bool):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_query 'count_only' must be a "
+                    "boolean")
             min_tokens = arguments.get("min_tokens")
             if min_tokens is not None and (
                     isinstance(min_tokens, bool)
@@ -11334,6 +11397,10 @@ class MCPServer:
                      "matching the query — the same filter the "
                      "blackbox_query tool returns — so steps "
                      "the filter dropped are not in it.")
+            if count_only:
+                scope += (" Only the match count is listed, "
+                          "like `blackbox query --count`, not "
+                          "the matching steps themselves.")
             filters = []
             if types is not None:
                 filters.append("type %s" % ", ".join(types))
@@ -11371,7 +11438,8 @@ class MCPServer:
                     types=types, errors_only=errors_only,
                     model=model, tool=tool,
                     min_tokens=min_tokens, min_cost=min_cost,
-                    since=since, until=until, last=last)
+                    since=since, until=until, last=last,
+                    count_only=count_only)
             except ValueError as exc:
                 return _error(msg_id, INVALID_PARAMS, str(exc))
             except OSError as exc:

@@ -9,6 +9,8 @@ twenty-three tools:
 
     blackbox_record   append one step to the log, with an optional
                       'ts' timestamp like `blackbox record --ts`
+                      and optional 'task' / 'model' session names
+                      like `blackbox record --task` / `--model`
     blackbox_verify   check the log's hash chain
     blackbox_replay   read the log back as a transcript, like
                       `blackbox replay`, with the same since /
@@ -867,6 +869,14 @@ TOOLS = [
                         "same --ts `blackbox record` takes, normalised "
                         "to UTC; a timestamp that does not parse, or "
                         "carries no timezone, is an INVALID_PARAMS "
+                        "error and nothing is recorded. With 'task' / "
+                        "'model' the session is named for this and "
+                        "later steps, like `blackbox record --task` / "
+                        "`--model` (the summary carries them, and a "
+                        "model_call with no model of its own is priced "
+                        "against 'model'); without them the session "
+                        "keeps its current names, and an empty or "
+                        "wrongly typed name is an INVALID_PARAMS "
                         "error and nothing is recorded."),
         "inputSchema": {
             "type": "object",
@@ -885,6 +895,17 @@ TOOLS = [
                                       "2026-11-24T01:00:00Z (default: "
                                       "now) — the same --ts "
                                       "`blackbox record` takes"},
+                "task": {"type": "string",
+                         "description": "Name the session's task, "
+                                        "like `blackbox record "
+                                        "--task` (default: keep the "
+                                        "session's current task)"},
+                "model": {"type": "string",
+                          "description": "Name the session's model, "
+                                         "like `blackbox record "
+                                         "--model` (default: keep "
+                                         "the session's current "
+                                         "model)"},
             },
             "required": ["type"],
         },
@@ -5147,6 +5168,26 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS,
                           "ts must be an ISO 8601 timestamp string "
                           "with a timezone, e.g. 2026-11-24T01:00:00Z")
+        task = arguments.get("task")
+        model = arguments.get("model")
+        for name, value in (("task", task), ("model", model)):
+            if value is not None and (not isinstance(value, str)
+                                      or not value):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_record %r must be a "
+                              "non-empty string" % name)
+        # --task / --model parity: name the session before the step
+        # is recorded, so a model_call with no model of its own is
+        # priced against the named model and the summary on close
+        # carries both names, exactly as a CLI record with the
+        # flags writes it. The names stick for later steps (the
+        # session continues); no argument keeps the current names,
+        # like the CLI defaulting to the log's existing values.
+        old_task, old_model = self.recorder.task, self.recorder.model
+        if task is not None:
+            self.recorder.task = task
+        if model is not None:
+            self.recorder.model = model
         try:
             seq = self.recorder.record(event_type, payload,
                                        tokens=tokens, ts=ts)
@@ -5154,7 +5195,9 @@ class MCPServer:
             # A bad ts (unparseable, or no timezone): the Recorder
             # raises before writing, so the log is untouched — the
             # tool-call analogue of `blackbox record --ts` exiting
-            # non-zero on the same input.
+            # non-zero on the same input. The session names are
+            # restored too: a rejected call renames nothing.
+            self.recorder.task, self.recorder.model = old_task, old_model
             return _error(msg_id, INVALID_PARAMS, str(exc))
         return self._tool_result(
             msg_id, "recorded step %d (%s)" % (seq, event_type))

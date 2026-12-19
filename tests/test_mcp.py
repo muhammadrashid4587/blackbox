@@ -168,6 +168,71 @@ class MCPServerTest(unittest.TestCase):
         # Stamped with the current time, in UTC 'Z' form.
         self.assertTrue(records[0]["ts"].endswith("Z"))
 
+    def test_record_tool_task_and_model_arguments(self):
+        self._init()
+        # The schema advertises task/model, like `blackbox record
+        # --task` / `--model`.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        record = response["result"]["tools"][0]
+        self.assertEqual(record["name"], "blackbox_record")
+        self.assertIn("task", record["inputSchema"]["properties"])
+        self.assertIn("model", record["inputSchema"]["properties"])
+        # Naming the session on the step overrides the names the
+        # server started with (task "mcp test", no model): the
+        # summary carries them, and a model_call with no model of
+        # its own is priced against the named model, exactly as a
+        # CLI record with --model writes it.
+        response = _call(self.server, 3, "blackbox_record", {
+            "type": "model_call", "payload": {"prompt": "hi"},
+            "tokens": {"input": 1200, "output": 340},
+            "task": "research", "model": "gpt-5"})
+        self.assertFalse(response["result"]["isError"])
+        # A later step with no names keeps the session's current
+        # ones, like the CLI defaulting to the log's existing
+        # values.
+        _call(self.server, 4, "blackbox_record",
+              {"type": "note", "payload": {"text": "done"}})
+        self.server.close()
+        records = load_records(self.path)
+        summary = records[-1]["payload"]
+        self.assertEqual(summary["task"], "research")
+        self.assertEqual(summary["model"], "gpt-5")
+        self.assertIn("gpt-5", summary["cost_by_model"])
+        self.assertIsNotNone(
+            summary["cost_by_model"]["gpt-5"]["cost_usd"])
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_record_tool_rejects_bad_task_and_model(self):
+        self._init()
+        # Empty and wrongly typed names are INVALID_PARAMS, and
+        # nothing is recorded for any of them.
+        for msg_id, arguments in [
+                (2, {"task": ""}),
+                (3, {"model": ""}),
+                (4, {"task": 42}),
+                (5, {"model": True}),
+                # A bad ts rejects the whole call: the names it
+                # carried must not stick either.
+                (6, {"task": "should not stick",
+                     "model": "gpt-5", "ts": "not-a-time"})]:
+            arguments = dict(arguments, type="note", payload={})
+            response = _call(self.server, msg_id, "blackbox_record",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        # The next good step still takes seq 0, and the summary
+        # keeps the names the server started with.
+        response = _call(self.server, 7, "blackbox_record", {
+            "type": "note", "payload": {"text": "hello"}})
+        self.assertIn("recorded step 0",
+                      response["result"]["content"][0]["text"])
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual(len(records), 2)  # step + summary
+        self.assertEqual(records[-1]["payload"]["task"], "mcp test")
+        self.assertIsNone(records[-1]["payload"]["model"])
+
     def test_verify_tool_reports_intact_chain(self):
         self._init()
         _call(self.server, 2, "blackbox_record",

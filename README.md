@@ -210,7 +210,13 @@ redaction, hash chain and fsync as the library; with `ts` the step
 carries that timestamp instead of now, the same `--ts` `blackbox
 record` takes, normalised to UTC, and a timestamp that does not
 parse or carries no timezone is an INVALID_PARAMS error with nothing
-recorded), `blackbox_verify`
+recorded; with `task` / `model` the session is named for this and
+later steps, the same `--task` / `--model` `blackbox record` takes —
+the summary carries them and a `model_call` with no model of its
+own is priced against `model` — while without them the session
+keeps its current names, like the CLI defaulting to the log's
+existing values, and an empty or wrongly typed name is an
+INVALID_PARAMS error with nothing recorded and nothing renamed), `blackbox_verify`
 (check the chain — the same shared `verify` result the
 `blackbox://session/verify` resource serves as JSON and the
 `summarize_verify` prompt lists; takes no arguments, the whole
@@ -5068,10 +5074,27 @@ and `max_records` counts printed steps, not skipped ones.
   `until`, or a wrongly typed argument is an
   INVALID_PARAMS error and nothing is posted. Works on
   `.jsonl` logs and `.db` stores, done (v0.171.0).
+- MCP record task/model arguments: `blackbox_record` takes
+  optional `task` / `model` — the session is named for this
+  and later steps, the same `--task` / `--model` `blackbox
+  record` takes (the re-scan after the export tool, v0.171.0,
+  found the one write tool could not name the session per
+  call: the names could only be set when the server started,
+  `blackbox mcp --task` / `--model`). The names are set on
+  the Recorder before the step is recorded, so the summary
+  carries them and a `model_call` with no model of its own
+  is priced against `model`, exactly as a CLI record with
+  the flags writes it; without them the session keeps its
+  current names, like the CLI defaulting to the log's
+  existing values. An empty or wrongly typed name is an
+  INVALID_PARAMS error with nothing recorded, and a call
+  rejected for a bad `ts` renames nothing either — the
+  previous names are restored. Works on `.jsonl` logs and
+  `.db` stores, done (v0.172.0).
   Next: re-scan the tool / resource / prompt parity
   table for the next gap the code shows (bulk
-  `record --stdin` / `--file` and `--task` / `--model`
-  are the remaining record-side gaps).
+  `record --stdin` / `--file` is the remaining
+  record-side gap).
 
 ## Layout
 
@@ -5212,5 +5235,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1087 tests, all passing
+tests/            1092 tests, all passing
 ```

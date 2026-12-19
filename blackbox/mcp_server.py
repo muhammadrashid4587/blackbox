@@ -112,13 +112,15 @@ twenty tools:
                       a per-model / per-type breakdown of
                       the sampled-out spans, the same
                       decision the summarize_sampling
-                      prompt lists, with the same keepRate /
+                      prompt lists and the
+                      blackbox://session/sampling resource
+                      serves, with the same keepRate /
                       seed / slowMs / maxCostUsd decision
                       parameters and since / until / last
                       window (not blackbox_sample, which
                       asks the client for a completion)
 
-It also exposes the session as thirteen resources, fourteen
+It also exposes the session as fourteen resources, fourteen
 resource templates, and nineteen prompts:
 
     blackbox://session        the session as a readable transcript,
@@ -354,6 +356,46 @@ resource templates, and nineteen prompts:
                               run; a clean session or an empty
                               window is an empty findings list,
                               not an error. A bad bound, a
+                              reversed window, or `last`
+                              combined with `since` / `until`
+                              is an error
+    blackbox://session/sampling
+                              the session's tail-sampling
+                              decision as JSON — kept vs
+                              sampled-out spans, which triggers
+                              fired, parent gaps, the kept and
+                              sampled-out step numbers, and a
+                              per-model / per-type breakdown of
+                              the sampled-out spans, the same
+                              decision the blackbox_sampling
+                              tool returns and the
+                              summarize_sampling prompt lists,
+                              through the shared
+                              `_sampling_summary`, so the
+                              resource, the tool and the prompt
+                              always agree; `?keep_rate=`
+                              (default 0.5), `?seed=` (default
+                              0, so the choice is reproducible
+                              rather than the CLI's random
+                              default), `?slow_ms=` (default
+                              5000) and `?max_cost_usd=`
+                              (default 1.0) are the decision
+                              parameters, and the same
+                              --since / --until / --last window
+                              as `blackbox tail-sample` rides
+                              in the query string too, judged
+                              before the decision; an empty
+                              session or window is a zeroed
+                              decision, not an error, and an
+                              unpriced session costs None,
+                              never a guessed number. The
+                              decision describes an export
+                              only: sampled-out spans are
+                              still in the log. A
+                              `?keep_rate=` outside (0, 1], a
+                              `?seed=` that is not an integer,
+                              a decision parameter that is not
+                              a finite number, a bad bound, a
                               reversed window, or `last`
                               combined with `since` / `until`
                               is an error
@@ -1672,10 +1714,13 @@ TOOLS = [
                         "and sampled-out step numbers, and a "
                         "per-model / per-type breakdown of the "
                         "sampled-out spans — the same decision "
-                        "the summarize_sampling prompt lists, "
-                        "through the shared `_sampling_summary` "
-                        "over `tail_sample_records`, so the "
-                        "tool and the prompt always agree. "
+                        "the summarize_sampling prompt lists "
+                        "and the blackbox://session/sampling "
+                        "resource serves, through the shared "
+                        "`_sampling_summary` over "
+                        "`tail_sample_records`, so the tool, "
+                        "the resource and the prompt always "
+                        "agree. "
                         "'keepRate' (default 0.5), 'seed' "
                         "(default 0, so the choice is "
                         "reproducible rather than the CLI's "
@@ -2277,6 +2322,52 @@ RESOURCES = [
                         "list, not an error. A bad bound, a "
                         "reversed window, or --last combined "
                         "with --since / --until is an error."),
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "blackbox://session/sampling",
+        "name": "session/sampling",
+        "description": ("The recorded session's tail-sampling "
+                        "decision as JSON: kept vs "
+                        "sampled-out spans, which triggers "
+                        "fired, parent gaps, the kept and "
+                        "sampled-out step numbers, and a "
+                        "per-model / per-type breakdown of "
+                        "the sampled-out spans \u2014 the same "
+                        "decision the blackbox_sampling tool "
+                        "returns and the summarize_sampling "
+                        "prompt lists, through the shared "
+                        "`_sampling_summary`, so the resource, "
+                        "the tool and the prompt always agree. "
+                        "`?keep_rate=` (default 0.5), "
+                        "`?seed=` (default 0, so the choice "
+                        "is reproducible rather than the "
+                        "CLI's random default, like the "
+                        "prompt), `?slow_ms=` (default 5000) "
+                        "and `?max_cost_usd=` (default 1.0) "
+                        "are the decision parameters. The "
+                        "same --since / --until / --last "
+                        "window as `blackbox tail-sample` "
+                        "rides in the query string too, e.g. "
+                        "blackbox://session/sampling"
+                        "?since=2026-11-24T01:00:00Z"
+                        "&until=2026-11-24T02:00:00Z, and "
+                        "narrows the session before the "
+                        "decision, so the triggers are "
+                        "judged on the windowed steps only; "
+                        "an empty session or window is a "
+                        "zeroed decision, not an error, and "
+                        "an unpriced session costs None, "
+                        "never a guessed number. The "
+                        "decision describes an export only: "
+                        "sampled-out spans are still in the "
+                        "log. A `?keep_rate=` outside "
+                        "(0, 1], a `?seed=` that is not an "
+                        "integer, a decision parameter that "
+                        "is not a finite number, a bad "
+                        "bound, a reversed window, or "
+                        "--last combined with --since / "
+                        "--until is an error."),
         "mimeType": "application/json",
     },
 ]
@@ -5921,9 +6012,10 @@ class MCPServer:
         """The session's tail-sampling decision, as JSON.
 
         The same decision the summarize_sampling prompt
-        lists, through the shared `_sampling_summary` the
-        prompt's `_sampling_lines` now formats, so the tool
-        and the prompt always agree: kept vs sampled-out
+        lists and the blackbox://session/sampling resource
+        serves, through the shared `_sampling_summary` the
+        prompt's `_sampling_lines` now formats, so the tool,
+        the resource and the prompt always agree: kept vs sampled-out
         spans, which triggers fired, parent gaps, the kept
         and sampled-out step numbers, and a per-model /
         per-type breakdown of the sampled-out spans.
@@ -6410,9 +6502,10 @@ class MCPServer:
         lines.
 
         The `_sampling_summary` decision, formatted — the same
-        summary the blackbox_sampling tool returns as JSON, so
-        the summarize_sampling prompt and the tool always
-        agree; an empty session or window says so instead of
+        summary the blackbox_sampling tool returns as JSON
+        and the blackbox://session/sampling resource serves,
+        so the summarize_sampling prompt, the tool and the
+        resource always agree; an empty session or window says so instead of
         listing a zeroed decision. A bad bound, a reversed
         window, or --last combined with --since / --until
         raises ValueError.
@@ -8882,6 +8975,84 @@ class MCPServer:
             text = json.dumps(
                 {"count": len(findings), "findings": findings},
                 indent=2, sort_keys=True)
+            return _result(msg_id, {"contents": [
+                {"uri": uri, "mimeType": "application/json",
+                 "text": text}]})
+        if (uri == "blackbox://session/sampling"
+                or uri.startswith(
+                    "blackbox://session/sampling?")):
+            # The session's tail-sampling decision: the same
+            # decision the blackbox_sampling tool returns and
+            # the summarize_sampling prompt lists, through
+            # the shared `_sampling_summary`, so the resource,
+            # the tool and the prompt always agree. A resource
+            # read takes no arguments, so ?keep_rate= /
+            # ?seed= / ?slow_ms= / ?max_cost_usd= (the
+            # decision parameters, seed defaulting to 0 like
+            # the prompt so the choice is reproducible rather
+            # than the CLI's random default) and the --since /
+            # --until / --last window ride in the query
+            # string; keep_blank_values, so an empty value is
+            # seen and rejected, not ignored, like the tool's
+            # bad bound. The window narrows before the
+            # decision, so the triggers are judged on the
+            # windowed steps only; an empty session or window
+            # is a zeroed decision, not an error, and an
+            # unpriced session costs None, never a guessed
+            # number. The decision describes an export only:
+            # sampled-out spans are still in the log. A
+            # ?keep_rate= outside (0, 1], a ?seed= that is
+            # not an integer, a decision parameter that is
+            # not a finite number, a bad bound, a reversed
+            # window, or ?last= combined with ?since= /
+            # ?until= is an INVALID_PARAMS error \u2014 the
+            # resource-read analogue of the CLI
+            # tail-sample's exit code 2.
+            query = parse_qs(urlparse(uri).query,
+                             keep_blank_values=True)
+            seed_text = query.get("seed", ["0"])[0]
+            try:
+                seed = int(seed_text)
+            except ValueError:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox://session/sampling ?seed= "
+                    "must be an integer")
+            numbers = {}
+            for label, default in (
+                    ("keep_rate", 0.5),
+                    ("slow_ms", DEFAULT_SLOW_MS),
+                    ("max_cost_usd", DEFAULT_MAX_COST_USD)):
+                text = query.get(label, [None])[0]
+                if text is None:
+                    numbers[label] = default
+                    continue
+                try:
+                    value = float(text)
+                except ValueError:
+                    value = None
+                if (value is None or value != value
+                        or value in (float("inf"),
+                                     float("-inf"))):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "blackbox://session/sampling "
+                        "?%s= must be a finite number" % label)
+                numbers[label] = value
+            try:
+                summary = self._sampling_summary(
+                    last=query.get("last", [None])[0],
+                    since=query.get("since", [None])[0],
+                    until=query.get("until", [None])[0],
+                    keep_rate=numbers["keep_rate"], seed=seed,
+                    slow_ms=numbers["slow_ms"],
+                    max_cost_usd=numbers["max_cost_usd"])
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = json.dumps(summary, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
                  "text": text}]})

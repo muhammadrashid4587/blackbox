@@ -3575,6 +3575,144 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              query)
 
+    def _read_sampling(self, msg_id, uri, server=None):
+        response = (server or self.server).handle_message(
+            _request(msg_id, "resources/read", {"uri": uri}))
+        self.assertNotIn("error", response, uri)
+        content = response["result"]["contents"][0]
+        self.assertEqual(content["uri"], uri)
+        self.assertEqual(content["mimeType"], "application/json")
+        return json.loads(content["text"])
+
+    def test_sampling_resource_matches_tool_and_prompt(self):
+        self._init()
+        base = "blackbox://session/sampling"
+        # Four steps, no trigger, as in the tool test: seed 0
+        # keeps steps 2 and 3.
+        _call(self.server, 2, "blackbox_record",
+              {"type": "model_call",
+               "payload": {"model": "gpt-5", "prompt": "hi"},
+               "tokens": 100})
+        _call(self.server, 3, "blackbox_record",
+              {"type": "tool_call",
+               "payload": {"tool": "search",
+                           "args": {"query": "mcp"}}})
+        _call(self.server, 4, "blackbox_record",
+              {"type": "tool_call",
+               "payload": {"tool": "fetch",
+                           "args": {"url": "https://example.com"}}})
+        _call(self.server, 5, "blackbox_record",
+              {"type": "tool_result",
+               "payload": {"tool": "fetch", "result": "ok"}})
+        result = self._read_sampling(6, base)
+        # The resource, the tool and the prompt always agree.
+        self.assertEqual(result, self._call_sampling(7, {}))
+        self.assertEqual(result["decision"], "sampled")
+        self.assertEqual(result["kept_seqs"], [2, 3])
+        self.assertEqual(result["dropped_seqs"], [0, 1])
+        self.assertEqual(result["parent_gaps"], 1)
+        self.assertIsNone(result["total_cost_usd"])
+        prompt = self.server.handle_message(
+            _request(8, "prompts/get",
+                     {"name": "summarize_sampling"}))
+        text = prompt["result"]["messages"][0]["content"]["text"]
+        self.assertIn("Decision: sampled", text)
+        self.assertIn("Kept 2 of 4 spans, 2 sampled out", text)
+        # Decision parameters ride in the query string, under
+        # the snake_case names, and name themselves back.
+        result = self._read_sampling(
+            9, base + "?keep_rate=1&seed=7&slow_ms=123456"
+                      "&max_cost_usd=100")
+        self.assertEqual(
+            result,
+            self._call_sampling(
+                10, {"keepRate": 1, "seed": 7, "slowMs": 123456,
+                     "maxCostUsd": 100}))
+        self.assertEqual(result["kept_seqs"], [0, 1, 2, 3])
+        self.assertEqual(result["seed"], 7)
+        self.assertEqual(result["slow_ms"], 123456.0)
+
+    def test_sampling_resource_window_empty_and_db_store(self):
+        self._init()
+        base = "blackbox://session/sampling"
+        # An empty log is a zeroed decision, not an error.
+        result = self._read_sampling(2, base)
+        self.assertEqual(result["total_spans"], 0)
+        self.assertEqual(result["kept_seqs"], [])
+        self.assertEqual(result["dropped_by_label"], {})
+        # The seeded log's minute-long steps are slow spans,
+        # so a trigger keeps the whole trace; a window plus
+        # a slow threshold above them samples it down, like
+        # the tool and the prompt.
+        self._seed_query_log()
+        result = self._read_sampling(3, base)
+        self.assertEqual(result["decision"], "kept_all")
+        self.assertIn("slow_span", result["reasons"])
+        result = self._read_sampling(
+            4, base + "?since=" + self._t0 + "&until=" + self._t1
+                      + "&slow_ms=123456")
+        self.assertEqual(
+            result,
+            self._call_sampling(
+                5, {"since": self._t0, "until": self._t1,
+                    "slowMs": 123456}))
+        self.assertEqual(result["decision"], "sampled")
+        self.assertEqual(result["total_spans"], 2)
+        self.assertEqual(
+            self._read_sampling(
+                6, base + "?until=2020-01-01T00:00:00Z")
+            ["total_spans"], 0)
+        self.assertEqual(
+            self._read_sampling(7, base + "?last=30m")
+            ["total_spans"], 0)
+        self.assertEqual(
+            self._read_sampling(8, base + "?last=2h")["decision"],
+            "kept_all")
+        # A .db session decides the same way.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path,
+                           task="mcp sampling resource db")
+        try:
+            server.handle_message(_request(
+                1, "initialize", {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            server.recorder.record(
+                "tool_result", {"tool": "search",
+                                "error": "upstream 500"})
+            result = self._read_sampling(2, base, server=server)
+            self.assertEqual(result["decision"], "kept_all")
+            self.assertEqual(result["kept_seqs"], [0, 1])
+        finally:
+            server.close()
+
+    def test_sampling_resource_rejects_bad_query(self):
+        self._init()
+        base = "blackbox://session/sampling"
+        # Empty session: bad decision parameters are still
+        # rejected, like the tool and the prompt.
+        for query in ("?keep_rate=0", "?keep_rate=1.5",
+                      "?keep_rate=", "?keep_rate=nan",
+                      "?keep_rate=inf", "?seed=1.5", "?seed=",
+                      "?seed=abc", "?slow_ms=", "?slow_ms=inf",
+                      "?max_cost_usd=nan", "?max_cost_usd=abc",
+                      "?since=not-a-time", "?since=",
+                      "?since=2026-11-24T11:00:00",
+                      "?last=10m&since=2026-11-24T01:00:00Z",
+                      "?last=10", "?last="):
+            response = self.server.handle_message(
+                _request(2, "resources/read",
+                         {"uri": base + query}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             query)
+        self._seed_query_log()
+        response = self.server.handle_message(
+            _request(3, "resources/read",
+                     {"uri": base + "?since=" + self._t2
+                             + "&until=" + self._t0}))
+        self.assertEqual(response["error"]["code"], -32602)
+
     def test_initialize_advertises_resources_and_prompts(self):
         response = self._init()
         capabilities = response["result"]["capabilities"]
@@ -3601,7 +3739,8 @@ class MCPServerTest(unittest.TestCase):
                                 "blackbox://session/metrics",
                                 "blackbox://session/otel",
                                 "blackbox://session/tail-sample",
-                                "blackbox://session/anomalies"])
+                                "blackbox://session/anomalies",
+                                "blackbox://session/sampling"])
         for resource in response["result"]["resources"]:
             self.assertIn("mimeType", resource)
 

@@ -589,10 +589,11 @@ read-only, it removes or changes nothing), and
 JSON — kept vs sampled-out spans, which triggers fired,
 parent gaps, the kept and sampled-out step numbers, and a
 per-model / per-type breakdown of the sampled-out spans —
-the same decision the `summarize_sampling` prompt lists,
+the same decision the `summarize_sampling` prompt lists and
+the `blackbox://session/sampling` resource serves,
 through the shared `_sampling_summary` over
-`tail_sample_records`, so the tool and the prompt always
-agree; with optional `keepRate` (default 0.5), `seed`
+`tail_sample_records`, so the tool, the resource and the
+prompt always agree; with optional `keepRate` (default 0.5), `seed`
 (default 0, so the choice is reproducible rather than the
 CLI's random default, like the prompt), `slowMs` (default
 5000) and `maxCostUsd` (default 1.0) as the decision
@@ -611,7 +612,7 @@ the tool-call analogue of the CLI's exit code 2; works on
 `.jsonl` logs and `.db` stores, read-only, it removes or
 changes nothing; not `blackbox_sample`, which asks the
 client for an LLM completion).
-The session is also readable as thirteen resources:
+The session is also readable as fourteen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
 query string too, e.g.
@@ -887,6 +888,33 @@ window is an empty findings list, not an error. A bad
 bound, a reversed window, or `?last=` combined with
 `?since=` / `?until=` is an error. Works on `.jsonl`
 logs and `.db` stores, read-only.
+A fourteenth resource, `blackbox://session/sampling`,
+serves the session's tail-sampling decision as JSON —
+kept vs sampled-out spans, which triggers fired, parent
+gaps, the kept and sampled-out step numbers, and a
+per-model / per-type breakdown of the sampled-out spans
+— the same decision the `blackbox_sampling` tool returns
+and the `summarize_sampling` prompt lists, through the
+shared `_sampling_summary`, so the resource, the tool
+and the prompt always agree. `?keep_rate=` (default
+0.5), `?seed=` (default 0, so the choice is reproducible
+rather than the CLI's random default, like the prompt),
+`?slow_ms=` (default 5000) and `?max_cost_usd=` (default
+1.0) are the decision parameters, and the same
+`--since` / `--until` / `--last` window as `blackbox
+tail-sample` rides in the query string too, e.g.
+`blackbox://session/sampling?since=2026-11-24T01:00:00Z
+&until=2026-11-24T02:00:00Z`, narrowing the session
+before the decision so the triggers are judged on the
+windowed steps only; an empty session or window is a
+zeroed decision, not an error, and an unpriced session
+costs `None`, never a guessed number. The decision
+describes an export only: sampled-out spans are still in
+the log. A `?keep_rate=` outside (0, 1], a `?seed=` that
+is not an integer, a decision parameter that is not a
+finite number, a bad bound, a reversed window, or
+`?last=` combined with `?since=` / `?until=` is an error.
+Works on `.jsonl` logs and `.db` stores, read-only.
 A second resource template, `blackbox://session/trace/{seq}`,
 exposes one branch of the session's causal trace: the subtree
 rooted at step seq — the same node the
@@ -4696,9 +4724,39 @@ and `max_records` counts printed steps, not skipped ones.
   or a wrongly typed argument is an error. Works
   on `.jsonl` logs and `.db` stores, done
   (v0.163.0).
-  Next: the next parity gap the code shows — e.g.
-  a `blackbox://session/sampling` resource over
-  the same decision.
+- MCP sampling resource: a fourteenth resource,
+  `blackbox://session/sampling`, serves the
+  session's tail-sampling decision as JSON — kept
+  vs sampled-out spans, which triggers fired,
+  parent gaps, the kept and sampled-out step
+  numbers, and a per-model / per-type breakdown of
+  the sampled-out spans — the same decision the
+  `blackbox_sampling` tool (v0.163.0) returns and
+  the `summarize_sampling` prompt lists, through
+  the shared `_sampling_summary`, so the resource,
+  the tool and the prompt always agree; the last
+  report that had a tool and a prompt but no
+  resource. `?keep_rate=` (default 0.5), `?seed=`
+  (default 0, so the choice is reproducible rather
+  than the CLI's random default, like the prompt),
+  `?slow_ms=` (default 5000) and `?max_cost_usd=`
+  (default 1.0) are the decision parameters in the
+  query string, and the same `--since` / `--until`
+  / `--last` window as `blackbox tail-sample`
+  rides there too, narrowing the session before
+  the decision so the triggers are judged on the
+  windowed steps only; an empty session or window
+  is a zeroed decision, not an error, and an
+  unpriced session costs `None`, never a guessed
+  number. The decision describes an export only:
+  sampled-out spans are still in the log. A
+  `?keep_rate=` outside (0, 1], a `?seed=` that is
+  not an integer, a decision parameter that is not
+  a finite number, a bad bound, a reversed window,
+  or `?last=` combined with `?since=` / `?until=`
+  is an error. Works on `.jsonl` logs and `.db`
+  stores, done (v0.164.0).
+  Next: the next parity gap the code shows.
 
 ## Layout
 

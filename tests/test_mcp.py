@@ -872,6 +872,76 @@ class MCPServerTest(unittest.TestCase):
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
 
+    def test_errors_tool_limit_bounds_groups_like_the_prompt(self):
+        # 'limit' is the summarize_errors prompt's bound on the
+        # tool, the resource and the templates too, through the
+        # shared limit_errors: newest groups, total count kept,
+        # omitted groups reported.
+        self._init()
+        self._seed_error_log()
+        result = self._errors(2, {"limit": 2})
+        self.assertEqual(result["errors"], 4)
+        self.assertEqual(len(result["groups"]), 2)
+        self.assertEqual(result["error_seqs"], [4, 5, 6])
+        self.assertEqual(result["limit"], 2)
+        self.assertEqual(result["groups_total"], 3)
+        self.assertEqual(result["groups_omitted"], 1)
+        self.assertEqual(result["errors_omitted"], 1)
+        from blackbox.aggregates import (errors_slice,
+                                         limit_errors,
+                                         session_errors)
+        self.assertEqual(result, limit_errors(
+            session_errors(load_records(self.path)), 2))
+        for uri in ("blackbox://session/errors?limit=2",):
+            response = self.server.handle_message(
+                _request(3, "resources/read", {"uri": uri}))
+            self.assertEqual(
+                json.loads(
+                    response["result"]["contents"][0]["text"]),
+                result)
+        # A slice under the bound, on the tool and the template.
+        sliced = self._errors(4, {"type": "tool_result",
+                                  "limit": 1})
+        self.assertEqual(sliced, limit_errors(errors_slice(
+            session_errors(load_records(self.path)),
+            "type", "tool_result"), 1))
+        response = self.server.handle_message(
+            _request(5, "resources/read",
+                     {"uri": "blackbox://session/errors/type/"
+                             "tool_result?limit=1"}))
+        self.assertEqual(
+            json.loads(response["result"]["contents"][0]["text"]),
+            sliced)
+        # The prompt's lines are the same bounded report.
+        lines = self.server._error_lines(limit=2)
+        self.assertIn("4 error steps in 3 groups:", lines)
+        self.assertIn("... and 1 more error steps in 1 more "
+                      "groups", lines)
+        # Unbounded by default, as before.
+        self.assertNotIn("limit", self._errors(6, {}))
+
+    def test_errors_limit_rejects_bad_values_everywhere(self):
+        self._init()
+        self._seed_error_log()
+        for bad in (0, -1, True, "2", 2.5):
+            response = _call(self.server, 2, "blackbox_errors",
+                             {"limit": bad})
+            self.assertEqual(response["error"]["code"], -32602, bad)
+        for uri in ("blackbox://session/errors?limit=0",
+                    "blackbox://session/errors?limit=-1",
+                    "blackbox://session/errors?limit=abc",
+                    "blackbox://session/errors?limit=2.5",
+                    "blackbox://session/errors?limit=",
+                    "blackbox://session/errors/tool/fetch"
+                    "?limit=abc",
+                    "blackbox://session/errors/model/other-model"
+                    "?limit=0",
+                    "blackbox://session/errors/type/tool_result"
+                    "?limit="):
+            response = self.server.handle_message(
+                _request(3, "resources/read", {"uri": uri}))
+            self.assertEqual(response["error"]["code"], -32602, uri)
+
     def _aggregates(self, msg_id, arguments):
         response = _call(self.server, msg_id, "blackbox_aggregates",
                          arguments)

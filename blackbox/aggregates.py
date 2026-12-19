@@ -413,6 +413,40 @@ def errors_slice(data, kind, name):
                 seq for group in groups for seq in group["seqs"])}
 
 
+def limit_errors(data, limit):
+    """Bound grouped errors to the newest `limit` groups.
+
+    The same bound the summarize_errors prompt applies (its
+    `limit` argument, default 10 groups), shared so the prompt,
+    `blackbox errors --limit`, the blackbox_errors tool's
+    `limit` argument and the errors resource's `?limit=` always
+    agree on which groups are shown. Groups are already newest
+    first, so the kept groups are the first `limit`. The result
+    keeps the total `errors` count and adds `limit`,
+    `groups_total`, `groups_omitted` and `errors_omitted`, so a
+    bounded result never claims the session was cleaner than it
+    is; `error_seqs` narrows to the kept groups' step numbers,
+    in log order. Works on a whole-session dict and on an
+    `errors_slice` dict alike (the slice's kind/name entry is
+    kept). A limit that is not a positive integer raises
+    ValueError, the prompt's rule. Read-only.
+    """
+    if (isinstance(limit, bool) or not isinstance(limit, int)
+            or limit < 1):
+        raise ValueError("limit must be a positive integer")
+    groups = data["groups"][:limit]
+    shown = sum(group["count"] for group in groups)
+    result = dict(data)
+    result["groups"] = groups
+    result["error_seqs"] = sorted(
+        seq for group in groups for seq in group["seqs"])
+    result["limit"] = limit
+    result["groups_total"] = len(data["groups"])
+    result["groups_omitted"] = len(data["groups"]) - len(groups)
+    result["errors_omitted"] = data["errors"] - shown
+    return result
+
+
 def format_cost_totals(totals):
     """A cost totals dict as a short human-readable report.
 
@@ -504,13 +538,17 @@ def format_errors(data):
     The same report `errors_log` prints: the error count and how
     many groups, then each group — type, tool and model with its
     count and step numbers, newest first — in the same order
-    `session_errors` returns them. A session with no errors says
-    so instead of printing an empty list. Returns the report as
-    one string."""
+    `session_errors` returns them. A `limit_errors` result
+    reports the total group count and ends with how many error
+    steps in how many more groups were left out, the same line
+    the summarize_errors prompt prints. A session with no errors
+    says so instead of printing an empty list. Returns the
+    report as one string."""
     if not data["errors"]:
         return "No error steps recorded yet."
     lines = ["%d error steps in %d groups:"
-             % (data["errors"], len(data["groups"]))]
+             % (data["errors"],
+                data.get("groups_total", len(data["groups"])))]
     for group in data["groups"]:
         name = group["type"]
         if group["tool"]:
@@ -521,12 +559,16 @@ def format_errors(data):
                      % (name, group["count"],
                         "s" if group["count"] != 1 else "",
                         ", ".join(str(s) for s in group["seqs"])))
+    if data.get("groups_omitted"):
+        lines.append("  ... and %d more error steps in %d more "
+                     "groups" % (data["errors_omitted"],
+                                 data["groups_omitted"]))
     return "\n".join(lines)
 
 
 def errors_log(path, as_json=False, last=None, since=None,
                until=None, type=None, tool=None, model=None,
-               now=None):
+               limit=None, now=None):
     """Compute a log's error steps and print them.
 
     --json prints the errors dict as JSON; otherwise a short
@@ -556,7 +598,13 @@ def errors_log(path, as_json=False, last=None, since=None,
     the name with the empty groups, not an error, the same rule
     as the templates. The summary and checkpoint records are
     kept, so `sampled_out` and `compacted_count` still describe
-    the whole log. Returns the errors dict, or the one slice
+    the whole log. limit bounds the report to the newest that
+    many groups — the same bound the summarize_errors prompt's
+    `limit` argument applies, through the shared `limit_errors`
+    — keeping the total error count and reporting how many
+    groups were omitted; without it every group is printed, as
+    before. A limit that is not a positive integer raises
+    ValueError. Returns the errors dict, or the one slice
     dict when type, tool or model is given."""
     filters = [(kind, name) for kind, name in
                (("type", type), ("tool", tool), ("model", model))
@@ -587,12 +635,16 @@ def errors_log(path, as_json=False, last=None, since=None,
     data = session_errors(records)
     if kind is not None:
         result = errors_slice(data, kind, name)
+        if limit is not None:
+            result = limit_errors(result, limit)
         if as_json:
             print(json.dumps(result, indent=2, sort_keys=True))
             return result
         print("error steps for %s %s:" % (kind, name))
         print(format_errors(result))
         return result
+    if limit is not None:
+        data = limit_errors(data, limit)
     if as_json:
         print(json.dumps(data, indent=2, sort_keys=True))
         return data

@@ -15,6 +15,7 @@ from blackbox.aggregates import (aggregates_log, cost_slice,
                                   cost_totals, cost_totals_log,
                                   errors_log, errors_slice,
                                   format_cost_slice, format_errors,
+                                  limit_errors,
                                   session_aggregates, session_errors)
 
 
@@ -402,6 +403,41 @@ class SessionErrorsTest(unittest.TestCase):
         data = session_errors([])
         self.assertEqual(data, {"errors": 0, "groups": [],
                                 "error_seqs": []})
+
+    def test_limit_keeps_newest_groups_and_reports_omitted(self):
+        # The summarize_errors prompt's limit bound, shared:
+        # newest groups kept, total error count kept, omitted
+        # groups/errors reported, error_seqs narrowed to the
+        # kept groups in log order.
+        data = limit_errors(session_errors(self.records), 2)
+        self.assertEqual(data["errors"], 4)
+        self.assertEqual([g["type"] for g in data["groups"]],
+                         ["model_call", "tool_result"])
+        self.assertEqual(data["groups"][1]["tool"], "fetch")
+        self.assertEqual(data["error_seqs"], [4, 5, 6])
+        self.assertEqual(data["limit"], 2)
+        self.assertEqual(data["groups_total"], 3)
+        self.assertEqual(data["groups_omitted"], 1)
+        self.assertEqual(data["errors_omitted"], 1)
+        text = format_errors(data)
+        self.assertIn("4 error steps in 3 groups:", text)
+        self.assertIn("  ... and 1 more error steps in 1 more "
+                      "groups", text)
+        self.assertNotIn("search", text)
+
+    def test_limit_at_or_above_group_count_omits_nothing(self):
+        data = limit_errors(session_errors(self.records), 10)
+        self.assertEqual(len(data["groups"]), 3)
+        self.assertEqual(data["error_seqs"], [2, 4, 5, 6])
+        self.assertEqual(data["groups_omitted"], 0)
+        self.assertEqual(data["errors_omitted"], 0)
+        self.assertNotIn("more error steps", format_errors(data))
+
+    def test_limit_rejects_non_positive_and_wrong_types(self):
+        data = session_errors(self.records)
+        for bad in (0, -1, True, "2", 2.0, None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                limit_errors(data, bad)
 
 
 class CostTotalsLogTest(unittest.TestCase):
@@ -1095,6 +1131,50 @@ class ErrorsLogTest(unittest.TestCase):
             self.assertEqual(main(["errors", self.path, "--json"]), 0)
         data = json.loads(out.getvalue())
         self.assertEqual(data["errors"], 4)
+
+    def test_errors_limit_bounds_groups_like_the_prompt(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            data = errors_log(self.path, limit=1)
+        self.assertEqual(data["errors"], 4)
+        self.assertEqual(len(data["groups"]), 1)
+        self.assertEqual(data["error_seqs"], [5])
+        self.assertEqual(data["groups_total"], 3)
+        self.assertEqual(data["groups_omitted"], 2)
+        self.assertEqual(data["errors_omitted"], 3)
+        text = out.getvalue()
+        self.assertIn("4 error steps in 3 groups:", text)
+        self.assertIn("  ... and 3 more error steps in 2 more "
+                      "groups", text)
+        self.assertNotIn("fetch", text)
+        # JSON carries the same bounded dict, and a slice keeps
+        # its kind entry under the bound.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = errors_log(self.path, type="tool_result",
+                                limit=1, as_json=True)
+        self.assertEqual(json.loads(out.getvalue()), result)
+        self.assertEqual(result["type"], "tool_result")
+        self.assertEqual(result["errors"], 3)
+        self.assertEqual(result["error_seqs"], [3, 4])
+        self.assertEqual(result["groups_omitted"], 1)
+        for bad in (0, -2, True, "1"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                errors_log(self.path, limit=bad)
+
+    def test_cli_errors_limit(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["errors", self.path, "--limit", "2"]), 0)
+        self.assertIn("4 error steps in 3 groups:", out.getvalue())
+        self.assertIn("... and 1 more error steps in 1 more groups",
+                      out.getvalue())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main(["errors", self.path, "--limit", "0"]), 2)
+            self.assertEqual(
+                main(["errors", self.path, "--limit", "-1"]), 2)
 
     def test_cli_errors_bad_window_exits_2(self):
         # A bad --last value, a reversed window, and --last

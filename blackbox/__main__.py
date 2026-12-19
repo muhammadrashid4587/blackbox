@@ -777,6 +777,14 @@ def main(argv=None):
                           "this ISO timestamp (with a timezone, e.g. "
                           "2026-11-24T01:00:00Z; the same window as "
                           "query --until)")
+    p_errors.add_argument("--limit", type=int, default=None,
+                          help="print only the newest this many "
+                          "error groups — the same bound the "
+                          "summarize_errors prompt's limit argument "
+                          "applies (default 10 there; unbounded "
+                          "here), keeping the total error count "
+                          "and reporting how many groups were "
+                          "omitted; must be a positive integer")
 
     p_compact = sub.add_parser(
         "compact", help="retention: drop old records and anchor them "
@@ -1275,12 +1283,14 @@ def main(argv=None):
             errors_log(args.logfile, as_json=args.as_json,
                        last=args.last, since=args.since,
                        until=args.until, type=args.type,
-                       tool=args.tool, model=args.model)
+                       tool=args.tool, model=args.model,
+                       limit=args.limit)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
             # --since after --until, --last combined with --since /
             # --until, a type, tool or model the session does not
-            # have, or more than one of --type / --tool / --model.
+            # have, more than one of --type / --tool / --model, or a
+            # --limit that is not a positive integer.
             print("errors: %s" % exc, file=sys.stderr)
             return 2
         return 0

@@ -837,7 +837,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import __version__
 from .aggregates import (_window_records, cost_slice, cost_totals,
                         errors_slice, format_aggregates,
-                        format_cost_slice, session_aggregates,
+                        format_cost_slice, format_errors,
+                        limit_errors, session_aggregates,
                         session_errors)
 from .compact import (compact_log, format_retention,
                       format_retention_projection, retention_slice,
@@ -1223,7 +1224,11 @@ TOOLS = [
                         "--tool` / `--model` prints (at most one of "
                         "'type' / 'tool' / 'model'); with 'since' / "
                         "'until' / 'last' only the steps in that "
-                        "window."),
+                        "window; with 'limit' only the newest that "
+                        "many groups, the same bound the "
+                        "summarize_errors prompt's limit argument "
+                        "applies, keeping the total error count and "
+                        "reporting how many groups were omitted."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1255,6 +1260,14 @@ TOOLS = [
                                         "long, a duration like 10m — "
                                         "cannot be combined with since "
                                         "or until"},
+                "limit": {"type": "integer",
+                          "description": "Only the newest this many "
+                                         "error groups, a positive "
+                                         "integer — the same bound "
+                                         "the summarize_errors "
+                                         "prompt's limit argument "
+                                         "applies (default 10 there; "
+                                         "unbounded here)"},
             },
         },
     },
@@ -2701,7 +2714,14 @@ RESOURCES = [
                         "more than one of the three filters, a "
                         "bad bound, a reversed window, or --last "
                         "combined with --since / --until is an "
-                        "error."),
+                        "error. With `?limit=` only the newest "
+                        "that many groups are returned — the same "
+                        "bound the summarize_errors prompt's "
+                        "limit argument applies, through the "
+                        "shared `limit_errors` — keeping the "
+                        "total error count and reporting how "
+                        "many groups were omitted; a limit that "
+                        "is not a positive integer is an error."),
         "mimeType": "application/json",
     },
     {
@@ -3324,7 +3344,11 @@ RESOURCE_TEMPLATES = [
                         "?since=2026-11-24T01:00:00Z, and narrows "
                         "the session before the errors are grouped; "
                         "a bad bound, a reversed window, or --last "
-                        "combined with --since / --until is an error. "
+                        "combined with --since / --until is an error; "
+                        "`?limit=` bounds the groups to the newest "
+                        "that many, the summarize_errors prompt's "
+                        "limit bound, and a limit that is not a "
+                        "positive integer is an error. "
                         "A tool the session does not have, or an "
                         "empty name, is an error; a tool with no "
                         "errors returns the empty groups. Read it by "
@@ -3352,7 +3376,11 @@ RESOURCE_TEMPLATES = [
                         "?since=2026-11-24T01:00:00Z, and narrows "
                         "the session before the errors are grouped; "
                         "a bad bound, a reversed window, or --last "
-                        "combined with --since / --until is an error. "
+                        "combined with --since / --until is an error; "
+                        "`?limit=` bounds the groups to the newest "
+                        "that many, the summarize_errors prompt's "
+                        "limit bound, and a limit that is not a "
+                        "positive integer is an error. "
                         "A model the session does not have, or an "
                         "empty name, is an error; a model with no "
                         "errors returns the empty groups. Read it by "
@@ -3380,7 +3408,11 @@ RESOURCE_TEMPLATES = [
                         "?since=2026-11-24T01:00:00Z, and narrows "
                         "the session before the errors are grouped; "
                         "a bad bound, a reversed window, or --last "
-                        "combined with --since / --until is an error. "
+                        "combined with --since / --until is an error; "
+                        "`?limit=` bounds the groups to the newest "
+                        "that many, the summarize_errors prompt's "
+                        "limit bound, and a limit that is not a "
+                        "positive integer is an error. "
                         "A type the session does not have, or an "
                         "empty name, is an error; a type with no "
                         "errors returns the empty groups. Read it by "
@@ -5891,7 +5923,13 @@ class MCPServer:
         blackbox://session/errors resource, so a window that
         drops every error still leaves a known name with the
         empty groups, not an error; the summary record
-        is never an error step, like the CLI. A bad bound, a
+        is never an error step, like the CLI. With 'limit' only
+        the newest that many groups are returned — the same
+        bound the summarize_errors prompt's limit argument
+        applies (default 10 there; unbounded here), through the
+        shared `limit_errors`, keeping the total error count and
+        reporting how many groups were omitted, like
+        `blackbox errors --limit --json`. A bad bound, a
         reversed window, --last combined with --since / --until,
         or a wrongly typed argument is an INVALID_PARAMS error,
         the tool-call analogue of the CLI's exit code 2.
@@ -5918,6 +5956,12 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS,
                               "blackbox_errors %r must be a string"
                               % flag)
+        limit = arguments.get("limit")
+        if limit is not None and (isinstance(limit, bool)
+                                  or not isinstance(limit, int)
+                                  or limit < 1):
+            return _error(msg_id, INVALID_PARAMS,
+                          "limit must be a positive integer")
         records = load_records(self.log_path)
         kind = name = None
         if filters:
@@ -5945,6 +5989,8 @@ class MCPServer:
         data = session_errors(records)
         if kind is not None:
             data = errors_slice(data, kind, name)
+        if limit is not None:
+            data = limit_errors(data, limit)
         return self._tool_result(msg_id, json.dumps(
             data, indent=2, sort_keys=True))
 
@@ -8292,27 +8338,10 @@ class MCPServer:
         if filters:
             kind, name = filters[0]
             data = errors_slice(data, kind, name)
-        if not data["errors"]:
-            return "No error steps recorded yet."
-        lines = ["%d error steps in %d groups:"
-                 % (data["errors"], len(data["groups"]))]
-        shown = 0
-        for group in data["groups"][:limit]:
-            name = group["type"]
-            if group["tool"]:
-                name += " " + group["tool"]
-            if group["model"]:
-                name += " " + group["model"]
-            lines.append("  %s: %d error%s (seqs %s)"
-                         % (name, group["count"],
-                            "s" if group["count"] != 1 else "",
-                            ", ".join(str(s) for s in group["seqs"])))
-            shown += group["count"]
-        if len(data["groups"]) > limit:
-            lines.append("  ... and %d more error steps in %d more "
-                         "groups" % (data["errors"] - shown,
-                                     len(data["groups"]) - limit))
-        return "\n".join(lines)
+        # The bound and the report are the shared ones, so the
+        # prompt, `blackbox errors --limit`, the blackbox_errors
+        # tool and the errors resource always agree.
+        return format_errors(limit_errors(data, limit))
 
     def _watch_lines(self, after_seq=-1, limit=MAX_WATCH_RECORDS,
                      types=None, errors_only=False, model=None,
@@ -8570,7 +8599,8 @@ class MCPServer:
              "text": text}]})
 
     def _read_errors_slice(self, msg_id, uri, kind, name_text,
-                           since=None, until=None, last=None):
+                           since=None, until=None, last=None,
+                           limit_text=None):
         """One type's, one tool's or one model's error steps, as
         a resource read.
 
@@ -8595,7 +8625,13 @@ class MCPServer:
         a bad bound, a reversed window, or --last combined with
         --since / --until is an error; a type, tool or model
         the session has but with no error steps returns the
-        empty groups.
+        empty groups. With `?limit=` in the query string only
+        the newest that many groups are returned — the same
+        bound the summarize_errors prompt's limit argument
+        applies, through the shared `limit_errors`, keeping the
+        total error count and reporting how many groups were
+        omitted, like the errors resource; a limit that is not
+        a positive integer is an error.
         """
         name = unquote(name_text)
         if not name:
@@ -8635,6 +8671,13 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         data = session_errors(records)
         result = errors_slice(data, kind, name)
+        if limit_text is not None:
+            try:
+                result = limit_errors(result, int(limit_text))
+            except ValueError:
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "limit must be a positive integer")
         text = json.dumps(result, indent=2, sort_keys=True)
         return _result(msg_id, {"contents": [
             {"uri": uri, "mimeType": "application/json",
@@ -9578,6 +9621,20 @@ class MCPServer:
             data = session_errors(records)
             if kind is not None:
                 data = errors_slice(data, kind, name)
+            # ?limit= bounds the groups to the newest that many
+            # — the summarize_errors prompt's limit bound,
+            # through the shared limit_errors, keeping the total
+            # error count and reporting the omitted groups
+            # (keep_blank_values above, so an empty ?limit= is
+            # seen and rejected, not ignored).
+            limit_text = query.get("limit", [None])[0]
+            if limit_text is not None:
+                try:
+                    data = limit_errors(data, int(limit_text))
+                except ValueError:
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "limit must be a positive integer")
             text = json.dumps(data, indent=2, sort_keys=True)
             return _result(msg_id, {"contents": [
                 {"uri": uri, "mimeType": "application/json",
@@ -9600,12 +9657,13 @@ class MCPServer:
             name_part, _, query_text = uri.partition("?")
             tool_text = name_part[
                 len("blackbox://session/errors/tool/"):]
-            query = parse_qs(query_text)
+            query = parse_qs(query_text, keep_blank_values=True)
             return self._read_errors_slice(
                 msg_id, uri, "tool", tool_text,
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],
-                last=query.get("last", [None])[0])
+                last=query.get("last", [None])[0],
+                limit_text=query.get("limit", [None])[0])
         if uri.startswith("blackbox://session/errors/model/"):
             # The resource template
             # blackbox://session/errors/model/{model}: the grouped
@@ -9624,12 +9682,13 @@ class MCPServer:
             name_part, _, query_text = uri.partition("?")
             model_text = name_part[
                 len("blackbox://session/errors/model/"):]
-            query = parse_qs(query_text)
+            query = parse_qs(query_text, keep_blank_values=True)
             return self._read_errors_slice(
                 msg_id, uri, "model", model_text,
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],
-                last=query.get("last", [None])[0])
+                last=query.get("last", [None])[0],
+                limit_text=query.get("limit", [None])[0])
         if uri.startswith("blackbox://session/errors/type/"):
             # The resource template
             # blackbox://session/errors/type/{type}: the grouped
@@ -9647,12 +9706,13 @@ class MCPServer:
             name_part, _, query_text = uri.partition("?")
             type_text = name_part[
                 len("blackbox://session/errors/type/"):]
-            query = parse_qs(query_text)
+            query = parse_qs(query_text, keep_blank_values=True)
             return self._read_errors_slice(
                 msg_id, uri, "type", type_text,
                 since=query.get("since", [None])[0],
                 until=query.get("until", [None])[0],
-                last=query.get("last", [None])[0])
+                last=query.get("last", [None])[0],
+                limit_text=query.get("limit", [None])[0])
         if (uri == "blackbox://session/trace"
                 or uri.startswith("blackbox://session/trace?")):
             # The --since / --until / --last window rides in the

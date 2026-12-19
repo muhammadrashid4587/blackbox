@@ -305,9 +305,16 @@ INVALID_PARAMS error and a known name with no errors returns
 the empty groups — with `since` /
 `until` / `last`
 only the steps in that window, the same window as `blackbox
-errors`; a session with no errors returns the empty groups, not an
+errors`; with `limit` only the newest that many groups — the
+same bound the `summarize_errors` prompt's `limit` argument
+applies (default 10 there; unbounded here), through the shared
+`limit_errors`, keeping the total error count and reporting
+`groups_total`, `groups_omitted` and `errors_omitted`, with
+`error_seqs` narrowed to the kept groups; a session with no
+errors returns the empty groups, not an
 error; a bad bound, a reversed window, `--last` combined with
-`--since` / `--until`, or a wrongly typed argument is an
+`--since` / `--until`, a limit that is not a positive integer,
+or a wrongly typed argument is an
 INVALID_PARAMS error, the tool-call analogue of the CLI's exit
 code 2), and `blackbox_trace` (one step's full record as JSON — the record for step `seq`, the same record the
 `blackbox://session/record/{seq}` template serves, so the tool
@@ -869,12 +876,18 @@ argument returns and the `summarize_errors` prompt's `type` /
 `errors_slice`; the name is checked against the whole session
 before the window, so a window that drops every error still
 leaves a known type, tool or model with the empty groups, and a
-known name with no error steps returns the empty groups. A type,
+known name with no error steps returns the empty groups. With
+`?limit=` only the newest that many groups are returned — the
+same bound the `summarize_errors` prompt's `limit` argument
+applies, through the shared `limit_errors`, keeping the total
+error count and reporting how many groups were omitted; the
+errors templates take the same `?limit=` after the name. A type,
 tool or model the session does not have (the summary record is
 not a step, so its type and its session model do not count), an
 empty `?type=` / `?tool=` / `?model=`, more than one of the
-three filters, a bad bound, a reversed window, or `--last`
-combined with `--since` / `--until` is an error), and
+three filters, a bad bound, a reversed window, `--last`
+combined with `--since` / `--until`, or a limit that is not a
+positive integer is an error), and
 `blackbox://session/trace` (the reconstructed causal trace as
 JSON — step count, span-type breakdown, the slowest steps, error
 steps, parent gaps, and the parent-child tree, the same trace
@@ -2005,8 +2018,18 @@ drops every error still leaves a known name with the empty
 groups, and a known tool or model with no error steps prints
 the empty groups. A name the session does not have, an empty
 name, or more than one filter is an error, exit code 2.
+`--limit N` prints only the newest N groups — the same bound
+the `summarize_errors` prompt's `limit` argument applies
+(default 10 there; unbounded here), through the shared
+`limit_errors` — keeping the total error count in the header
+and ending with how many more error steps in how many more
+groups were left out; `--json` carries the same bounded dict
+(`limit`, `groups_total`, `groups_omitted`, `errors_omitted`,
+`error_seqs` narrowed to the kept groups), and a limit that is
+not a positive integer is an error, exit code 2.
 `session_errors` is the same computation as a pure function over a
-list of records, read-only.
+list of records, read-only, and `limit_errors` bounds its
+result the same way.
 
 **Live tail.** `python -m blackbox watch data/run.jsonl` follows a
 live log and prints each new step as it lands, in the same format as
@@ -5215,10 +5238,25 @@ and `max_records` counts printed steps, not skipped ones.
   `until`, or a wrongly typed argument is an
   INVALID_PARAMS error. Works on `.jsonl` logs and
   `.db` stores, done (v0.175.0).
+- Errors limit parity: the `summarize_errors` prompt's
+  `limit` bound (default 10 groups) now has its counterpart
+  on every other errors surface — `blackbox errors
+  --limit N`, the `blackbox_errors` tool's `limit`
+  argument, the `blackbox://session/errors` resource's
+  `?limit=` and the errors templates' `?limit=` — through
+  the shared `limit_errors` in aggregates.py, so all of
+  them keep the newest N groups, keep the total error
+  count, and report `groups_total` / `groups_omitted` /
+  `errors_omitted` instead of claiming the session was
+  cleaner than it is; the prompt's lines now come from
+  the same `format_errors(limit_errors(...))` report the
+  CLI prints. Unbounded by default everywhere except the
+  prompt, as before; a limit that is not a positive
+  integer is an error (CLI exit 2, INVALID_PARAMS on the
+  tool and resource). Works on `.jsonl` logs and `.db`
+  stores, done (v0.176.0).
   Next: re-scan the tool / resource / prompt parity
-  table for the next gap the code shows (the
-  `summarize_errors` prompt's `limit` bound has no
-  counterpart on the errors tool, resource or CLI).
+  table for the next gap the code shows.
 
 ## Layout
 

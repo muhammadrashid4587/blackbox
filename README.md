@@ -205,8 +205,13 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes twenty-three tools: `blackbox_record` (append one step — same
-redaction, hash chain and fsync as the library; with `ts` the step
+exposes twenty-three tools: `blackbox_record` (append one step, or a
+whole run at once with a bulk `steps` array — each step carrying its
+own type, payload, tokens and ts, the same steps `blackbox record
+--stdin` / `--file` reads as a JSON array, validated all-or-nothing
+before any is recorded and never combined with the single-step
+arguments — same redaction, hash chain and fsync as the library; with
+`ts` the step
 carries that timestamp instead of now, the same `--ts` `blackbox
 record` takes, normalised to UTC, and a timestamp that does not
 parse or carries no timezone is an INVALID_PARAMS error with nothing
@@ -5091,10 +5096,28 @@ and `max_records` counts printed steps, not skipped ones.
   rejected for a bad `ts` renames nothing either — the
   previous names are restored. Works on `.jsonl` logs and
   `.db` stores, done (v0.172.0).
+- MCP record bulk steps argument: `blackbox_record` takes an
+  optional `steps` array — a whole run in one call, each step
+  carrying its own type, payload, tokens and ts, the same
+  bulk steps `blackbox record --stdin` / `--file` reads as a
+  JSON array (the re-scan after the task/model arguments,
+  v0.172.0, found bulk recording was the remaining
+  record-side gap: an MCP client logging a finished run
+  needed one call per step). Every step is validated before
+  any is recorded, so an empty or wrongly typed array, a
+  non-object step, a reserved type (`summary` /
+  `checkpoint`), a non-object payload, bad tokens (negative,
+  boolean, or a split with non-integer values) or a bad
+  timestamp is an INVALID_PARAMS error with nothing recorded
+  and nothing renamed — the CLI's all-or-nothing rule;
+  `steps` cannot be combined with the single-step `type` /
+  `payload` / `tokens` / `ts`, while `task` / `model` still
+  name the session for the batch, like the CLI bulk flags.
+  The result line is the CLI's (`recorded N steps (seqs
+  A-B)`). Works on `.jsonl` logs and `.db` stores, done
+  (v0.173.0).
   Next: re-scan the tool / resource / prompt parity
-  table for the next gap the code shows (bulk
-  `record --stdin` / `--file` is the remaining
-  record-side gap).
+  table for the next gap the code shows.
 
 ## Layout
 
@@ -5235,5 +5258,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1092 tests, all passing
+tests/            1095 tests, all passing
 ```

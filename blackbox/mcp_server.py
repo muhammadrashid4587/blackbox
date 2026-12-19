@@ -7,10 +7,12 @@ library, like the rest of blackbox.
 The server holds one Recorder open on the configured log and exposes
 twenty-three tools:
 
-    blackbox_record   append one step to the log, with an optional
-                      'ts' timestamp like `blackbox record --ts`
-                      and optional 'task' / 'model' session names
-                      like `blackbox record --task` / `--model`
+    blackbox_record   append one step to the log, or a bulk
+                      'steps' array like `blackbox record --stdin`
+                      / `--file`, with an optional 'ts' timestamp
+                      like `blackbox record --ts` and optional
+                      'task' / 'model' session names like
+                      `blackbox record --task` / `--model`
     blackbox_verify   check the log's hash chain
     blackbox_replay   read the log back as a transcript, like
                       `blackbox replay`, with the same since /
@@ -815,7 +817,7 @@ from .live_export import (DEFAULT_MAX_RETRIES, DEFAULT_OTLP_ENDPOINT,
 from .otel import (MAX_SPAN_WINDOW, SERVICE_NAME, export_otlp,
                    export_otlp_metrics, session_span, span_window)
 from .query import _parse_bound, _record_cost, query_records
-from .recorder import Recorder, _tokens_total
+from .recorder import Recorder, _normalize_ts, _tokens_total
 from .redact import REDACTED
 from .replay import (MAX_SHOW_WINDOW, MAX_TRANSCRIPT_WINDOW, _short,
                     diff_records, format_record, load_records,
@@ -859,10 +861,81 @@ def _error(msg_id, code, message):
             "error": {"code": code, "message": message}}
 
 
+def _validate_bulk_steps(steps):
+    """Validate a `blackbox_record` bulk `steps` array.
+
+    The MCP analogue of the JSON array `blackbox record --stdin` /
+    `--file` reads: each step is {"type": ..., "payload": {...},
+    "tokens": ..., "ts": ...} with payload, tokens and ts optional.
+    Every step is validated before any is recorded, so a bad batch
+    records nothing — the same all-or-nothing rule as the CLI bulk
+    path. Returns the normalised step dicts; raises ValueError with
+    a plain message naming the offending step.
+    """
+    if not isinstance(steps, list) or not steps:
+        raise ValueError("blackbox_record 'steps' must be a "
+                         "non-empty array of step objects")
+    validated = []
+    for index, step in enumerate(steps):
+        where = "steps step %d" % (index + 1)
+        if not isinstance(step, dict):
+            raise ValueError("%s: must be a JSON object" % where)
+        event_type = step.get("type")
+        if (not event_type or not isinstance(event_type, str)
+                or event_type in ("summary", "checkpoint")):
+            raise ValueError("%s: type must name a step type, not "
+                             "'summary' or 'checkpoint'" % where)
+        payload = step.get("payload", {})
+        if not isinstance(payload, dict):
+            raise ValueError("%s: payload must be a JSON object"
+                             % where)
+        tokens = step.get("tokens")
+        if tokens is not None:
+            if isinstance(tokens, bool):
+                raise ValueError("%s: tokens must be an int or an "
+                                 "input/output object" % where)
+            if isinstance(tokens, int):
+                if tokens < 0:
+                    raise ValueError("%s: tokens must not be "
+                                     "negative" % where)
+            elif isinstance(tokens, dict):
+                for key, value in tokens.items():
+                    if (not isinstance(key, str)
+                            or isinstance(value, bool)
+                            or not isinstance(value, int)
+                            or value < 0):
+                        raise ValueError(
+                            "%s: tokens object values must be "
+                            "non-negative ints" % where)
+            else:
+                raise ValueError("%s: tokens must be an int or an "
+                                 "input/output object" % where)
+        ts = step.get("ts")
+        if ts is not None:
+            try:
+                _normalize_ts(ts)
+            except ValueError as exc:
+                raise ValueError("%s: %s" % (where, exc)) from None
+        validated.append({"type": event_type, "payload": payload,
+                          "tokens": tokens, "ts": ts})
+    return validated
+
+
 TOOLS = [
     {
         "name": "blackbox_record",
-        "description": ("Append one agent step to the blackbox log. "
+        "description": ("Append one agent step to the blackbox log, "
+                        "or a whole run at once with 'steps': an "
+                        "array of step objects, each carrying its "
+                        "own type, payload, tokens and ts — the "
+                        "same bulk steps `blackbox record --stdin` "
+                        "/ `--file` reads as a JSON array. Every "
+                        "step is validated before any is recorded, "
+                        "so a bad step, a reserved type, bad tokens "
+                        "or a bad timestamp is an INVALID_PARAMS "
+                        "error and nothing is recorded; 'steps' "
+                        "cannot be combined with the single-step "
+                        "'type' / 'payload' / 'tokens' / 'ts'. "
                         "The payload is redacted before it is hashed or "
                         "written, like every record. With 'ts' the step "
                         "carries that timestamp instead of now — the "
@@ -906,8 +979,33 @@ TOOLS = [
                                          "--model` (default: keep "
                                          "the session's current "
                                          "model)"},
+                "steps": {"type": "array",
+                          "description": "Bulk steps, like the "
+                                         "JSON array `blackbox "
+                                         "record --stdin` / "
+                                         "`--file` reads: each "
+                                         "step carries its own "
+                                         "type and optionally "
+                                         "payload, tokens and ts; "
+                                         "cannot be combined with "
+                                         "the single-step type / "
+                                         "payload / tokens / ts",
+                          "items": {
+                              "type": "object",
+                              "properties": {
+                                  "type": {"type": "string"},
+                                  "payload": {"type": "object"},
+                                  "tokens": {"description":
+                                             "Token count (int) "
+                                             "or input/output "
+                                             "split"},
+                                  "ts": {"type": "string"},
+                              },
+                              "required": ["type"],
+                          }},
             },
-            "required": ["type"],
+            "anyOf": [{"required": ["type"]},
+                      {"required": ["steps"]}],
         },
     },
     {
@@ -5151,6 +5249,59 @@ class MCPServer:
         })
 
     def _tool_record(self, msg_id, arguments):
+        task = arguments.get("task")
+        model = arguments.get("model")
+        for name, value in (("task", task), ("model", model)):
+            if value is not None and (not isinstance(value, str)
+                                      or not value):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_record %r must be a "
+                              "non-empty string" % name)
+        steps = arguments.get("steps")
+        if steps is not None:
+            # Bulk parity with `blackbox record --stdin` / `--file`:
+            # each step carries its own type/payload/tokens/ts, so
+            # the single-step arguments must not be mixed in (task /
+            # model still name the session, like the CLI flags).
+            # Every step is validated before any is recorded, so a
+            # bad batch records nothing and renames nothing.
+            if any(arguments.get(key) is not None
+                   for key in ("type", "payload", "tokens", "ts")):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "blackbox_record 'steps' cannot be combined "
+                    "with 'type', 'payload', 'tokens' or 'ts' — "
+                    "each step carries its own")
+            try:
+                steps = _validate_bulk_steps(steps)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            old_task, old_model = self.recorder.task, self.recorder.model
+            if task is not None:
+                self.recorder.task = task
+            if model is not None:
+                self.recorder.model = model
+            try:
+                seqs = [self.recorder.record(step["type"],
+                                             step["payload"],
+                                             tokens=step["tokens"],
+                                             ts=step["ts"])
+                        for step in steps]
+            except ValueError as exc:
+                self.recorder.task = old_task
+                self.recorder.model = old_model
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            # The CLI bulk result line, sampled-out steps included.
+            seqs = [seq for seq in seqs if seq is not None]
+            if not seqs:
+                text = "recorded 0 steps (all sampled out)"
+            elif len(seqs) == 1:
+                text = "recorded step %d (%s)" % (seqs[0],
+                                                  steps[0]["type"])
+            else:
+                text = ("recorded %d steps (seqs %d-%d)"
+                        % (len(seqs), seqs[0], seqs[-1]))
+            return self._tool_result(msg_id, text)
         event_type = arguments.get("type")
         if not isinstance(event_type, str) or not event_type:
             return _error(msg_id, INVALID_PARAMS,
@@ -5168,14 +5319,6 @@ class MCPServer:
             return _error(msg_id, INVALID_PARAMS,
                           "ts must be an ISO 8601 timestamp string "
                           "with a timezone, e.g. 2026-11-24T01:00:00Z")
-        task = arguments.get("task")
-        model = arguments.get("model")
-        for name, value in (("task", task), ("model", model)):
-            if value is not None and (not isinstance(value, str)
-                                      or not value):
-                return _error(msg_id, INVALID_PARAMS,
-                              "blackbox_record %r must be a "
-                              "non-empty string" % name)
         # --task / --model parity: name the session before the step
         # is recorded, so a model_call with no model of its own is
         # priced against the named model and the summary on close

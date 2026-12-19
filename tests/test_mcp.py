@@ -233,6 +233,112 @@ class MCPServerTest(unittest.TestCase):
         self.assertEqual(records[-1]["payload"]["task"], "mcp test")
         self.assertIsNone(records[-1]["payload"]["model"])
 
+    def test_record_tool_bulk_steps_argument(self):
+        self._init()
+        # The schema advertises steps, like the JSON array
+        # `blackbox record --stdin` / `--file` reads, and no longer
+        # requires the single-step type.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        record = response["result"]["tools"][0]
+        self.assertIn("steps", record["inputSchema"]["properties"])
+        self.assertNotIn("required", record["inputSchema"])
+        response = _call(self.server, 3, "blackbox_record", {
+            "steps": [
+                {"type": "model_call", "payload": {"prompt": "hi"},
+                 "tokens": {"input": 1200, "output": 340},
+                 "ts": "2026-11-24T03:00:00+02:00"},
+                {"type": "tool_call",
+                 "payload": {"tool": "search",
+                             "api_key": "sk-secret-value"}},
+                {"type": "note"},
+            ],
+            "task": "bulk run", "model": "gpt-5"})
+        self.assertFalse(response["result"]["isError"])
+        self.assertEqual(response["result"]["content"][0]["text"],
+                         "recorded 3 steps (seqs 0-2)")
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual([r["type"] for r in records],
+                         ["model_call", "tool_call", "note",
+                          "summary"])
+        # Per-step ts normalised to UTC, payload defaulted,
+        # secrets redacted, and task/model named the session for
+        # the whole batch, like the CLI bulk flags.
+        self.assertEqual(records[0]["ts"], "2026-11-24T01:00:00Z")
+        self.assertEqual(records[2]["payload"], {})
+        self.assertNotIn("sk-secret-value",
+                         json.dumps(records[1]["payload"]))
+        summary = records[-1]["payload"]
+        self.assertEqual(summary["task"], "bulk run")
+        self.assertEqual(summary["model"], "gpt-5")
+        self.assertIn("gpt-5", summary["cost_by_model"])
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_record_tool_bulk_steps_rejects_bad_batches(self):
+        self._init()
+        # All-or-nothing, like `blackbox record --stdin` / `--file`:
+        # a bad step anywhere rejects the whole batch, and mixing
+        # in single-step arguments is an error too.
+        good = {"type": "note", "payload": {"text": "ok"}}
+        for msg_id, arguments in [
+                (2, {"steps": []}),
+                (3, {"steps": "note"}),
+                (4, {"steps": [good, "note"]}),
+                (5, {"steps": [good, {"type": "summary"}]}),
+                (6, {"steps": [good, {"type": "checkpoint"}]}),
+                (7, {"steps": [{"type": "note", "payload": []}]}),
+                (8, {"steps": [{"type": "note", "tokens": -1}]}),
+                (9, {"steps": [{"type": "note", "tokens": True}]}),
+                (10, {"steps": [{"type": "note",
+                                  "tokens": {"input": -1}}]}),
+                (11, {"steps": [good,
+                                 {"type": "note",
+                                  "ts": "2026-11-24T01:00:00"}]}),
+                (12, {"steps": [good], "type": "note"}),
+                (13, {"steps": [good], "payload": {}}),
+                (14, {"steps": [good], "tokens": 1}),
+                (15, {"steps": [good],
+                      "ts": "2026-11-24T01:00:00Z"}),
+                # A rejected batch renames nothing either.
+                (16, {"steps": [{"type": "note", "ts": "bad"}],
+                      "task": "should not stick"})]:
+            response = _call(self.server, msg_id, "blackbox_record",
+                             arguments)
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        # The next good step still takes seq 0, and the summary
+        # keeps the names the server started with.
+        response = _call(self.server, 17, "blackbox_record",
+                         {"steps": [good]})
+        self.assertEqual(response["result"]["content"][0]["text"],
+                         "recorded step 0 (note)")
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual(len(records), 2)  # step + summary
+        self.assertEqual(records[-1]["payload"]["task"], "mcp test")
+
+    def test_record_tool_bulk_steps_on_sqlite_store(self):
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path)
+        try:
+            server.handle_message(_request(1, "initialize", {}))
+            response = _call(server, 2, "blackbox_record", {
+                "steps": [{"type": "note",
+                           "payload": {"text": "one"}},
+                          {"type": "note",
+                           "payload": {"text": "two"},
+                           "tokens": 5}]})
+            self.assertEqual(
+                response["result"]["content"][0]["text"],
+                "recorded 2 steps (seqs 0-1)")
+        finally:
+            server.close()
+        records = load_records(db_path)
+        self.assertEqual([r["payload"]["text"] for r in records[:2]],
+                         ["one", "two"])
+        self.assertTrue(verify(db_path)["ok"])
+
     def test_verify_tool_reports_intact_chain(self):
         self._init()
         _call(self.server, 2, "blackbox_record",

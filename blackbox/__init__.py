@@ -7,8 +7,9 @@ append-only log you can verify and replay.
 Pure Python 3 standard library. No dependencies.
 """
 
-__version__ = "0.179.0"
+__version__ = "0.180.0"
 
+from .analyze import analyze_log, format_analyze, session_analyze
 from .compact import compact_log
 from .costs import cost_for, price_for, register_pricing
 from .live_export import (DEFAULT_OTLP_ENDPOINT, LiveExporter,
@@ -41,17 +42,20 @@ __all__ = ["DEFAULT_OTLP_ENDPOINT", "DEFAULT_MAX_COST_USD",
            "OtlpHttpExporter", "Recorder", "Sampler",
            "SamplingDeclinedError",
            "SamplingError", "SamplingNotSupportedError", "SamplingResult",
-           "StdioTransport", "build_trace", "compact_log", "cost_for",
+           "StdioTransport", "analyze_log", "build_trace",
+           "compact_log", "cost_for",
            "diff", "diff_records", "export_otlp",
            "export_otlp_file", "export_otlp_metrics",
            "export_otlp_metrics_file", "export_tail_sampled_otlp",
-           "export_tail_sampled_otlp_file", "format_sampling", "link_parents",
+           "export_tail_sampled_otlp_file", "format_analyze",
+           "format_sampling", "link_parents",
            "load_records",
            "price_for",
            "query_log", "query_records", "records_to_metrics",
            "records_to_spans", "register_pricing",
            "replay", "session_record", "session_span", "session_trace",
-           "sampling_log", "session_sampling", "session_transcript_step",
+           "sampling_log", "session_analyze", "session_sampling",
+           "session_transcript_step",
            "span_window", "spans_to_records",
            "tail_sample_records", "trace_log", "trace_subtree",
            "transcript_window", "verify", "watch_log", "watch_since"]

@@ -2105,6 +2105,30 @@ tail-sample` is the export itself. `session_sampling` is the
 same computation as a pure function over a list of records. It
 works on `.jsonl` logs and `.db` stores.
 
+
+**Analysis bundle.** `python -m blackbox analyze data/run.jsonl`
+prints the bundle an analysis starts from: an optional focus
+line, the transcript of the steps in the window, and the whole
+log's verification — the same bundle the `blackbox_analyze` tool
+returns, the `blackbox://session/analyze` resource serves and the
+`analyze_session` prompt formats, through the shared
+`session_analyze` in `analyze.py`, so the command, the tool, the
+resource and the prompt always agree. `--focus errors` / `cost` /
+`tool usage` get their canned focus line, any other focus a plain
+"Focus on: ..." line, and no focus no line at all, like the tool.
+`--json` prints the same bundle dict the tool returns, and
+`--since` / `--until` / `--last` narrow the transcript to one
+window, the same window as `blackbox replay` (the summary and
+checkpoint records are kept untouched, so the transcript still
+ends with the whole log's totals), while the verification still
+covers the whole log — narrowing the analysis never narrows the
+chain check. An empty window says no steps were in it instead of
+printing a blank section, and a bad bound, a reversed window or
+`--last` combined with `--since` / `--until` is an error, exit
+code 2. It calls no model: analysing the bundle is the reader's
+job. `session_analyze` is the same bundle as a Python API,
+read-only. It works on `.jsonl` logs and `.db` stores.
+
 **Live tail.** `python -m blackbox watch data/run.jsonl` follows a
 live log and prints each new step as it lands, in the same format as
 the `blackbox replay` transcript, so a running agent's flight
@@ -2172,7 +2196,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1098 tests, all passing (`make test`).
+- 1143 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5401,6 +5425,28 @@ and `max_records` counts printed steps, not skipped ones.
   Next: re-scan the parity table — analyze still has no CLI
   command, and `query --count` is still CLI-only.
 
+- Analyze CLI parity: `blackbox analyze` prints the session's
+  analysis bundle (the next gap from the sampling re-scan,
+  v0.179.0: analyze had the `blackbox_analyze` tool, the
+  `blackbox://session/analyze` resource and the
+  `analyze_session` prompt, but no CLI command — the bundle was
+  not readable from the shell). The bundle moved out of the MCP
+  server into the shared `session_analyze` / `format_analyze` /
+  `analyze_log` in `analyze.py`, and `_analyze_summary` now
+  delegates to it, so the command prints the same focus line,
+  transcript and verification the prompt formats and `--json`
+  prints the same bundle dict the `blackbox_analyze` tool
+  returns and the `blackbox://session/analyze` resource serves;
+  `--focus` takes errors / cost / tool usage or anything else,
+  `--since` / `--until` / `--last` narrow the transcript through
+  the shared `_window_records` while verification still covers
+  the whole log, an empty window says so, and a bad bound, a
+  reversed window or `--last` combined with `--since` /
+  `--until` is an error, exit code 2. Read-only, calls no model.
+  Works on `.jsonl` logs and `.db` stores, done (v0.180.0).
+  Next: re-scan the parity table — `query --count` is still
+  CLI-only.
+
 ## Layout
 
 ```
@@ -5467,6 +5513,12 @@ blackbox/
                   `blackbox anomalies` command, the
                   blackbox_anomalies tool, the anomalies
                   resource and the summarize_anomalies prompt
+  analyze.py      analysis bundle: focus line, windowed
+                  transcript, whole-log verification —
+                  `session_analyze` shared by the
+                  `blackbox analyze` command, the
+                  blackbox_analyze tool, the analyze resource
+                  and the analyze_session prompt
   compact.py      retention / compaction: drop old records, anchor
                   them with a hash-chain checkpoint record (head
                   hash, removed count, cutoff); `blackbox compact` CLI
@@ -5550,5 +5602,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1125 tests, all passing
+tests/            1143 tests, all passing
 ```

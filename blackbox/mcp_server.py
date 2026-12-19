@@ -141,10 +141,11 @@ twenty-five tools:
                       parameters and since / until / last
                       window (not blackbox_sample, which
                       asks the client for a completion)
-    blackbox_analyze  the session's analysis bundle as JSON —
-                      the focus line, the windowed transcript
-                      and the whole log's verification, the
-                      same bundle the analyze_session prompt
+    blackbox_analyze  the session's analysis bundle as JSON,
+                      like `blackbox analyze --json` — the focus
+                      line, the windowed transcript and the
+                      whole log's verification, the same bundle
+                      the analyze_session prompt
                       formats and the
                       blackbox://session/analyze resource
                       serves, with the same focus and
@@ -840,6 +841,8 @@ from .aggregates import (_window_records, cost_slice, cost_totals,
                         format_cost_slice, format_errors,
                         limit_errors, session_aggregates,
                         session_errors)
+from .analyze import FOCUS_LINES as PROMPT_FOCUS_LINES
+from .analyze import session_analyze
 from .anomalies import format_anomalies, session_anomalies
 from .compact import (compact_log, format_retention,
                       format_retention_projection, retention_slice,
@@ -4820,18 +4823,6 @@ PROMPTS = [
     },
 ]
 
-PROMPT_FOCUS_LINES = {
-    "errors": ("Pay special attention to steps that look like errors or "
-               "failures: tool results reporting failure, retries, and "
-               "any step whose payload mentions an error."),
-    "cost": ("Pay special attention to cost: total tokens per model, "
-             "which model calls were the most expensive, and whether "
-             "any call looks wasteful."),
-    "tool usage": ("Pay special attention to tool usage: which tools "
-                   "were called, with what arguments, and whether any "
-                   "call looks redundant or wrong."),
-}
-
 ANALYZE_PROMPT = (
     "Analyse this blackbox session: the recorded steps an AI agent "
     "took, in order, with timestamps, token counts and a hash-chained "
@@ -7250,18 +7241,20 @@ class MCPServer:
                          last=None):
         """The session's analysis bundle, as JSON-able data.
 
-        The same bundle the blackbox_analyze tool returns as
-        JSON, the blackbox://session/analyze resource serves
-        and the analyze_session prompt formats, so the tool,
-        the resource and the prompt always agree: the focus
+        The same bundle `blackbox analyze` prints, the
+        blackbox_analyze tool returns as JSON, the
+        blackbox://session/analyze resource serves and the
+        analyze_session prompt formats, through the shared
+        `session_analyze` in analyze.py, so the command, the
+        tool, the resource and the prompt always agree: the focus
         and its readable focus line (a known focus — errors, cost,
         tool usage — gets its canned line, anything else a
         plain "Focus on: ..." line, and no focus or an empty
         focus no line at all, like the prompt), the window
         asked for, the transcript of the steps in that window
         (the same since / until / last window as `blackbox
-        replay`, through the shared `_transcript` over
-        `_window_records`, so the summary and checkpoint
+        replay`, through the shared `_window_records`, so the
+        summary and checkpoint
         records are kept untouched and the transcript still
         ends with the whole log's totals), and the shared
         `verify` result for the whole log — narrowing the
@@ -7270,19 +7263,8 @@ class MCPServer:
         Read-only. A bad bound, a reversed window, or last
         combined with since / until raises ValueError.
         """
-        focus_line = None
-        if focus:
-            focus_line = PROMPT_FOCUS_LINES.get(
-                focus, "Focus on: %s." % focus)
-        return {
-            "focus": focus or None,
-            "focus_line": focus_line,
-            "window": {"since": since, "until": until,
-                       "last": last},
-            "transcript": self._transcript(
-                last=last, since=since, until=until),
-            "verification": verify(self.log_path),
-        }
+        return session_analyze(self.log_path, focus=focus,
+                               since=since, until=until, last=last)
 
     def _tool_analyze(self, msg_id, arguments):
         """The session's analysis bundle, as JSON.

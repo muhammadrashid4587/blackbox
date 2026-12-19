@@ -205,7 +205,7 @@ the run's cost under the summary.
 **MCP server.** `python -m blackbox mcp data/run.jsonl` starts a
 minimal MCP server on stdio (newline-delimited JSON-RPC 2.0, no
 dependencies), so any MCP client can record through blackbox. It
-exposes twenty tools: `blackbox_record` (append one step — same
+exposes twenty-one tools: `blackbox_record` (append one step — same
 redaction, hash chain and fsync as the library), `blackbox_verify`
 (check the chain — the same shared `verify` result the
 `blackbox://session/verify` resource serves as JSON and the
@@ -616,7 +616,32 @@ or a wrongly typed argument is an INVALID_PARAMS error,
 the tool-call analogue of the CLI's exit code 2; works on
 `.jsonl` logs and `.db` stores, read-only, it removes or
 changes nothing; not `blackbox_sample`, which asks the
-client for an LLM completion).
+client for an LLM completion), and
+`blackbox_analyze` (the session's analysis bundle as JSON —
+the focus and its readable focus line, the transcript, and
+the whole log's hash-chain verification — the same bundle
+the `analyze_session` prompt formats, through the shared
+`_analyze_summary`, so the tool and the prompt always
+agree; the last report that had a prompt but no tool. With
+optional `focus` (`errors`, `cost`, `tool usage`, or
+anything else) the bundle carries that focus line — a
+known focus its canned line, anything else a plain
+"Focus on: ..." line, and no focus or an empty focus no
+line at all, like the prompt — and with `since` / `until`
+/ `last` only the steps in that window are in the
+transcript, the same window as `blackbox replay`, the
+summary and checkpoint records kept untouched so the
+transcript still ends with the whole log's totals, while
+the verification still covers the whole log, so narrowing
+the analysis never narrows the chain check. It calls no
+model — the client analyses the bundle; `blackbox_sample`
+is the tool that asks the client for a completion. An
+empty window is an empty transcript, not an error; a bad
+bound, a reversed window, `last` combined with `since` /
+`until`, or a wrongly typed argument is an INVALID_PARAMS
+error, the tool-call analogue of the CLI's exit code 2;
+works on `.jsonl` logs and `.db` stores, read-only, it
+removes or changes nothing).
 The session is also readable as sixteen resources:
 `blackbox://session` (the transcript — the same `--since` /
 `--until` / `--last` window as `blackbox replay` rides in the
@@ -1064,7 +1089,10 @@ error.
 One prompt template, `analyze_session`, hands the client a prompt
 for analysing the session, with an optional `focus` argument
 (`errors`, `cost`, `tool usage`, or anything else); the prompt
-includes the transcript and the chain-verification result. It
+includes the transcript and the chain-verification result —
+the same bundle the `blackbox_analyze` tool returns as JSON,
+through the shared `_analyze_summary`, so the prompt and the
+tool always agree. It
 takes optional `since` / `until` / `last` arguments that narrow
 the analysis to one window — the same window as `blackbox
 replay`, through the shared `_transcript` over
@@ -1893,7 +1921,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1067 tests, all passing (`make test`).
+- 1074 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -4846,7 +4874,31 @@ and `max_records` counts printed steps, not skipped ones.
   an empty log verifies with zero records. Works
   on `.jsonl` logs and `.db` stores, done
   (v0.166.0).
-  Next: the next parity gap the code shows.
+- MCP analyze tool: a twenty-first tool, `blackbox_analyze`,
+  returns the session's analysis bundle as JSON — the focus
+  and its readable focus line, the windowed transcript, and
+  the whole log's hash-chain verification — the same bundle
+  the `analyze_session` prompt formats, through the shared
+  `_analyze_summary` the prompt now formats, so the tool
+  and the prompt always agree; the last report that had a
+  prompt but no tool, after every `summarize_*` prompt got
+  its tool and then its resource. Optional `focus`
+  (`errors`, `cost`, `tool usage`, or anything else; a
+  known focus gets its canned line, anything else a plain
+  "Focus on: ..." line, and no focus or an empty focus no
+  line, like the prompt) and the same `since` / `until` /
+  `last` window as `blackbox replay` narrow the transcript
+  only — the verification still covers the whole log, so
+  narrowing the analysis never narrows the chain check.
+  It calls no model: the client analyses the bundle
+  (`blackbox_sample` asks the client for a completion).
+  An empty window is an empty transcript, not an error; a
+  bad bound, a reversed window, `last` combined with
+  `since` / `until`, or a wrongly typed argument is an
+  INVALID_PARAMS error. Works on `.jsonl` logs and `.db`
+  stores, read-only, done (v0.167.0).
+  Next: a `blackbox://session/analyze` resource serving
+  the same bundle, the next parity gap the code shows.
 
 ## Layout
 
@@ -4860,7 +4912,8 @@ blackbox/
                   query / cost / aggregates / trace / diff / span /
                   transcript / show / watch / retention /
                   tail-sample / metrics / otel / anomalies /
-                  sampling / query tools, session resources, resource
+                  sampling / query / analyze tools, session
+                  resources, resource
                   templates for the
                   diff, a trace subtree, aggregates slices, one
                   type's, one tool's or one model's error steps, one model's
@@ -4983,5 +5036,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1067 tests, all passing
+tests/            1074 tests, all passing
 ```

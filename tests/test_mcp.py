@@ -84,6 +84,7 @@ class MCPServerTest(unittest.TestCase):
                                  "blackbox_otel",
                                  "blackbox_anomalies",
                                  "blackbox_sampling",
+                                 "blackbox_analyze",
                                  "blackbox_sample"])
         for tool in response["result"]["tools"]:
             self.assertIn("inputSchema", tool)
@@ -8521,6 +8522,143 @@ class MCPServerTest(unittest.TestCase):
                 _request(2, "prompts/get",
                          {"name": "analyze_session",
                           "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def _call_analyze(self, msg_id, arguments, server=None):
+        response = _call(server or self.server, msg_id,
+                         "blackbox_analyze", arguments)
+        self.assertNotIn("error", response, arguments)
+        self.assertFalse(response["result"]["isError"])
+        return json.loads(
+            response["result"]["content"][0]["text"])
+
+    def test_analyze_tool_matches_prompt(self):
+        self._init()
+        self._seed_query_log()
+        # The tool is listed with the prompt's arguments.
+        response = self.server.handle_message(
+            _request(2, "tools/list"))
+        tool = next(t for t in response["result"]["tools"]
+                    if t["name"] == "blackbox_analyze")
+        self.assertEqual(
+            list(tool["inputSchema"]["properties"]),
+            ["focus", "since", "until", "last"])
+        # No arguments: the whole session, no focus line, and
+        # the whole log's verification — the bundle the
+        # analyze_session prompt formats.
+        result = self._call_analyze(3, {})
+        self.assertIsNone(result["focus"])
+        self.assertIsNone(result["focus_line"])
+        self.assertEqual(result["window"],
+                         {"since": None, "until": None,
+                          "last": None})
+        self.assertIn("gpt-5", result["transcript"])
+        self.assertIn("other-model", result["transcript"])
+        self.assertIn("error: timeout", result["transcript"])
+        self.assertTrue(result["verification"]["ok"])
+        self.assertEqual(result["verification"]["records"], 3)
+        self.assertIsNone(
+            result["verification"]["first_bad_seq"])
+        text = self._prompt_analyze(4, {})
+        self.assertIn(result["transcript"], text)
+        self.assertIn("hash chain intact", text)
+        # A known focus gets its canned line, in the tool and
+        # the prompt alike; anything else a plain line; an
+        # empty focus is no focus, like the prompt.
+        result = self._call_analyze(5, {"focus": "cost"})
+        self.assertEqual(result["focus"], "cost")
+        self.assertIn("most expensive", result["focus_line"])
+        self.assertIn(result["focus_line"],
+                      self._prompt_analyze(6, {"focus": "cost"}))
+        result = self._call_analyze(7, {"focus": "model_call"})
+        self.assertEqual(result["focus_line"],
+                         "Focus on: model_call.")
+        result = self._call_analyze(8, {"focus": ""})
+        self.assertIsNone(result["focus"])
+        self.assertIsNone(result["focus_line"])
+        # A .db session bundles the same way.
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path, task="mcp analyze tool db")
+        try:
+            server.handle_message(_request(
+                1, "initialize",
+                {"protocolVersion": "2024-11-05"}))
+            server.recorder.record(
+                "tool_call", {"tool": "search",
+                              "args": {"query": "mcp"}})
+            result = self._call_analyze(
+                2, {"focus": "tool usage"}, server=server)
+            self.assertIn("tool usage", result["focus_line"])
+            self.assertIn("search", result["transcript"])
+            self.assertTrue(result["verification"]["ok"])
+            self.assertEqual(
+                result["verification"]["records"], 1)
+        finally:
+            server.close()
+
+    def test_analyze_tool_window(self):
+        self._init()
+        self._seed_query_log()
+        # A window from t1 drops the gpt-5 step from the
+        # transcript, while the verification still covers
+        # the whole log — the prompt's window, as JSON.
+        result = self._call_analyze(2, {"since": self._t1})
+        self.assertEqual(result["window"],
+                         {"since": self._t1, "until": None,
+                          "last": None})
+        self.assertNotIn("gpt-5", result["transcript"])
+        self.assertIn("other-model", result["transcript"])
+        self.assertIn("error: timeout", result["transcript"])
+        self.assertTrue(result["verification"]["ok"])
+        self.assertEqual(result["verification"]["records"], 3)
+        text = self._prompt_analyze(3, {"since": self._t1})
+        self.assertIn(result["transcript"], text)
+        # A closed window on one step keeps only that step.
+        result = self._call_analyze(
+            4, {"since": self._t0, "until": self._t0})
+        self.assertIn("gpt-5", result["transcript"])
+        self.assertNotIn("other-model", result["transcript"])
+        # A window ending before every step is an empty
+        # transcript, not an error, and the verification
+        # still covers the whole log.
+        result = self._call_analyze(
+            5, {"until": "2020-01-01T00:00:00Z"})
+        self.assertNotIn("gpt-5", result["transcript"])
+        self.assertNotIn("other-model", result["transcript"])
+        self.assertTrue(result["verification"]["ok"])
+        self.assertEqual(result["verification"]["records"], 3)
+        # A relative window: the steps are an hour old, so
+        # the last 30 minutes keeps none and the last
+        # 2 hours all; focus and a window combine.
+        result = self._call_analyze(6, {"last": "30m"})
+        self.assertNotIn("gpt-5", result["transcript"])
+        result = self._call_analyze(
+            7, {"focus": "errors", "last": "2h"})
+        self.assertIn("look like errors", result["focus_line"])
+        self.assertIn("gpt-5", result["transcript"])
+        self.assertIn("error: timeout", result["transcript"])
+
+    def test_analyze_tool_rejects_bad_args(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"focus": 5},  # must be a string
+                {"focus": ["cost"]},
+                {"since": 5},  # must be a string
+                {"until": ["2020-01-01T00:00:00Z"]},
+                {"last": 10},
+                {"since": ""},  # empty is not a timestamp
+                {"until": ""},
+                {"last": ""},
+                {"since": "2026-11-24T01:00:00"},  # no timezone
+                {"last": "10x"},  # not a duration
+                {"since": self._t2, "until": self._t0},  # reversed
+                {"last": "10m", "since": self._t0},
+                {"last": "10m", "until": self._t0},
+        ):
+            response = _call(self.server, 2, "blackbox_analyze",
+                             arguments)
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
 

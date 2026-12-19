@@ -5,7 +5,7 @@ A minimal MCP server over stdio, speaking newline-delimited JSON-RPC
 library, like the rest of blackbox.
 
 The server holds one Recorder open on the configured log and exposes
-twenty tools:
+twenty-one tools:
 
     blackbox_record   append one step to the log
     blackbox_verify   check the log's hash chain
@@ -122,6 +122,13 @@ twenty tools:
                       parameters and since / until / last
                       window (not blackbox_sample, which
                       asks the client for a completion)
+    blackbox_analyze  the session's analysis bundle as JSON —
+                      the focus line, the windowed transcript
+                      and the whole log's verification, the
+                      same bundle the analyze_session prompt
+                      formats, with the same focus and
+                      since / until / last window (it calls
+                      no model; the client analyses it)
 
 It also exposes the session as sixteen resources, fourteen
 resource templates, and nineteen prompts:
@@ -611,7 +618,9 @@ resource templates, and nineteen prompts:
                               optional since / until / last window
                               over the transcript, like
                               summarize_replay; the verification
-                              still covers the whole log)
+                              still covers the whole log; the
+                              same bundle the blackbox_analyze
+                              tool returns as JSON)
     summarize_costs           a prompt template for summarising the
                               session's cost per model
     summarize_anomalies       a prompt template for summarising the
@@ -1865,6 +1874,67 @@ TOOLS = [
         },
     },
     {
+        "name": "blackbox_analyze",
+        "description": ("The session's analysis bundle as JSON: "
+                        "the focus line, the transcript and "
+                        "the whole log's hash-chain "
+                        "verification — the same bundle the "
+                        "analyze_session prompt formats, "
+                        "through the shared "
+                        "`_analyze_summary`, so the tool and "
+                        "the prompt always agree. With "
+                        "'focus' ('errors', 'cost', "
+                        "'tool usage', or anything else) "
+                        "the bundle carries that focus "
+                        "line; with 'since' / 'until' / "
+                        "'last' only the steps in that "
+                        "window are in the transcript, the "
+                        "same window as `blackbox replay`, "
+                        "while the verification still "
+                        "covers the whole log, so "
+                        "narrowing the analysis never "
+                        "narrows the chain check. It calls "
+                        "no model — the client analyses "
+                        "the bundle (blackbox_sample asks "
+                        "the client for a completion). An "
+                        "empty window is an empty "
+                        "transcript, not an error; a bad "
+                        "bound, a reversed window, 'last' "
+                        "combined with 'since' / 'until', "
+                        "or a wrongly typed argument is "
+                        "an INVALID_PARAMS error."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "focus": {"type": "string",
+                          "description": "What to focus on, "
+                                         "e.g. errors, cost, "
+                                         "tool usage, or a "
+                                         "step type like "
+                                         "model_call; "
+                                         "optional, defaults "
+                                         "to the whole "
+                                         "session"},
+                "since": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "after this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "until": {"type": "string",
+                          "description": "Keep steps at or "
+                                         "before this ISO 8601 "
+                                         "timestamp with a "
+                                         "timezone"},
+                "last": {"type": "string",
+                         "description": "Keep steps from the "
+                                        "last this long, a "
+                                        "duration like 10m — "
+                                        "cannot be combined "
+                                        "with since or until"},
+            },
+        },
+    },
+    {
         "name": "blackbox_sample",
         "description": ("Ask the connected client for an LLM completion "
                         "(MCP sampling). The prompt is redacted before "
@@ -3043,7 +3113,9 @@ PROMPTS = [
                         "what it cost. With 'since' / 'until' / 'last' "
                         "only the steps in that window are analysed, "
                         "the same window as `blackbox replay`; the "
-                        "verification still covers the whole log."),
+                        "verification still covers the whole log. "
+                        "The same bundle the blackbox_analyze "
+                        "tool returns as JSON."),
         "arguments": [
             {
                 "name": "focus",
@@ -4771,6 +4843,8 @@ class MCPServer:
             return self._tool_anomalies(msg_id, arguments)
         if name == "blackbox_sampling":
             return self._tool_sampling(msg_id, arguments)
+        if name == "blackbox_analyze":
+            return self._tool_analyze(msg_id, arguments)
         if name == "blackbox_sample":
             return self._tool_sample(msg_id, arguments)
         return _error(msg_id, INVALID_PARAMS, "unknown tool: %r" % (name,))
@@ -6267,6 +6341,91 @@ class MCPServer:
                 keep_rate=numbers["keepRate"], seed=seed,
                 slow_ms=numbers["slowMs"],
                 max_cost_usd=numbers["maxCostUsd"])
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        except OSError as exc:
+            return _error(msg_id, INVALID_PARAMS,
+                          "cannot read session: %s" % exc)
+        return self._tool_result(msg_id, json.dumps(
+            summary, indent=2, sort_keys=True))
+
+    def _analyze_summary(self, focus=None, since=None, until=None,
+                         last=None):
+        """The session's analysis bundle, as JSON-able data.
+
+        The same bundle the blackbox_analyze tool returns as
+        JSON and the analyze_session prompt formats, so the
+        tool and the prompt always agree: the focus and its
+        readable focus line (a known focus — errors, cost,
+        tool usage — gets its canned line, anything else a
+        plain "Focus on: ..." line, and no focus or an empty
+        focus no line at all, like the prompt), the window
+        asked for, the transcript of the steps in that window
+        (the same since / until / last window as `blackbox
+        replay`, through the shared `_transcript` over
+        `_window_records`, so the summary and checkpoint
+        records are kept untouched and the transcript still
+        ends with the whole log's totals), and the shared
+        `verify` result for the whole log — narrowing the
+        analysis never narrows the chain check. It calls no
+        model: analysing the bundle is the client's job.
+        Read-only. A bad bound, a reversed window, or last
+        combined with since / until raises ValueError.
+        """
+        focus_line = None
+        if focus:
+            focus_line = PROMPT_FOCUS_LINES.get(
+                focus, "Focus on: %s." % focus)
+        return {
+            "focus": focus or None,
+            "focus_line": focus_line,
+            "window": {"since": since, "until": until,
+                       "last": last},
+            "transcript": self._transcript(
+                last=last, since=since, until=until),
+            "verification": verify(self.log_path),
+        }
+
+    def _tool_analyze(self, msg_id, arguments):
+        """The session's analysis bundle, as JSON.
+
+        The same bundle the analyze_session prompt formats,
+        through the shared `_analyze_summary`, so the tool
+        and the prompt always agree: the focus line, the
+        windowed transcript and the whole log's verification.
+        With `focus` ('errors', 'cost', 'tool usage', or
+        anything else) the bundle carries that focus line,
+        and with `since` / `until` / `last` only the steps
+        in that window are in the transcript, the same
+        window as `blackbox replay`, while the verification
+        still covers the whole log. It calls no model — the
+        client analyses the bundle. An empty window is an
+        empty transcript, not an error; a bad bound, a
+        reversed window, `last` combined with `since` /
+        `until`, or a wrongly typed argument is an
+        INVALID_PARAMS error, the tool-call analogue of the
+        CLI's exit code 2. Read-only: it removes or changes
+        nothing, and works on `.jsonl` logs and `.db`
+        stores.
+        """
+        focus = arguments.get("focus")
+        if focus is not None and not isinstance(focus, str):
+            return _error(msg_id, INVALID_PARAMS,
+                          "blackbox_analyze 'focus' must be "
+                          "a string")
+        since = arguments.get("since")
+        until = arguments.get("until")
+        last = arguments.get("last")
+        for flag, value in (("--since", since),
+                            ("--until", until),
+                            ("--last", last)):
+            if value is not None and not isinstance(value, str):
+                return _error(msg_id, INVALID_PARAMS,
+                              "blackbox_analyze %r must "
+                              "be a string" % flag)
+        try:
+            summary = self._analyze_summary(
+                focus=focus, since=since, until=until, last=last)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         except OSError as exc:
@@ -10946,10 +11105,11 @@ class MCPServer:
         # analyze_session, the fallthrough prompt: an optional
         # focus, and an optional since / until / last window over
         # the transcript — the same window `blackbox replay`
-        # takes, through the shared `_transcript` over
-        # `_window_records`, so the prompt, the blackbox_replay
-        # tool, the command and the summarize_replay prompt
-        # always agree on which steps are in it. The summary and
+        # takes, through the shared `_analyze_summary` (over
+        # `_transcript` and `_window_records`) the
+        # blackbox_analyze tool returns as JSON, so the prompt
+        # and the tool always agree on the focus line, which
+        # steps are in it and the verification. The summary and
         # checkpoint records are kept untouched, so the
         # transcript still ends with the whole log's totals, and
         # the verification below still covers the whole log:
@@ -10967,10 +11127,6 @@ class MCPServer:
                 return _error(
                     msg_id, INVALID_PARAMS,
                     "analyze_session %r must be a string" % flag)
-        focus_line = ""
-        if focus:
-            focus_line = PROMPT_FOCUS_LINES.get(
-                focus, "Focus on: %s." % focus)
         window = ""
         if (since is not None or until is not None
                 or last is not None):
@@ -10991,22 +11147,23 @@ class MCPServer:
                       "still covers the whole log, not just "
                       "the window." % ", ".join(parts))
         try:
-            transcript = self._transcript(last=last, since=since,
-                                          until=until)
+            summary = self._analyze_summary(
+                focus=focus, since=since, until=until, last=last)
         except ValueError as exc:
             return _error(msg_id, INVALID_PARAMS, str(exc))
         except OSError as exc:
             return _error(msg_id, INVALID_PARAMS,
                           "cannot read session: %s" % exc)
-        result = verify(self.log_path)
+        result = summary["verification"]
         if result["ok"]:
             verification = ("OK: %d records, hash chain intact"
                             % result["records"])
         else:
             verification = "FAIL: %s" % result["error"]
         text = ANALYZE_PROMPT.format(
-            focus=focus_line, window=window,
-            transcript=transcript, verification=verification)
+            focus=summary["focus_line"] or "", window=window,
+            transcript=summary["transcript"],
+            verification=verification)
         return _result(msg_id, {
             "description": description,
             "messages": [{"role": "user",

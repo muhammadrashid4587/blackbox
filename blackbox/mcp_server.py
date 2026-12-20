@@ -185,7 +185,7 @@ twenty-five tools:
                       bounded poll after a cursor)
 
 It also exposes the session as seventeen resources, fourteen
-resource templates, and twenty prompts:
+resource templates, and twenty-one prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -828,6 +828,16 @@ resource templates, and twenty prompts:
                               blackbox://session.json resource,
                               with the same since / until / last
                               window
+    summarize_export          a prompt template for summarising
+                              what a live export would POST: the
+                              same spans blackbox_export /
+                              `blackbox export --live` would send
+                              to the named endpoint, with the
+                              same service_name, causal option,
+                              max_retries / timeout limits and
+                              since / until / last window — a
+                              preview only, asking for it posts
+                              nothing
 
 Start it from the CLI:
 
@@ -4911,6 +4921,92 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_export",
+        "description": ("Summarise what a live export of the "
+                        "recorded session would POST: the same "
+                        "OTLP spans the blackbox_export tool / "
+                        "`blackbox export --live` would send "
+                        "to 'endpoint' (default "
+                        "http://localhost:4318/v1/traces, like "
+                        "--otlp-endpoint), through the shared "
+                        "`export_otlp` the exporter posts, so "
+                        "the prompt and the export always "
+                        "agree. 'service_name' (default "
+                        "'blackbox'), 'causal', 'max_retries' "
+                        "(default 3) and 'timeout' seconds "
+                        "(default 10) are the same delivery "
+                        "settings as the tool's serviceName / "
+                        "causal / maxRetries / timeout, and "
+                        "with 'since' / 'until' / 'last' only "
+                        "the steps in that window, the same "
+                        "window as `blackbox export`. A "
+                        "preview only: asking for this prompt "
+                        "posts nothing and changes nothing."),
+        "arguments": [
+            {
+                "name": "endpoint",
+                "description": ("Collector URL the export would "
+                                "POST to (default "
+                                "http://localhost:4318/v1/traces), "
+                                "like --otlp-endpoint; http or "
+                                "https with a host. Named in the "
+                                "prompt only — nothing is posted."),
+                "required": False,
+            },
+            {
+                "name": "service_name",
+                "description": ("The resource's service.name "
+                                "attribute (default 'blackbox'), "
+                                "like `blackbox export "
+                                "--service-name`."),
+                "required": False,
+            },
+            {
+                "name": "causal",
+                "description": ("Take each span's parent from the "
+                                "causal trace reconstruction "
+                                "instead of the hash chain "
+                                "(true/false, default false)."),
+                "required": False,
+            },
+            {
+                "name": "max_retries",
+                "description": ("Retries after the first attempt "
+                                "on connection errors and 429 / "
+                                "5xx (default 3), like "
+                                "--max-retries."),
+                "required": False,
+            },
+            {
+                "name": "timeout",
+                "description": ("Seconds to wait for each POST "
+                                "(default 10), like --timeout."),
+                "required": False,
+            },
+            {
+                "name": "since",
+                "description": ("Only steps at or after this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "until",
+                "description": ("Only steps at or before this ISO 8601 "
+                                "timestamp (with a timezone) are "
+                                "summarised."),
+                "required": False,
+            },
+            {
+                "name": "last",
+                "description": ("Only steps from the last duration "
+                                "(e.g. 10m, 2h, 1d) are summarised; "
+                                "cannot be combined with since/until."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 ANALYZE_PROMPT = (
@@ -5422,6 +5518,50 @@ SUMMARIZE_SESSION_JSON_PROMPT = (
     "recorded yet, not an error. Asking for this prompt "
     "changes nothing.{window}\n\n"
     "Session records:\n{records}"
+)
+
+SUMMARIZE_EXPORT_PROMPT = (
+    "Summarise what a live export of this blackbox session "
+    "would send: which spans would be POSTed, what the agent "
+    "did step by step, which model and tool spans dominate, "
+    "where the time went, and any span that looks like an "
+    "error. This is a preview of the blackbox_export tool / "
+    "`blackbox export --live`, not an export: nothing has "
+    "been posted, and asking for this prompt posts nothing "
+    "and changes nothing — the endpoint and delivery "
+    "settings named below are where and how the export "
+    "would go if it were run, so do not report delivery, "
+    "retries or a collector response as having happened. "
+    "The OTLP spans below are the same dict the exporter "
+    "posts — through the shared `export_otlp`, the same "
+    "spans blackbox_otel returns — so the prompt and the "
+    "export always agree. One span per step, all in a "
+    "single trace whose id comes from the first record's "
+    "hash; a span's id is its record's hash prefix, so do "
+    "not read ids as sequence numbers — blackbox.seq is "
+    "the step number. By default a span's parentSpanId is "
+    "the hash chain, the previous record, so do not read a "
+    "chain parent as causation; only spans carrying "
+    "blackbox.causal_parent have reconstructed causal "
+    "parents, and those links are inferred from step "
+    "order, not recorded. A span's end is the next "
+    "recorded step's timestamp (the summary's for the "
+    "last step), so its duration is the gap to the next "
+    "recorded step, not a measured execution time, so say "
+    "so where it matters. Each span carries its step's "
+    "full payload as the blackbox.payload attribute, "
+    "redacted before it was recorded like every record; a "
+    "redacted value is gone, so do not guess what was cut "
+    "— and it is that redacted payload, not the original, "
+    "that an export would send. The summary and checkpoint "
+    "records are bookkeeping, not steps, so they are not "
+    "spans. An empty spans list means no steps are in "
+    "scope, not an error, and an export of it would post "
+    "no spans. This prompt carries the would-be export "
+    "only, no transcript and no verification result — use "
+    "summarize_replay for the steps and summarize_verify "
+    "to check the hash chain.{scope}\n\n"
+    "Spans that would be exported:\n{spans}"
 )
 
 
@@ -12281,6 +12421,127 @@ class MCPServer:
                 window=window,
                 records=json.dumps(records, indent=2,
                                    sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_export":
+            # Preview of blackbox_export / `blackbox export
+            # --live`: validate the same delivery settings
+            # the tool validates (endpoint, service_name,
+            # causal, max_retries, timeout, window) and list
+            # the same spans through the shared `export_otlp`
+            # the exporter posts — but post nothing. A prompt
+            # must never have the side effect it summarises,
+            # so there is no OtlpHttpExporter here at all.
+            endpoint = arguments.get("endpoint",
+                                     DEFAULT_OTLP_ENDPOINT)
+            if not isinstance(endpoint, str) or not endpoint:
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_export 'endpoint' "
+                              "must be a non-empty string")
+            parsed = urlparse(endpoint)
+            if parsed.scheme not in ("http", "https") \
+                    or not parsed.netloc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_export 'endpoint' "
+                              "must be an http or https URL "
+                              "with a host, like "
+                              "http://localhost:4318/v1/traces")
+            service_name = arguments.get("service_name",
+                                         SERVICE_NAME)
+            if (not isinstance(service_name, str)
+                    or not service_name):
+                return _error(
+                    msg_id, INVALID_PARAMS,
+                    "summarize_export 'service_name' must be a "
+                    "non-empty string")
+            causal = arguments.get("causal", False)
+            if not isinstance(causal, bool):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_export 'causal' must "
+                              "be a boolean")
+            max_retries = arguments.get("max_retries",
+                                        DEFAULT_MAX_RETRIES)
+            if (isinstance(max_retries, bool)
+                    or not isinstance(max_retries, int)
+                    or max_retries < 0):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_export 'max_retries' "
+                              "must be a non-negative integer")
+            timeout = arguments.get("timeout", DEFAULT_TIMEOUT)
+            if (isinstance(timeout, bool)
+                    or not isinstance(timeout, (int, float))
+                    or timeout != timeout
+                    or timeout in (float("inf"), float("-inf"))
+                    or timeout <= 0):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_export 'timeout' must "
+                              "be a positive finite number of "
+                              "seconds")
+            since = arguments.get("since")
+            until = arguments.get("until")
+            last = arguments.get("last")
+            for flag, value in (("since", since),
+                                ("until", until),
+                                ("last", last)):
+                if value is not None and not isinstance(value, str):
+                    return _error(
+                        msg_id, INVALID_PARAMS,
+                        "summarize_export %r must be a string"
+                        % flag)
+            # Name every effective delivery setting: a quoted
+            # preview must say where the export would go and
+            # how it would be delivered.
+            scope = ("\n\nExport preview: endpoint %s, "
+                     "service_name %s, causal %s, "
+                     "max_retries %s, timeout %s seconds — "
+                     "the same settings `blackbox export "
+                     "--live --otlp-endpoint / "
+                     "--service-name / --causal / "
+                     "--max-retries / --timeout` and the "
+                     "blackbox_export tool take. Nothing "
+                     "has been posted."
+                     % (endpoint, service_name, causal,
+                        max_retries, timeout))
+            if (since is not None or until is not None
+                    or last is not None):
+                parts = []
+                if since is not None:
+                    parts.append("since %s" % since)
+                if until is not None:
+                    parts.append("until %s" % until)
+                if last is not None:
+                    parts.append("last %s" % last)
+                scope += ("\n\nThis summary covers only the "
+                          "steps in the window (%s) — the "
+                          "same window `blackbox export` "
+                          "takes — so steps outside the "
+                          "window are not spans below and "
+                          "would not be exported; the last "
+                          "kept step still runs to the "
+                          "summary timestamp."
+                          % ", ".join(parts))
+            if causal:
+                scope += ("\n\nParents are causal: each "
+                          "span's parentSpanId comes from "
+                          "the causal trace reconstruction, "
+                          "not the hash chain, the same "
+                          "tree `blackbox trace` prints.")
+            try:
+                spans = export_otlp(
+                    self.log_path, service_name, causal=causal,
+                    last=last, since=since, until=until)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_EXPORT_PROMPT.format(
+                scope=scope,
+                spans=json.dumps(spans, indent=2, sort_keys=True))
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

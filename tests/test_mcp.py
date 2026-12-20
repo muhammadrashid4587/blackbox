@@ -8810,7 +8810,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_transcript",
                           "summarize_metrics", "summarize_otel",
                           "summarize_tail_sample",
-                          "summarize_session_json"])
+                          "summarize_session_json",
+                          "summarize_export"])
         self.assertEqual(
             [a["name"] for a in prompts[0]["arguments"]],
             ["focus", "since", "until", "last"])
@@ -12033,6 +12034,93 @@ class MCPServerTest(unittest.TestCase):
             response = self.server.handle_message(
                 _request(2, "prompts/get",
                          {"name": "summarize_session_json",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+
+    def _prompt_export(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_export",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_export_preview(self):
+        self._init()
+        self._seed_query_log()
+        # An endpoint nothing listens on still previews fine:
+        # asking for the prompt posts nothing.
+        text = self._prompt_export(
+            2, {"endpoint": "http://127.0.0.1:9/v1/traces"})
+        self.assertIn("nothing has been posted", text)
+        self.assertIn("endpoint http://127.0.0.1:9/v1/traces",
+                      text)
+        self.assertIn("service_name blackbox", text)
+        self.assertIn("max_retries 3", text)
+        self.assertIn("timeout 10.0 seconds", text)
+        self.assertIn("do not report delivery", text)
+        self.assertNotIn("covers only the steps in the window",
+                         text)
+        # Agrees with the shared export the exporter posts,
+        # byte for byte, and with the blackbox_otel tool.
+        from blackbox.otel import export_otlp
+        expected = json.dumps(export_otlp(self.path), indent=2,
+                              sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Spans that would be exported:\n" + expected))
+        response = _call(self.server, 3, "blackbox_otel", {})
+        self.assertTrue(text.endswith(
+            response["result"]["content"][0]["text"]))
+
+    def test_prompts_get_summarize_export_empty_log(self):
+        self._init()
+        text = self._prompt_export(2, {})
+        self.assertIn("endpoint "
+                      "http://localhost:4318/v1/traces", text)
+        self.assertIn("An empty spans list means no steps are "
+                      "in scope", text)
+        self.assertIn('"spans": []', text)
+
+    def test_prompts_get_summarize_export_window_and_settings(self):
+        self._init()
+        self._seed_query_log()
+        text = self._prompt_export(
+            2, {"since": self._t1, "causal": True,
+                "service_name": "svc", "max_retries": 0,
+                "timeout": 2})
+        self.assertIn("covers only the steps in the window "
+                      "(since %s)" % self._t1, text)
+        self.assertIn("Parents are causal", text)
+        self.assertIn("service_name svc", text)
+        self.assertIn("max_retries 0", text)
+        self.assertIn("timeout 2 seconds", text)
+        self.assertNotIn("gpt-5", text)
+        self.assertIn("other-model", text)
+        # Steps an hour old are outside a 10m last window; the
+        # empty window would export no spans, not an error.
+        text = self._prompt_export(3, {"last": "10m"})
+        self.assertIn('"spans": []', text)
+
+    def test_prompts_get_summarize_export_rejects_bad(self):
+        self._init()
+        self._seed_query_log()
+        for arguments in (
+                {"endpoint": ""}, {"endpoint": "ftp://x/traces"},
+                {"endpoint": "localhost:4318"}, {"endpoint": 123},
+                {"service_name": ""}, {"service_name": 123},
+                {"causal": "yes"}, {"max_retries": -1},
+                {"max_retries": 1.5}, {"max_retries": True},
+                {"timeout": 0}, {"timeout": -1},
+                {"timeout": float("inf")}, {"timeout": "10"},
+                {"since": "not-a-time"},
+                {"since": "2026-01-01T00:00:00"},
+                {"since": self._t2, "until": self._t0},
+                {"last": "10m", "since": self._t0},
+                {"last": "soon"}, {"since": 123}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_export",
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)

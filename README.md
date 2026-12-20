@@ -642,7 +642,8 @@ non-integer `maxRetries`, a non-positive or non-finite
 combined with `since` / `until`, or a wrongly typed
 argument is an INVALID_PARAMS error and nothing is
 posted; works on `.jsonl` logs and `.db` stores, and the
-log itself is only read), and `blackbox_anomalies` (the session's
+log itself is only read; the `summarize_export` prompt
+previews the same export without posting), and `blackbox_anomalies` (the session's
 suspicious steps as JSON — error results, the same tool
 called with identical arguments more than once, tool calls
 with no matching result, and steps that had a secret
@@ -2263,6 +2264,30 @@ value that is not a duration is an error, exit code 2. The summary is kept only 
 `--until` or `--last`. Filters combine with AND, a filtered step is still
 marked seen (so a re-read after a shrink does not re-check it),
 and `max_records` counts printed steps, not skipped ones.
+A twenty-first prompt, `summarize_export`, previews a live
+export: the same OTLP spans the `blackbox_export` tool /
+`blackbox export --live` would POST, through the shared
+`export_otlp` the exporter posts (the same spans
+`blackbox_otel` returns), so the prompt and the export
+always agree — but asking for it posts nothing and changes
+nothing. It takes the export's own settings as arguments
+(`endpoint`, `service_name`, `causal`, `max_retries`,
+`timeout`, plus the `since` / `until` / `last` window),
+validates them the same way the tool does, and names the
+effective settings in the prompt, so a quoted preview says
+where the export would go and how it would be delivered;
+the prompt says plainly that nothing has been posted and
+delivery must not be reported as having happened, that a
+chain parent is not causation, span duration is the gap
+to the next recorded step, and the redacted payload is
+what an export would send. An empty window would export
+no spans, not an error, and a bad endpoint, an empty
+`service_name`, a non-boolean `causal`, a negative or
+non-integer `max_retries`, a non-positive or non-finite
+`timeout`, a bad bound, a reversed window, `last`
+combined with `since` / `until`, or a wrongly typed
+argument is an INVALID_PARAMS error. Works on `.jsonl`
+logs and `.db` stores.
 
 ## What it is not
 
@@ -2276,7 +2301,7 @@ and `max_records` counts printed steps, not skipped ones.
 
 ## Measured
 
-- 1164 tests, all passing (`make test`).
+- 1168 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5620,8 +5645,29 @@ and `max_records` counts printed steps, not skipped ones.
   seeing a hash does not prove the chain intact — no
   verification result, `summarize_verify` checks it.
   Read-only. Works on `.jsonl` logs and `.db` stores,
-  done (v0.185.0). Next: re-scan the parity table for any
-  remaining CLI-only or MCP-only surface.
+  done (v0.185.0).
+
+- Export prompt parity: a twenty-first prompt,
+  `summarize_export`, previews what a live export would
+  POST (the next gap from the v0.185.0 re-scan:
+  `blackbox_export` / `blackbox export --live` had the
+  tool and the command, but no prompt — and `compact`
+  already has `summarize_retention` for its dry runs, so
+  export was the one surface a prompt-only client could
+  not ask about). The prompt lists the same spans,
+  dumped the same way, through the shared `export_otlp`
+  the exporter posts, so the prompt, the tool and the
+  command always agree byte for byte; `endpoint` /
+  `service_name` / `causal` / `max_retries` / `timeout`
+  and the `since` / `until` / `last` window are validated
+  exactly as `blackbox_export` validates them and named
+  in the prompt, but nothing is posted — there is no
+  exporter in the prompt path at all — and the prompt
+  says delivery must not be reported as having happened.
+  Read-only. Works on `.jsonl` logs and `.db` stores,
+  done (v0.186.0). Next: re-scan the parity table for any
+  remaining CLI-only or MCP-only surface (compact /
+  record prompts?).
 
 ## Layout
 
@@ -5655,8 +5701,9 @@ blackbox/
                   summarize_verify, summarize_replay,
                   summarize_span, summarize_show,
                   summarize_transcript, summarize_metrics,
-                  summarize_otel, summarize_tail_sample and
-                  summarize_session_json prompts,
+                  summarize_otel, summarize_tail_sample,
+                  summarize_session_json and
+                  summarize_export prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined
@@ -5784,5 +5831,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1164 tests, all passing
+tests/            1168 tests, all passing
 ```

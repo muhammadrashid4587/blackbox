@@ -8811,7 +8811,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_metrics", "summarize_otel",
                           "summarize_tail_sample",
                           "summarize_session_json",
-                          "summarize_export"])
+                          "summarize_export",
+                          "summarize_compact"])
         self.assertEqual(
             [a["name"] for a in prompts[0]["arguments"]],
             ["focus", "since", "until", "last"])
@@ -8914,6 +8915,11 @@ class MCPServerTest(unittest.TestCase):
             [a["name"] for a in prompts[19]["arguments"]],
             ["since", "until", "last"])
         self.assertFalse(prompts[19]["arguments"][0]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[21]["arguments"]],
+            ["keep_days", "keep_n"])
+        self.assertFalse(prompts[21]["arguments"][0]["required"])
+        self.assertFalse(prompts[21]["arguments"][1]["required"])
 
     def test_prompts_get_includes_transcript_and_verification(self):
         self._init()
@@ -12124,6 +12130,94 @@ class MCPServerTest(unittest.TestCase):
                           "arguments": arguments}))
             self.assertEqual(response["error"]["code"], -32602,
                              arguments)
+
+    def _prompt_compact(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_compact",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_compact_preview(self):
+        self._init()
+        self._seed_query_log()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        text = self._prompt_compact(2, {"keep_n": 1})
+        self.assertIn("nothing has been removed", text)
+        self.assertIn("keep_n 1", text)
+        self.assertIn("do not report a compaction", text)
+        self.assertIn('"changed": true', text)
+        self.assertIn('"compacted": 2', text)
+        self.assertIn('"kept": 1', text)
+        self.assertIn('"checkpoint_hash": null', text)
+        # Asking removed nothing: the log is byte-identical.
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        # Agrees with the shared dry run the tool reports,
+        # byte for byte, and with the blackbox_compact tool.
+        from blackbox.compact import compact_log
+        expected = json.dumps(
+            compact_log(self.path, keep_n=1, dry_run=True),
+            indent=2, sort_keys=True)
+        self.assertTrue(text.endswith(
+            "Compaction that would run:\n" + expected))
+        response = _call(self.server, 3, "blackbox_compact",
+                         {"keepN": 1, "dryRun": True})
+        self.assertTrue(text.endswith(
+            response["result"]["content"][0]["text"]))
+
+    def test_prompts_get_summarize_compact_both_limits(self):
+        self._init()
+        self._seed_query_log()
+        # Both limits combine (AND), like the tool: keep_days
+        # alone would remove nothing (steps are an hour old),
+        # keep_n alone removes two, both still removes two —
+        # the combined result summarize_retention's separate
+        # projections cannot state.
+        text = self._prompt_compact(
+            2, {"keep_days": 30, "keep_n": 1})
+        self.assertIn("keep_days 30, keep_n 1", text)
+        self.assertIn("a record must satisfy both", text)
+        self.assertIn('"compacted": 2', text)
+        # keep_days 0 removes every step already recorded.
+        text = self._prompt_compact(3, {"keep_days": 0})
+        self.assertIn('"compacted": 3', text)
+        self.assertIn('"kept": 0', text)
+        # Nothing to remove is a no-change preview.
+        text = self._prompt_compact(4, {"keep_n": 100})
+        self.assertIn('"changed": false', text)
+        self.assertIn('"compacted": 0', text)
+
+    def test_prompts_get_summarize_compact_empty_log(self):
+        self._init()
+        text = self._prompt_compact(2, {"keep_n": 10})
+        self.assertIn("An empty log is a no-change preview",
+                      text)
+        self.assertIn('"changed": false', text)
+        self.assertIn('"kept": 0', text)
+
+    def test_prompts_get_summarize_compact_rejects_bad(self):
+        self._init()
+        self._seed_query_log()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        for arguments in (
+                {}, {"keep_days": -1}, {"keep_days": "30"},
+                {"keep_days": True},
+                {"keep_days": float("inf")},
+                {"keep_days": float("nan")},
+                {"keep_n": -1}, {"keep_n": 1.5},
+                {"keep_n": True}, {"keep_n": "10"}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_compact",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
 
     def _prompt_metrics(self, msg_id, arguments):
         response = self.server.handle_message(

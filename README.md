@@ -544,7 +544,8 @@ the removed records are gone, the checkpoint certifying only how
 many were removed and the head hash; no limit, a negative,
 non-finite or wrongly typed limit, or a non-boolean `dryRun` is
 an INVALID_PARAMS error and nothing is removed; works on
-`.jsonl` logs and `.db` stores), and
+`.jsonl` logs and `.db` stores; the `summarize_compact` prompt
+previews the same dry run without removing anything), and
 `blackbox_tail_sample` (the session's tail-sampled OTLP span
 export as JSON — only the spans the tail decision keeps, with
 the `tail_sampling` decision recorded alongside — the same
@@ -2288,6 +2289,29 @@ non-integer `max_retries`, a non-positive or non-finite
 combined with `since` / `until`, or a wrongly typed
 argument is an INVALID_PARAMS error. Works on `.jsonl`
 logs and `.db` stores.
+A twenty-second prompt, `summarize_compact`, previews a
+compaction: the same dry-run result the
+`blackbox_compact` tool / `blackbox compact --dry-run`
+would report, through the shared `compact_log`, so the
+prompt and the compaction always agree — but asking
+for it removes nothing and changes nothing. It takes
+the compaction's own limits as arguments (`keep_days`
+/ `keep_n`, at least one required, both combined so a
+record must satisfy both to be kept, unlike
+`summarize_retention`, which projects each rule
+separately), validates them the same way the tool
+does, and names them in the prompt, so a quoted
+preview says which compaction it previews; the prompt
+says plainly that nothing has been removed and a
+compaction must not be reported as having happened,
+that `checkpoint_hash` is null because no checkpoint
+has been written, and that the removed records would
+be gone, certified only by count and head hash. An
+empty log, or nothing to remove, is a no-change
+preview, not an error, and no limit, a negative,
+non-finite or wrongly typed limit is an
+INVALID_PARAMS error. Works on `.jsonl` logs and
+`.db` stores.
 
 ## What it is not
 
@@ -2301,7 +2325,7 @@ logs and `.db` stores.
 
 ## Measured
 
-- 1168 tests, all passing (`make test`).
+- 1172 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5669,6 +5693,31 @@ logs and `.db` stores.
   remaining CLI-only or MCP-only surface (compact /
   record prompts?).
 
+- Compact prompt parity: a twenty-second prompt,
+  `summarize_compact`, previews what a compaction would
+  remove (the next gap from the v0.186.0 re-scan:
+  `blackbox_compact` / `blackbox compact` had the tool
+  and the command, but no prompt of their own —
+  `summarize_retention` projects each retention rule
+  separately with its own defaults, so a prompt-only
+  client could not ask for the one combined result a
+  real run would act on). The prompt lists the same
+  dry-run result, dumped the same way, through the
+  shared `compact_log` with `dry_run=True`, so the
+  prompt, the tool and the command always agree byte
+  for byte; `keep_days` / `keep_n` are validated
+  exactly as `blackbox_compact` validates them (at
+  least one required, both combined so a record must
+  satisfy both to be kept) and named in the prompt,
+  but nothing is removed — the only compaction in the
+  prompt path is the dry run — and the prompt says a
+  compaction must not be reported as having happened
+  and `checkpoint_hash` is null because no checkpoint
+  has been written. Read-only. Works on `.jsonl` logs
+  and `.db` stores, done (v0.187.0). Next: re-scan the
+  parity table for any remaining CLI-only or MCP-only
+  surface (record prompt?).
+
 ## Layout
 
 ```
@@ -5702,8 +5751,9 @@ blackbox/
                   summarize_span, summarize_show,
                   summarize_transcript, summarize_metrics,
                   summarize_otel, summarize_tail_sample,
-                  summarize_session_json and
-                  summarize_export prompts,
+                  summarize_session_json,
+                  summarize_export and
+                  summarize_compact prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined
@@ -5831,5 +5881,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1168 tests, all passing
+tests/            1172 tests, all passing
 ```

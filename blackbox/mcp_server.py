@@ -838,6 +838,16 @@ resource templates, and twenty-one prompts:
                               since / until / last window — a
                               preview only, asking for it posts
                               nothing
+    summarize_compact         a prompt template for summarising
+                              what a compaction would remove:
+                              the same dry-run result
+                              blackbox_compact / `blackbox
+                              compact --dry-run` would report
+                              for the named keep_days / keep_n
+                              limits (at least one, both
+                              combined like the tool) — a
+                              preview only, asking for it
+                              removes nothing
 
 Start it from the CLI:
 
@@ -1777,7 +1787,10 @@ TOOLS = [
                         "the new chain. No limit, a negative or "
                         "wrongly typed limit, or a non-boolean "
                         "'dryRun' is an INVALID_PARAMS error and "
-                        "nothing is removed."),
+                        "nothing is removed; the "
+                        "summarize_compact prompt previews the "
+                        "same dry run without removing "
+                        "anything."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5007,6 +5020,50 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_compact",
+        "description": ("Summarise what a compaction of the "
+                        "recorded session would remove: the "
+                        "same dry-run result the "
+                        "blackbox_compact tool / `blackbox "
+                        "compact --dry-run` would report, "
+                        "through the shared `compact_log`, "
+                        "so the prompt and the compaction "
+                        "always agree. 'keep_days' keeps "
+                        "records from the last that many "
+                        "days (like --keep-days), 'keep_n' "
+                        "keeps the newest that many records "
+                        "(like --keep-n); at least one is "
+                        "required, and with both a record "
+                        "must satisfy both to be kept, the "
+                        "same rule as the tool — unlike "
+                        "summarize_retention, which projects "
+                        "each rule separately. A preview "
+                        "only: asking for this prompt "
+                        "removes nothing and changes "
+                        "nothing."),
+        "arguments": [
+            {
+                "name": "keep_days",
+                "description": ("Keep records from the last "
+                                "this many days, like "
+                                "`blackbox compact "
+                                "--keep-days`. Named in the "
+                                "prompt only — nothing is "
+                                "removed."),
+                "required": False,
+            },
+            {
+                "name": "keep_n",
+                "description": ("Keep the newest this many "
+                                "records, like `blackbox "
+                                "compact --keep-n`. Named in "
+                                "the prompt only — nothing is "
+                                "removed."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 ANALYZE_PROMPT = (
@@ -5562,6 +5619,44 @@ SUMMARIZE_EXPORT_PROMPT = (
     "summarize_replay for the steps and summarize_verify "
     "to check the hash chain.{scope}\n\n"
     "Spans that would be exported:\n{spans}"
+)
+
+SUMMARIZE_COMPACT_PROMPT = (
+    "Summarise what a compaction of this blackbox session "
+    "would remove: how many records would go, how many "
+    "would be kept, and whether that loss looks safe or "
+    "worth keeping whole. This is a preview of the "
+    "blackbox_compact tool / `blackbox compact`, not a "
+    "compaction: nothing has been removed, and asking "
+    "for this prompt removes nothing and changes "
+    "nothing — the limits named below are the ones the "
+    "compaction would run with if it were run, so do "
+    "not report a compaction, a checkpoint or a removal "
+    "as having happened. The result below is the same "
+    "dry-run dict the tool and the command report — "
+    "through the shared `compact_log` with dry_run, so "
+    "the prompt and the compaction always agree. "
+    "'changed' false means nothing would be removed "
+    "and a real run would leave the log byte-identical; "
+    "'changed' true means 'compacted' records would be "
+    "removed and 'kept' kept. 'checkpoint_hash' is null "
+    "in this preview because no checkpoint has been "
+    "written; a real run would write one certifying "
+    "only how many records were removed and the head "
+    "hash up to which they existed — the removed "
+    "records themselves would be gone and could not be "
+    "re-verified, so say what would be lost before "
+    "recommending it. The kept records would be "
+    "renumbered and re-chained from that checkpoint, "
+    "and a trailing summary would be dropped with its "
+    "totals carried into the checkpoint. An empty log "
+    "is a no-change preview, not an error. This prompt "
+    "carries the would-be compaction only, no "
+    "transcript and no retention state — use "
+    "summarize_retention for what earlier compactions "
+    "removed and summarize_replay for the steps."
+    "{scope}\n\n"
+    "Compaction that would run:\n{result}"
 )
 
 
@@ -12542,6 +12637,80 @@ class MCPServer:
             text = SUMMARIZE_EXPORT_PROMPT.format(
                 scope=scope,
                 spans=json.dumps(spans, indent=2, sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_compact":
+            # Preview of blackbox_compact / `blackbox
+            # compact`: validate the same limits the tool
+            # validates (keep_days / keep_n, at least one,
+            # both combined) and list the same dry-run
+            # result through the shared `compact_log` —
+            # but remove nothing. A prompt must never have
+            # the side effect it summarises, so the only
+            # compaction here is dry_run=True; unlike
+            # summarize_retention, which projects each
+            # rule separately, this is the one combined
+            # result a real run would act on.
+            keep_days = arguments.get("keep_days")
+            keep_n = arguments.get("keep_n")
+            if keep_days is not None and (
+                    isinstance(keep_days, bool)
+                    or not isinstance(keep_days, (int, float))
+                    or keep_days != keep_days
+                    or keep_days in (float("inf"),
+                                     float("-inf"))
+                    or keep_days < 0):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_compact 'keep_days' "
+                              "must be a non-negative finite "
+                              "number")
+            if keep_n is not None and (
+                    not isinstance(keep_n, int)
+                    or isinstance(keep_n, bool)
+                    or keep_n < 0):
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_compact 'keep_n' "
+                              "must be a non-negative "
+                              "integer")
+            if keep_days is None and keep_n is None:
+                return _error(msg_id, INVALID_PARAMS,
+                              "summarize_compact needs "
+                              "'keep_days' or 'keep_n', like "
+                              "`blackbox compact` needs "
+                              "--keep-days or --keep-n")
+            # Name every effective limit: a quoted preview
+            # must say which compaction it previews.
+            parts = []
+            if keep_days is not None:
+                parts.append("keep_days %s" % keep_days)
+            if keep_n is not None:
+                parts.append("keep_n %s" % keep_n)
+            scope = ("\n\nCompaction preview: %s — the same "
+                     "limits `blackbox compact "
+                     "--keep-days / --keep-n` and the "
+                     "blackbox_compact tool take%s. "
+                     "Nothing has been removed."
+                     % (", ".join(parts),
+                        "; with both, a record must "
+                        "satisfy both to be kept"
+                        if len(parts) == 2 else ""))
+            try:
+                result = compact_log(
+                    self.log_path, keep_days=keep_days,
+                    keep_n=keep_n, dry_run=True)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            except OSError as exc:
+                return _error(msg_id, INVALID_PARAMS,
+                              "cannot read session: %s" % exc)
+            text = SUMMARIZE_COMPACT_PROMPT.format(
+                scope=scope,
+                result=json.dumps(result, indent=2,
+                                  sort_keys=True))
             return _result(msg_id, {
                 "description": description,
                 "messages": [{"role": "user",

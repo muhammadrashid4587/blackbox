@@ -51,6 +51,39 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(summary["payload"]["total_tokens"], 220)
         self.assertEqual(summary["payload"]["task"], "t")
 
+    def test_preview_records_writes_nothing(self):
+        with Recorder(self.path) as rec:
+            rec.record("note", {"text": "one"},
+                       ts="2026-11-24T01:00:00Z")
+            steps = [{"type": "tool_call",
+                      "payload": {"tool": "search",
+                                  "api_key": "sk-secret-value"},
+                      "tokens": 5,
+                      "ts": "2026-11-24T01:01:00Z"},
+                     {"type": "note", "payload": {"text": "two"},
+                      "ts": "2026-11-24T01:02:00Z"}]
+            preview = rec.preview_records(steps)
+            # Previewing again is identical: the chain head
+            # did not move and nothing was written.
+            self.assertEqual(rec.preview_records(steps), preview)
+            self.assertEqual([r["seq"] for r in preview], [1, 2])
+            self.assertEqual(preview[1]["prev_hash"],
+                             preview[0]["hash"])
+            self.assertNotIn("sk-secret-value",
+                             json.dumps(preview))
+            with open(self.path) as f:
+                self.assertEqual(len(f.readlines()), 1)
+            # Recording the same steps appends exactly the
+            # previewed records.
+            for step in steps:
+                rec.record(step["type"], step["payload"],
+                           tokens=step.get("tokens"),
+                           ts=step["ts"])
+        with open(self.path) as f:
+            records = [json.loads(line) for line in f]
+        self.assertEqual(records[1:3], preview)
+        self.assertTrue(verify(self.path)["ok"])
+
     def test_record_after_close_raises(self):
         rec = Recorder(self.path)
         rec.record("note", {"text": "x"})

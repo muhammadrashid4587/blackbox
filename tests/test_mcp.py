@@ -8812,7 +8812,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_tail_sample",
                           "summarize_session_json",
                           "summarize_export",
-                          "summarize_compact"])
+                          "summarize_compact",
+                          "summarize_record"])
         self.assertEqual(
             [a["name"] for a in prompts[0]["arguments"]],
             ["focus", "since", "until", "last"])
@@ -8920,6 +8921,12 @@ class MCPServerTest(unittest.TestCase):
             ["keep_days", "keep_n"])
         self.assertFalse(prompts[21]["arguments"][0]["required"])
         self.assertFalse(prompts[21]["arguments"][1]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[22]["arguments"]],
+            ["type", "payload", "tokens", "ts", "task",
+             "model", "steps"])
+        self.assertFalse(prompts[22]["arguments"][0]["required"])
+        self.assertFalse(prompts[22]["arguments"][6]["required"])
 
     def test_prompts_get_includes_transcript_and_verification(self):
         self._init()
@@ -12218,6 +12225,184 @@ class MCPServerTest(unittest.TestCase):
                              arguments)
         with open(self.path, "rb") as f:
             self.assertEqual(f.read(), before)
+
+    def _prompt_record(self, msg_id, arguments):
+        response = self.server.handle_message(
+            _request(msg_id, "prompts/get",
+                     {"name": "summarize_record",
+                      "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_record_preview(self):
+        self._init()
+        self._seed_query_log()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        arguments = {
+            "type": "tool_call",
+            "payload": {"tool": "search",
+                        "api_key": "sk-secret-value-123456"},
+            "tokens": 12,
+            # An offset ts is normalised to UTC, like the tool.
+            "ts": "2026-11-24T03:00:00+02:00",
+            "task": "research", "model": "gpt-5"}
+        text = self._prompt_record(2, arguments)
+        self.assertIn("nothing has been recorded", text)
+        self.assertIn("Record preview: 1 step, task research, "
+                      "model gpt-5", text)
+        self.assertIn("do not report a step as recorded", text)
+        self.assertIn("records below are exact", text)
+        # The secret is redacted in the preview, as written.
+        self.assertNotIn("sk-secret-value", text)
+        self.assertIn("[REDACTED]", text)
+        # Asking recorded and renamed nothing.
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(self.server.recorder.task, "mcp test")
+        self.assertIsNone(self.server.recorder.model)
+        preview = json.loads(text.split(
+            "Records that would be appended:\n", 1)[1])
+        self.assertEqual(preview["count"], 1)
+        self.assertEqual(preview["task"], "research")
+        self.assertEqual(preview["model"], "gpt-5")
+        self.assertEqual(preview["would_report"],
+                         "recorded step 3 (tool_call)")
+        record = preview["records"][0]
+        self.assertEqual(record["seq"], 3)
+        self.assertEqual(record["ts"], "2026-11-24T01:00:00Z")
+        # Recording the same arguments now appends exactly
+        # the previewed record and reports would_report.
+        response = _call(self.server, 3, "blackbox_record",
+                         arguments)
+        self.assertEqual(response["result"]["content"][0]["text"],
+                         preview["would_report"])
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual(records[3], record)
+        self.assertEqual(records[-1]["payload"]["task"],
+                         "research")
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_prompts_get_summarize_record_bulk_steps(self):
+        self._init()
+        self._seed_query_log()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        arguments = {"steps": [
+            {"type": "model_call", "payload": {"prompt": "hi"},
+             "tokens": {"input": 1200, "output": 340},
+             "ts": "2026-11-24T01:00:00Z"},
+            {"type": "note", "ts": "2026-11-24T01:01:00Z"}],
+            "task": "bulk run", "model": "gpt-5"}
+        text = self._prompt_record(2, arguments)
+        self.assertIn("Record preview: 2 steps, task bulk run, "
+                      "model gpt-5", text)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        preview = json.loads(text.split(
+            "Records that would be appended:\n", 1)[1])
+        self.assertEqual(preview["would_report"],
+                         "recorded 2 steps (seqs 3-4)")
+        first, second = preview["records"]
+        self.assertEqual(second["prev_hash"], first["hash"])
+        self.assertEqual(second["payload"], {})
+        response = _call(self.server, 3, "blackbox_record",
+                         arguments)
+        self.assertEqual(response["result"]["content"][0]["text"],
+                         preview["would_report"])
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual(records[3:5], preview["records"])
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_prompts_get_summarize_record_empty_log_no_ts(self):
+        self._init()
+        text = self._prompt_record(2, {"type": "note",
+                                       "payload": {"text": "hi"}})
+        # No ts: stamped at preview time, and the prompt says
+        # a later recording would stamp and hash differently.
+        self.assertIn("stamped with the time of this preview",
+                      text)
+        self.assertIn("task mcp test, model None", text)
+        preview = json.loads(text.split(
+            "Records that would be appended:\n", 1)[1])
+        record = preview["records"][0]
+        self.assertEqual(record["seq"], 0)
+        self.assertEqual(record["prev_hash"], "0" * 64)
+        self.assertTrue(record["ts"].endswith("Z"))
+        self.assertIsNone(preview["model"])
+        # The next real step still takes seq 0.
+        response = _call(self.server, 3, "blackbox_record",
+                         {"type": "note", "payload": {}})
+        self.assertIn("recorded step 0",
+                      response["result"]["content"][0]["text"])
+
+    def test_prompts_get_summarize_record_rejects_bad(self):
+        self._init()
+        self._seed_query_log()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        good = {"type": "note", "payload": {"text": "ok"}}
+        for arguments in (
+                {}, {"payload": {}},
+                {"type": "summary"}, {"type": "checkpoint"},
+                {"type": ""}, {"type": 42},
+                {"type": "note", "payload": []},
+                {"type": "note", "payload": "hi"},
+                {"type": "note", "tokens": -1},
+                {"type": "note", "tokens": True},
+                {"type": "note", "tokens": 1.5},
+                {"type": "note", "tokens": {"input": -1}},
+                {"type": "note", "ts": "not-a-time"},
+                {"type": "note", "ts": "2026-11-24T01:00:00"},
+                {"type": "note", "ts": 1763946000},
+                dict(good, task=""), dict(good, model=""),
+                dict(good, task=42), dict(good, model=True),
+                {"steps": []}, {"steps": "note"},
+                {"steps": [good, {"type": "summary"}]},
+                {"steps": [{"type": "note", "tokens": -1}]},
+                {"steps": [good], "type": "note"},
+                {"steps": [good], "payload": {}},
+                {"steps": [good], "tokens": 1},
+                {"steps": [good],
+                 "ts": "2026-11-24T01:00:00Z"},
+                # A rejected preview renames nothing either.
+                {"type": "note", "ts": "bad",
+                 "task": "should not stick"}):
+            response = self.server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_record",
+                          "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(self.server.recorder.task, "mcp test")
+
+    def test_prompts_get_summarize_record_sqlite_store(self):
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path)
+        try:
+            server.handle_message(_request(1, "initialize", {}))
+            response = server.handle_message(
+                _request(2, "prompts/get",
+                         {"name": "summarize_record",
+                          "arguments": {
+                              "type": "note",
+                              "payload": {"text": "one"},
+                              "ts": "2026-11-24T01:00:00Z"}}))
+            self.assertNotIn("error", response)
+            text = (response["result"]["messages"][0]
+                    ["content"]["text"])
+            self.assertIn('"seq": 0', text)
+        finally:
+            server.close()
+        # Only the summary was written, on close.
+        records = load_records(db_path)
+        self.assertEqual([r["type"] for r in records],
+                         ["summary"])
+        self.assertTrue(verify(db_path)["ok"])
 
     def _prompt_metrics(self, msg_id, arguments):
         response = self.server.handle_message(

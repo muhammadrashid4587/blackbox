@@ -216,6 +216,59 @@ class Recorder:
         self._file.flush()
         os.fsync(self._file.fileno())
 
+    def _build_record(self, seq, prev_hash, event_type, payload,
+                      tokens=None, ts=None):
+        """The record `record` would write for one step at `seq`.
+
+        Payload redacted before hashing, ts normalised to UTC
+        (or stamped now), hash over the whole record — the one
+        construction both `record` and `preview_records` use, so
+        a preview and the append it previews always agree.
+        """
+        record = {
+            "seq": seq,
+            "ts": _normalize_ts(ts) if ts is not None else _now_iso(),
+            "type": event_type,
+            "payload": redact(payload),
+            "tokens": tokens,
+            "prev_hash": prev_hash,
+        }
+        record["hash"] = _hash_record(record)
+        return record
+
+    def preview_records(self, steps):
+        """The records appending `steps` would write, writing none.
+
+        Each step is {"type": ..., "payload": {...}, "tokens":
+        ..., "ts": ...} with payload, tokens and ts optional —
+        the same step dicts the bulk record paths validate. The
+        records are built from the current chain head through
+        `_build_record`, chained onto each other, so with an
+        explicit ts on every step they are byte for byte the
+        records a record call now would append; a step with no
+        ts is stamped with the preview's time, so recording it
+        later would stamp (and hash) it differently, and any
+        step recorded first would move the seq and prev_hash.
+        Nothing is written, the chain head does not move, and
+        no sampling draw is taken: with sampling on this is the
+        record a kept step would write, not a prediction that
+        it would be kept. A bad ts raises ValueError, like
+        `record`, before anything is built past it.
+        """
+        if self._closed:
+            raise RuntimeError("Recorder is closed")
+        records = []
+        seq, prev_hash = self._seq, self._prev_hash
+        for step in steps:
+            record = self._build_record(
+                seq, prev_hash, step["type"],
+                step.get("payload") or {},
+                tokens=step.get("tokens"), ts=step.get("ts"))
+            records.append(record)
+            seq += 1
+            prev_hash = record["hash"]
+        return records
+
     def record(self, event_type, payload, tokens=None, ts=None):
         """Append one step. Payload is redacted before hashing/writing.
 
@@ -234,15 +287,9 @@ class Recorder:
         if self._rng.random() >= self.sample_rate:
             self._sampled_out += 1
             return None
-        record = {
-            "seq": self._seq,
-            "ts": _normalize_ts(ts) if ts is not None else _now_iso(),
-            "type": event_type,
-            "payload": redact(payload),
-            "tokens": tokens,
-            "prev_hash": self._prev_hash,
-        }
-        record["hash"] = _hash_record(record)
+        record = self._build_record(self._seq, self._prev_hash,
+                                    event_type, payload,
+                                    tokens=tokens, ts=ts)
         self._write_record(record)
         if self._started is None:
             self._started = record["ts"]

@@ -221,7 +221,9 @@ the summary carries them and a `model_call` with no model of its
 own is priced against `model` — while without them the session
 keeps its current names, like the CLI defaulting to the log's
 existing values, and an empty or wrongly typed name is an
-INVALID_PARAMS error with nothing recorded and nothing renamed), `blackbox_verify`
+INVALID_PARAMS error with nothing recorded and nothing renamed;
+the `summarize_record` prompt previews the same append without
+recording anything), `blackbox_verify`
 (check the chain — the same shared `verify` result the
 `blackbox://session/verify` resource serves as JSON and the
 `summarize_verify` prompt lists; takes no arguments, the whole
@@ -2312,6 +2314,35 @@ preview, not an error, and no limit, a negative,
 non-finite or wrongly typed limit is an
 INVALID_PARAMS error. Works on `.jsonl` logs and
 `.db` stores.
+A twenty-third prompt, `summarize_record`, previews an
+append: the same records the `blackbox_record` tool /
+`blackbox record` would write, through the shared
+`Recorder.preview_records` over the same record
+construction, so the prompt and the append always agree
+— but asking for it records nothing and renames
+nothing. It takes the record's own arguments as
+arguments (one step's `type` / `payload` / `tokens` /
+`ts`, or a bulk `steps` array never combined with the
+single-step arguments, plus `task` / `model` session
+names), validates them the same way the tool does
+through the shared `_validate_record_arguments`, and
+names the effective task and model in the prompt, so a
+quoted preview says which append it previews; the
+payload is shown redacted, as it would be written, and
+the prompt says plainly that nothing has been recorded
+and a step must not be reported as recorded, that
+`prev_hash` is the chain head, not causation, and that
+a would-be hash proves nothing is recorded. With a
+`ts` on every step the previewed records are exact —
+recording them now appends them byte for byte; a step
+with no `ts` is stamped at preview time, so recording
+it later would stamp and hash it differently. An empty
+log previews seq 0 on the genesis hash, not an error,
+and a missing or reserved `type`, a non-object
+`payload`, bad `tokens`, a bad `ts`, an empty or
+wrongly typed `task` / `model`, a bad or mixed-in
+`steps` batch is an INVALID_PARAMS error. Works on
+`.jsonl` logs and `.db` stores.
 
 ## What it is not
 
@@ -2325,7 +2356,7 @@ INVALID_PARAMS error. Works on `.jsonl` logs and
 
 ## Measured
 
-- 1172 tests, all passing (`make test`).
+- 1178 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5714,16 +5745,45 @@ INVALID_PARAMS error. Works on `.jsonl` logs and
   compaction must not be reported as having happened
   and `checkpoint_hash` is null because no checkpoint
   has been written. Read-only. Works on `.jsonl` logs
-  and `.db` stores, done (v0.187.0). Next: re-scan the
-  parity table for any remaining CLI-only or MCP-only
-  surface (record prompt?).
+  and `.db` stores, done (v0.187.0).
+
+- Record prompt parity: a twenty-third prompt,
+  `summarize_record`, previews what recording a step
+  would append (the next gap from the v0.187.0 re-scan:
+  `blackbox_record` / `blackbox record` had the tool and
+  the command, but no prompt — the one write a
+  prompt-only client could not ask about before making
+  it). The prompt lists the same records, dumped the
+  same way, through the shared
+  `Recorder.preview_records` over the one record
+  construction `record` writes with, so the prompt, the
+  tool and the command always agree byte for byte; the
+  single-step and bulk `steps` arguments and the
+  `task` / `model` names are validated exactly as
+  `blackbox_record` validates them through the shared
+  `_validate_record_arguments` (which also tightens the
+  tool's single-step form to the bulk rule: a reserved
+  type or negative/boolean tokens are now rejected
+  there too, like the CLI), the effective names are
+  named in the prompt, but nothing is appended and
+  nothing is renamed — there is no record call in the
+  prompt path at all — and the prompt says a step must
+  not be reported as recorded. A step with no `ts` is
+  stamped at preview time and the prompt says a later
+  recording would hash differently. Read-only. Works on
+  `.jsonl` logs and `.db` stores, done (v0.188.0).
+  Next: re-scan the parity table for any remaining
+  CLI-only or MCP-only surface (sample prompt?).
 
 ## Layout
 
 ```
 blackbox/
   recorder.py     append-only hash-chained log, fsync per record,
-                  head-based span sampling (sample_rate, seeded RNG)
+                  head-based span sampling (sample_rate, seeded RNG);
+                  `preview_records` builds the records an append
+                  would write without writing them, for the
+                  summarize_record prompt
   sqlite_store.py SQLite store: same records, same chain, WAL + synchronous=FULL
   costs.py        per-model cost tracking: list prices, cost math
   mcp_server.py   MCP server on stdio: record / verify / replay /
@@ -5752,8 +5812,8 @@ blackbox/
                   summarize_transcript, summarize_metrics,
                   summarize_otel, summarize_tail_sample,
                   summarize_session_json,
-                  summarize_export and
-                  summarize_compact prompts,
+                  summarize_export, summarize_compact and
+                  summarize_record prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
                   SamplingError / NotSupported / Declined
@@ -5881,5 +5941,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1172 tests, all passing
+tests/            1178 tests, all passing
 ```

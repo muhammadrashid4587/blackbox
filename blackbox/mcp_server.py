@@ -185,7 +185,7 @@ twenty-five tools:
                       bounded poll after a cursor)
 
 It also exposes the session as seventeen resources, fourteen
-resource templates, and twenty-one prompts:
+resource templates, and twenty-three prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -848,6 +848,18 @@ resource templates, and twenty-one prompts:
                               combined like the tool) — a
                               preview only, asking for it
                               removes nothing
+    summarize_record          a prompt template for summarising
+                              what recording a step (or a bulk
+                              'steps' array) would append: the
+                              same records blackbox_record /
+                              `blackbox record` would write,
+                              redacted and hash-chained from
+                              the current head, with the same
+                              type / payload / tokens / ts /
+                              task / model arguments — a
+                              preview only, asking for it
+                              records nothing and renames
+                              nothing
 
 Start it from the CLI:
 
@@ -937,8 +949,8 @@ def _error(msg_id, code, message):
             "error": {"code": code, "message": message}}
 
 
-def _validate_bulk_steps(steps):
-    """Validate a `blackbox_record` bulk `steps` array.
+def _validate_bulk_steps(steps, owner="blackbox_record"):
+    """Validate a record bulk `steps` array.
 
     The MCP analogue of the JSON array `blackbox record --stdin` /
     `--file` reads: each step is {"type": ..., "payload": {...},
@@ -949,8 +961,8 @@ def _validate_bulk_steps(steps):
     a plain message naming the offending step.
     """
     if not isinstance(steps, list) or not steps:
-        raise ValueError("blackbox_record 'steps' must be a "
-                         "non-empty array of step objects")
+        raise ValueError("%s 'steps' must be a non-empty "
+                         "array of step objects" % owner)
     validated = []
     for index, step in enumerate(steps):
         where = "steps step %d" % (index + 1)
@@ -997,6 +1009,65 @@ def _validate_bulk_steps(steps):
     return validated
 
 
+def _validate_record_arguments(arguments, owner):
+    """Validate record arguments for the tool or its prompt.
+
+    `owner` is "blackbox_record" or "summarize_record" and
+    names the caller in error messages. One validation for
+    both, so the prompt previews exactly the append the tool
+    would accept — and rejects exactly what it would reject:
+    a bulk `steps` array (never combined with the single-step
+    type / payload / tokens / ts) or one step's type /
+    payload / tokens / ts, plus optional task / model session
+    names. A reserved type ('summary' / 'checkpoint'), a
+    non-object payload, negative, boolean or wrongly typed
+    tokens, a bad or timezone-less ts, or an empty or wrongly
+    typed name raises ValueError; nothing is recorded or
+    renamed for any of them. Returns (steps, task, model)
+    with steps the normalised step dicts — one dict for the
+    single-step form.
+    """
+    task = arguments.get("task")
+    model = arguments.get("model")
+    for name, value in (("task", task), ("model", model)):
+        if value is not None and (not isinstance(value, str)
+                                  or not value):
+            raise ValueError("%s %r must be a non-empty string"
+                             % (owner, name))
+    steps = arguments.get("steps")
+    if steps is not None:
+        if any(arguments.get(key) is not None
+               for key in ("type", "payload", "tokens", "ts")):
+            raise ValueError(
+                "%s 'steps' cannot be combined with 'type', "
+                "'payload', 'tokens' or 'ts' — each step "
+                "carries its own" % owner)
+        return _validate_bulk_steps(steps, owner), task, model
+    event_type = arguments.get("type")
+    if not isinstance(event_type, str) or not event_type:
+        raise ValueError("%s needs a string 'type'" % owner)
+    if event_type in ("summary", "checkpoint"):
+        raise ValueError("%s 'type' must name a step type, "
+                         "not 'summary' or 'checkpoint'" % owner)
+    payload = arguments.get("payload")
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise ValueError("%s 'payload' must be an object" % owner)
+    # The single step, validated by the bulk rule so the two
+    # forms can never drift (tokens, ts); only its messages
+    # are reworded from "steps step 1" to the owner.
+    try:
+        steps = _validate_bulk_steps(
+            [{"type": event_type, "payload": payload,
+              "tokens": arguments.get("tokens"),
+              "ts": arguments.get("ts")}], owner)
+    except ValueError as exc:
+        raise ValueError(str(exc).replace(
+            "steps step 1: ", "%s " % owner, 1)) from None
+    return steps, task, model
+
+
 TOOLS = [
     {
         "name": "blackbox_record",
@@ -1026,7 +1097,10 @@ TOOLS = [
                         "against 'model'); without them the session "
                         "keeps its current names, and an empty or "
                         "wrongly typed name is an INVALID_PARAMS "
-                        "error and nothing is recorded."),
+                        "error and nothing is recorded; the "
+                        "summarize_record prompt previews the "
+                        "same append without recording "
+                        "anything."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5064,6 +5138,95 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_record",
+        "description": ("Summarise what recording a step in "
+                        "this session would append: the same "
+                        "records the blackbox_record tool / "
+                        "`blackbox record` would write — "
+                        "redacted, hash-chained from the "
+                        "current head — through the shared "
+                        "`Recorder.preview_records`, so the "
+                        "prompt and the append always agree. "
+                        "'type' / 'payload' / 'tokens' / "
+                        "'ts' name one step, or 'steps' a "
+                        "bulk array of step objects like "
+                        "`blackbox record --stdin` / "
+                        "`--file` (never combined with the "
+                        "single-step arguments); 'task' / "
+                        "'model' name the session like "
+                        "--task / --model. A preview only: "
+                        "asking for this prompt records "
+                        "nothing and renames nothing."),
+        "arguments": [
+            {
+                "name": "type",
+                "description": ("Step type, e.g. model_call, "
+                                "tool_call, tool_result — "
+                                "required unless 'steps' is "
+                                "given. Named in the prompt "
+                                "only — nothing is recorded."),
+                "required": False,
+            },
+            {
+                "name": "payload",
+                "description": ("Step data as a JSON object "
+                                "(default {}); shown redacted, "
+                                "as it would be written."),
+                "required": False,
+            },
+            {
+                "name": "tokens",
+                "description": ("Token count (int) or "
+                                "input/output split "
+                                "({\"input\": n, "
+                                "\"output\": n})."),
+                "required": False,
+            },
+            {
+                "name": "ts",
+                "description": ("ISO 8601 timestamp for the "
+                                "step, with a timezone, like "
+                                "`blackbox record --ts` "
+                                "(default: now, stamped at "
+                                "preview time)."),
+                "required": False,
+            },
+            {
+                "name": "task",
+                "description": ("Name the session's task, "
+                                "like `blackbox record "
+                                "--task` (default: keep the "
+                                "session's current task). "
+                                "Named in the prompt only — "
+                                "nothing is renamed."),
+                "required": False,
+            },
+            {
+                "name": "model",
+                "description": ("Name the session's model, "
+                                "like `blackbox record "
+                                "--model` (default: keep the "
+                                "session's current model). "
+                                "Named in the prompt only — "
+                                "nothing is renamed."),
+                "required": False,
+            },
+            {
+                "name": "steps",
+                "description": ("Bulk steps, like the JSON "
+                                "array `blackbox record "
+                                "--stdin` / `--file` reads: "
+                                "each step carries its own "
+                                "type and optionally payload, "
+                                "tokens and ts; cannot be "
+                                "combined with the "
+                                "single-step type / payload / "
+                                "tokens / ts."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 ANALYZE_PROMPT = (
@@ -5659,6 +5822,46 @@ SUMMARIZE_COMPACT_PROMPT = (
     "Compaction that would run:\n{result}"
 )
 
+SUMMARIZE_RECORD_PROMPT = (
+    "Summarise what recording this step in the blackbox "
+    "session would append: what the step is, what its "
+    "payload says, what tokens it carries, and whether "
+    "recording it looks right. This is a preview of the "
+    "blackbox_record tool / `blackbox record`, not a "
+    "recording: nothing has been recorded, and asking for "
+    "this prompt records nothing and renames nothing — "
+    "the task and model named below are the names the "
+    "session would carry if it were run, so do not report "
+    "a step as recorded, a seq as taken, or the session "
+    "as renamed. The records below are the same records "
+    "the append would write — through the shared "
+    "`Recorder.preview_records` over the same record "
+    "construction, redacted before hashing like every "
+    "record — so the prompt and the append always agree; "
+    "a redacted value is gone, so do not guess what was "
+    "cut, and it is that redacted payload, not the "
+    "original, that would be written. 'seq' is the next "
+    "step number and 'prev_hash' the current chain head "
+    "(all zeros means the log is empty and this would be "
+    "its first record); the chain is order, not causation, "
+    "so do not read a prev_hash as a causal parent, and "
+    "seeing a would-be hash does not prove anything is "
+    "recorded or the chain intact — use summarize_verify "
+    "to check the log as it stands. Tokens are a plain "
+    "int count or an input/output split and a record "
+    "carries no cost (never a guessed number); a "
+    "model_call with no model of its own would be priced "
+    "in the summary against the session model named "
+    "below. 'would_report' is the result line the tool "
+    "or command would print. This prompt carries the "
+    "would-be append only, no transcript of the session "
+    "so far — use summarize_replay or "
+    "summarize_session_json for the steps already "
+    "recorded."
+    "{scope}\n\n"
+    "Records that would be appended:\n{result}"
+)
+
 
 def _usd(cost):
     """A USD amount with no trailing zeros: 0.0049, not 0.004900."""
@@ -5821,101 +6024,58 @@ class MCPServer:
         })
 
     def _tool_record(self, msg_id, arguments):
-        task = arguments.get("task")
-        model = arguments.get("model")
-        for name, value in (("task", task), ("model", model)):
-            if value is not None and (not isinstance(value, str)
-                                      or not value):
-                return _error(msg_id, INVALID_PARAMS,
-                              "blackbox_record %r must be a "
-                              "non-empty string" % name)
-        steps = arguments.get("steps")
-        if steps is not None:
-            # Bulk parity with `blackbox record --stdin` / `--file`:
-            # each step carries its own type/payload/tokens/ts, so
-            # the single-step arguments must not be mixed in (task /
-            # model still name the session, like the CLI flags).
-            # Every step is validated before any is recorded, so a
-            # bad batch records nothing and renames nothing.
-            if any(arguments.get(key) is not None
-                   for key in ("type", "payload", "tokens", "ts")):
-                return _error(
-                    msg_id, INVALID_PARAMS,
-                    "blackbox_record 'steps' cannot be combined "
-                    "with 'type', 'payload', 'tokens' or 'ts' — "
-                    "each step carries its own")
-            try:
-                steps = _validate_bulk_steps(steps)
-            except ValueError as exc:
-                return _error(msg_id, INVALID_PARAMS, str(exc))
-            old_task, old_model = self.recorder.task, self.recorder.model
-            if task is not None:
-                self.recorder.task = task
-            if model is not None:
-                self.recorder.model = model
-            try:
-                seqs = [self.recorder.record(step["type"],
-                                             step["payload"],
-                                             tokens=step["tokens"],
-                                             ts=step["ts"])
-                        for step in steps]
-            except ValueError as exc:
-                self.recorder.task = old_task
-                self.recorder.model = old_model
-                return _error(msg_id, INVALID_PARAMS, str(exc))
-            # The CLI bulk result line, sampled-out steps included.
-            seqs = [seq for seq in seqs if seq is not None]
-            if not seqs:
-                text = "recorded 0 steps (all sampled out)"
-            elif len(seqs) == 1:
-                text = "recorded step %d (%s)" % (seqs[0],
-                                                  steps[0]["type"])
-            else:
-                text = ("recorded %d steps (seqs %d-%d)"
-                        % (len(seqs), seqs[0], seqs[-1]))
-            return self._tool_result(msg_id, text)
-        event_type = arguments.get("type")
-        if not isinstance(event_type, str) or not event_type:
-            return _error(msg_id, INVALID_PARAMS,
-                          "blackbox_record needs a string 'type'")
-        payload = arguments.get("payload") or {}
-        if not isinstance(payload, dict):
-            return _error(msg_id, INVALID_PARAMS,
-                          "payload must be an object")
-        tokens = arguments.get("tokens")
-        if tokens is not None and not isinstance(tokens, (int, dict)):
-            return _error(msg_id, INVALID_PARAMS,
-                          "tokens must be an int or an input/output object")
-        ts = arguments.get("ts")
-        if ts is not None and not isinstance(ts, str):
-            return _error(msg_id, INVALID_PARAMS,
-                          "ts must be an ISO 8601 timestamp string "
-                          "with a timezone, e.g. 2026-11-24T01:00:00Z")
-        # --task / --model parity: name the session before the step
-        # is recorded, so a model_call with no model of its own is
-        # priced against the named model and the summary on close
-        # carries both names, exactly as a CLI record with the
-        # flags writes it. The names stick for later steps (the
-        # session continues); no argument keeps the current names,
-        # like the CLI defaulting to the log's existing values.
+        # One validation with the summarize_record prompt
+        # (`_validate_record_arguments`), so the prompt previews
+        # exactly the append this tool would accept: a bulk
+        # 'steps' array like `blackbox record --stdin` /
+        # `--file` (each step its own type/payload/tokens/ts,
+        # never combined with the single-step arguments) or one
+        # step, plus task / model session names like --task /
+        # --model. Every step is validated before any is
+        # recorded, so a bad batch records nothing and renames
+        # nothing.
+        try:
+            steps, task, model = _validate_record_arguments(
+                arguments, "blackbox_record")
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
+        # --task / --model parity: name the session before the
+        # steps are recorded, so a model_call with no model of
+        # its own is priced against the named model and the
+        # summary on close carries both names, exactly as a CLI
+        # record with the flags writes it. The names stick for
+        # later steps (the session continues); no argument
+        # keeps the current names, like the CLI defaulting to
+        # the log's existing values.
         old_task, old_model = self.recorder.task, self.recorder.model
         if task is not None:
             self.recorder.task = task
         if model is not None:
             self.recorder.model = model
         try:
-            seq = self.recorder.record(event_type, payload,
-                                       tokens=tokens, ts=ts)
+            seqs = [self.recorder.record(step["type"],
+                                         step["payload"],
+                                         tokens=step["tokens"],
+                                         ts=step["ts"])
+                    for step in steps]
         except ValueError as exc:
-            # A bad ts (unparseable, or no timezone): the Recorder
-            # raises before writing, so the log is untouched — the
-            # tool-call analogue of `blackbox record --ts` exiting
-            # non-zero on the same input. The session names are
-            # restored too: a rejected call renames nothing.
-            self.recorder.task, self.recorder.model = old_task, old_model
+            # Unreachable after validation (a bad ts is caught
+            # there); kept so a rejected call still renames
+            # nothing if recording ever learns a new refusal.
+            self.recorder.task = old_task
+            self.recorder.model = old_model
             return _error(msg_id, INVALID_PARAMS, str(exc))
-        return self._tool_result(
-            msg_id, "recorded step %d (%s)" % (seq, event_type))
+        # The CLI result line, sampled-out steps included.
+        seqs = [seq for seq in seqs if seq is not None]
+        if not seqs:
+            text = "recorded 0 steps (all sampled out)"
+        elif len(seqs) == 1:
+            text = "recorded step %d (%s)" % (seqs[0],
+                                              steps[0]["type"])
+        else:
+            text = ("recorded %d steps (seqs %d-%d)"
+                    % (len(seqs), seqs[0], seqs[-1]))
+        return self._tool_result(msg_id, text)
 
     def _tool_verify(self, msg_id):
         result = verify(self.log_path)
@@ -12708,6 +12868,82 @@ class MCPServer:
                 return _error(msg_id, INVALID_PARAMS,
                               "cannot read session: %s" % exc)
             text = SUMMARIZE_COMPACT_PROMPT.format(
+                scope=scope,
+                result=json.dumps(result, indent=2,
+                                  sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_record":
+            # Preview of blackbox_record / `blackbox record`:
+            # validate the same arguments the tool validates
+            # (one step or a bulk 'steps' array, task / model
+            # names) through the shared
+            # `_validate_record_arguments`, and list the same
+            # records through the shared
+            # `Recorder.preview_records` — but append nothing
+            # and rename nothing. A prompt must never have
+            # the side effect it summarises, so there is no
+            # record call in the prompt path at all.
+            try:
+                steps, task, model = _validate_record_arguments(
+                    arguments, "summarize_record")
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            effective_task = (task if task is not None
+                              else self.recorder.task)
+            effective_model = (model if model is not None
+                               else self.recorder.model)
+            try:
+                records = self.recorder.preview_records(steps)
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            if len(records) == 1:
+                would_report = ("recorded step %d (%s)"
+                                % (records[0]["seq"],
+                                   records[0]["type"]))
+            else:
+                would_report = ("recorded %d steps (seqs %d-%d)"
+                                % (len(records),
+                                   records[0]["seq"],
+                                   records[-1]["seq"]))
+            result = {"count": len(records),
+                      "model": effective_model,
+                      "records": records,
+                      "task": effective_task,
+                      "would_report": would_report}
+            # Name the effective session names and the form:
+            # a quoted preview must say which append it
+            # previews.
+            scope = ("\n\nRecord preview: %s, task %s, "
+                     "model %s — the same arguments "
+                     "`blackbox record --type / --payload / "
+                     "--tokens / --ts / --task / --model` "
+                     "(or --stdin / --file for 'steps') and "
+                     "the blackbox_record tool take. "
+                     "Nothing has been recorded."
+                     % ("%d step%s" % (len(records),
+                                       "s" if len(records) != 1
+                                       else ""),
+                        effective_task, effective_model))
+            if any(step["ts"] is None for step in steps):
+                scope += ("\n\nA step with no 'ts' is "
+                          "stamped with the time of this "
+                          "preview; recording it later "
+                          "would stamp it then, so its ts "
+                          "and hash would differ from the "
+                          "ones below.")
+            else:
+                scope += ("\n\nEvery step carries a 'ts', "
+                          "so the records below are exact: "
+                          "recording them now, with no "
+                          "other step recorded first, "
+                          "would append them byte for "
+                          "byte.")
+            text = SUMMARIZE_RECORD_PROMPT.format(
                 scope=scope,
                 result=json.dumps(result, indent=2,
                                   sort_keys=True))

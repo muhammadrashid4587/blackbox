@@ -15,7 +15,12 @@ Two pieces:
                     raises a clear error when the client declines or
                     does not support sampling. `sample_or_none()` is
                     the same call with a None fallback instead of
-                    an exception.
+                    an exception. `sampling_params()` is the shared
+                    validation / redaction / params construction
+                    behind it, so the summarize_sample prompt can
+                    preview exactly the request `sample()` (and the
+                    blackbox_sample tool) would send, sending
+                    nothing.
     StdioTransport  the JSON-RPC transport for a stdio server: it
                     writes one request line, then reads lines until
                     the response with the matching id arrives. Any
@@ -110,7 +115,9 @@ def _validate_model_preferences(preferences):
     for key in ("costPriority", "speedPriority", "intelligencePriority"):
         value = preferences.get(key)
         if value is not None and not (
-                isinstance(value, (int, float)) and 0 <= value <= 1):
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and 0 <= value <= 1):
             raise ValueError("%s must be a number between 0 and 1, "
                              "got %r" % (key, value))
     hints = preferences.get("hints")
@@ -122,6 +129,60 @@ def _validate_model_preferences(preferences):
             raise ValueError("modelPreferences.hints must be a list of "
                              "objects with a string 'name'")
     return preferences
+
+
+def sampling_params(messages, model_preferences=None,
+                    system_prompt=None, include_context=None,
+                    temperature=None, max_tokens=1024,
+                    stop_sequences=None):
+    """Validate sampling arguments and build the request params.
+
+    The exact `sampling/createMessage` params `Sampler.sample()`
+    sends — messages normalised to text blocks, optional settings
+    present only when given, secrets redacted before sending — so
+    a preview (the summarize_sample prompt) and the request itself
+    always agree byte for byte. Raises ValueError on invalid
+    arguments, before anything is sent; sends nothing itself.
+    """
+    messages = _validate_messages(messages)
+    model_preferences = _validate_model_preferences(model_preferences)
+    if system_prompt is not None and not isinstance(system_prompt, str):
+        raise ValueError("system_prompt must be a string")
+    if include_context is not None \
+            and include_context not in INCLUDE_CONTEXT_VALUES:
+        raise ValueError("include_context must be one of %s, got %r"
+                         % (", ".join(INCLUDE_CONTEXT_VALUES),
+                            include_context))
+    if temperature is not None and not (
+            isinstance(temperature, (int, float))
+            and not isinstance(temperature, bool)
+            and temperature == temperature
+            and temperature not in (float("inf"), float("-inf"))
+            and temperature >= 0):
+        raise ValueError("temperature must be a finite number >= 0, "
+                         "got %r" % (temperature,))
+    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) \
+            or max_tokens <= 0:
+        raise ValueError("max_tokens must be a positive int, got %r"
+                         % (max_tokens,))
+    if stop_sequences is not None and (
+            not isinstance(stop_sequences, list)
+            or any(not isinstance(s, str) for s in stop_sequences)):
+        raise ValueError("stop_sequences must be a list of strings")
+    params = {"messages": messages, "maxTokens": max_tokens}
+    if model_preferences is not None:
+        params["modelPreferences"] = model_preferences
+    if system_prompt is not None:
+        params["systemPrompt"] = system_prompt
+    if include_context is not None:
+        params["includeContext"] = include_context
+    if temperature is not None:
+        params["temperature"] = temperature
+    if stop_sequences is not None:
+        params["stopSequences"] = stop_sequences
+    # Redact before sending: a secret in the prompt must never
+    # reach the client, just as it never reaches the log.
+    return redact(params)
 
 
 class Sampler:
@@ -151,41 +212,12 @@ class Sampler:
         the request, SamplingError on a bad or non-text result, and
         ValueError on invalid arguments (before anything is sent).
         """
-        messages = _validate_messages(messages)
-        model_preferences = _validate_model_preferences(model_preferences)
-        if system_prompt is not None and not isinstance(system_prompt, str):
-            raise ValueError("system_prompt must be a string")
-        if include_context is not None \
-                and include_context not in INCLUDE_CONTEXT_VALUES:
-            raise ValueError("include_context must be one of %s, got %r"
-                             % (", ".join(INCLUDE_CONTEXT_VALUES),
-                                include_context))
-        if temperature is not None and not (
-                isinstance(temperature, (int, float)) and temperature >= 0):
-            raise ValueError("temperature must be a number >= 0, got %r"
-                             % (temperature,))
-        if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) \
-                or max_tokens <= 0:
-            raise ValueError("max_tokens must be a positive int, got %r"
-                             % (max_tokens,))
-        if stop_sequences is not None and (
-                not isinstance(stop_sequences, list)
-                or any(not isinstance(s, str) for s in stop_sequences)):
-            raise ValueError("stop_sequences must be a list of strings")
-        params = {"messages": messages, "maxTokens": max_tokens}
-        if model_preferences is not None:
-            params["modelPreferences"] = model_preferences
-        if system_prompt is not None:
-            params["systemPrompt"] = system_prompt
-        if include_context is not None:
-            params["includeContext"] = include_context
-        if temperature is not None:
-            params["temperature"] = temperature
-        if stop_sequences is not None:
-            params["stopSequences"] = stop_sequences
-        # Redact before sending: a secret in the prompt must never
-        # reach the client, just as it never reaches the log.
-        params = redact(params)
+        params = sampling_params(
+            messages, model_preferences=model_preferences,
+            system_prompt=system_prompt,
+            include_context=include_context,
+            temperature=temperature, max_tokens=max_tokens,
+            stop_sequences=stop_sequences)
         result = self._transport.request(SAMPLING_METHOD, params)
         return _parse_result(result)
 

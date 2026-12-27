@@ -10,7 +10,8 @@ import unittest
 from blackbox.mcp_server import MCPServer
 from blackbox.replay import load_records
 from blackbox.sampling import (Sampler, SamplingDeclinedError, SamplingError,
-                               SamplingNotSupportedError, StdioTransport)
+                               SamplingNotSupportedError, StdioTransport,
+                               sampling_params)
 from blackbox.verify import verify
 
 SAMPLE_RESULT = {
@@ -183,6 +184,44 @@ class SamplerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             Sampler(transport).sample([])
         self.assertEqual(transport.requests, [])
+
+    def test_sampling_params_matches_what_sample_sends(self):
+        # The shared construction behind Sampler.sample() and
+        # the summarize_sample prompt: same params, redacted,
+        # defaults applied, optionals present only when given.
+        kwargs = {"model_preferences": {"hints": [{"name": "fast"}],
+                                        "costPriority": 0.8},
+                  "system_prompt": "Be brief.",
+                  "include_context": "thisServer",
+                  "temperature": 0.5, "max_tokens": 256,
+                  "stop_sequences": ["STOP"]}
+        params = sampling_params(_messages(), **kwargs)
+        transport = FakeTransport()
+        Sampler(transport).sample(_messages(), **kwargs)
+        self.assertEqual(transport.requests,
+                         [("sampling/createMessage", params)])
+        self.assertEqual(sampling_params(_messages()),
+                         {"messages": [{"role": "user", "content": {
+                             "type": "text",
+                             "text": "Summarise this session."}}],
+                          "maxTokens": 1024})
+
+    def test_sampling_params_rejects_bool_and_nonfinite(self):
+        # A boolean is not a temperature or a priority, and a
+        # non-finite temperature is not a setting a client
+        # could honour — the same tightening the other
+        # preview prompts apply to their numeric arguments.
+        for kwargs in ({"temperature": True},
+                       {"temperature": float("inf")},
+                       {"temperature": float("nan")},
+                       {"model_preferences":
+                        {"costPriority": True}}):
+            with self.assertRaises(ValueError, msg=repr(kwargs)):
+                sampling_params(_messages(), **kwargs)
+            transport = FakeTransport()
+            with self.assertRaises(ValueError, msg=repr(kwargs)):
+                Sampler(transport).sample(_messages(), **kwargs)
+            self.assertEqual(transport.requests, [])
 
 
 class StdioTransportTest(unittest.TestCase):
@@ -377,6 +416,168 @@ class MCPServerSamplingTest(unittest.TestCase):
         _, params = transport.requests[0]
         self.assertEqual(params["systemPrompt"], "Be brief.")
         self.assertEqual(params["maxTokens"], 64)
+
+    def _prompt_sample(self, msg_id, arguments, server=None):
+        response = (server or self.server).handle_message(_request(
+            msg_id, "prompts/get",
+            {"name": "summarize_sample", "arguments": arguments}))
+        self.assertNotIn("error", response)
+        return response["result"]["messages"][0]["content"]["text"]
+
+    def test_prompts_get_summarize_sample_preview(self):
+        self._init()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        arguments = {
+            "messages": [{"role": "user",
+                          "content": "My key is "
+                                     "sk-abcdefghijklmnopqrst, "
+                                     "analyse this."},
+                         {"role": "assistant",
+                          "content": {"type": "text",
+                                      "text": "Got it."}}],
+            "system_prompt": "Be brief.",
+            "model_preferences": {"hints": [{"name": "fast"}],
+                                  "costPriority": 0.8},
+            "max_tokens": 256, "include_context": "thisServer",
+            "temperature": 0.5, "stop_sequences": ["STOP"]}
+        text = self._prompt_sample(2, arguments)
+        self.assertIn("nothing has been sampled", text)
+        self.assertIn("Sample preview: 2 messages, "
+                      "max_tokens 256, system_prompt given, "
+                      "model_preferences given, "
+                      "include_context thisServer, "
+                      "temperature 0.5, 1 stop sequence", text)
+        self.assertIn("do not report a completion", text)
+        # The secret is redacted in the preview, as sent.
+        self.assertNotIn("sk-abcdefghijklmnopqrst", text)
+        self.assertIn("[REDACTED]", text)
+        # Asking sampled and recorded nothing.
+        transport = self.server.sampler._transport
+        self.assertEqual(transport.requests, [])
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        preview = json.loads(text.split(
+            "Request that would be sent:\n", 1)[1])
+        self.assertEqual(preview["method"],
+                         "sampling/createMessage")
+        # Sampling the same arguments through the tool (wire
+        # names) sends exactly the previewed params, and
+        # records the model_call the preview said it would.
+        response = self.server.handle_message(_request(
+            3, "tools/call",
+            {"name": "blackbox_sample",
+             "arguments": {
+                 "messages": arguments["messages"],
+                 "systemPrompt": "Be brief.",
+                 "modelPreferences":
+                     arguments["model_preferences"],
+                 "maxTokens": 256,
+                 "includeContext": "thisServer",
+                 "temperature": 0.5,
+                 "stopSequences": ["STOP"]}}))
+        self.assertFalse(response["result"]["isError"])
+        self.assertEqual(transport.requests,
+                         [("sampling/createMessage",
+                           preview["params"])])
+        self.server.close()
+        records = load_records(self.path)
+        self.assertEqual([r["type"] for r in records],
+                         ["model_call", "summary"])
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_prompts_get_summarize_sample_defaults_no_sampler(self):
+        # The preview works with no sampling client attached:
+        # it proves neither support nor a decline, and the
+        # defaults are the tool's (maxTokens 1024, no
+        # optional settings).
+        server = MCPServer(os.path.join(self.tmp.name, "bare.jsonl"),
+                           sampler=None)
+        try:
+            server.handle_message(
+                _request(1, "initialize",
+                         {"protocolVersion": "2024-11-05"}))
+            text = self._prompt_sample(
+                2, {"messages": _messages()}, server=server)
+            self.assertIn("Sample preview: 1 message, "
+                          "max_tokens 1024", text)
+            preview = json.loads(text.split(
+                "Request that would be sent:\n", 1)[1])
+            self.assertEqual(preview["params"],
+                             sampling_params(_messages()))
+        finally:
+            server.close()
+        records = load_records(os.path.join(self.tmp.name,
+                                            "bare.jsonl"))
+        self.assertEqual([r["type"] for r in records], ["summary"])
+
+    def test_prompts_get_summarize_sample_rejects_bad(self):
+        self._init()
+        with open(self.path, "rb") as f:
+            before = f.read()
+        good = {"messages": _messages()}
+        for arguments in (
+                {}, {"messages": None}, {"messages": []},
+                {"messages": "hi"},
+                {"messages": [{"role": "system",
+                               "content": "hi"}]},
+                {"messages": [{"role": "user",
+                               "content": {"type": "image"}}]},
+                dict(good, system_prompt=42),
+                dict(good, model_preferences=[]),
+                dict(good, model_preferences={"costPriority": 1.5}),
+                dict(good, model_preferences={"costPriority": True}),
+                dict(good, model_preferences={"hints": [{"name": 1}]}),
+                dict(good, max_tokens=0), dict(good, max_tokens=-1),
+                dict(good, max_tokens=1.5),
+                dict(good, max_tokens=True),
+                dict(good, max_tokens="256"),
+                dict(good, include_context="everywhere"),
+                dict(good, temperature=-0.5),
+                dict(good, temperature=True),
+                dict(good, temperature=float("inf")),
+                dict(good, temperature="warm"),
+                dict(good, stop_sequences="STOP"),
+                dict(good, stop_sequences=[1])):
+            response = self.server.handle_message(_request(
+                2, "prompts/get",
+                {"name": "summarize_sample",
+                 "arguments": arguments}))
+            self.assertEqual(response["error"]["code"], -32602,
+                             arguments)
+        # The tool rejects the same bad arguments before
+        # sampling, even with no sampler attached.
+        bare = MCPServer(os.path.join(self.tmp.name, "bare2.jsonl"),
+                         sampler=None)
+        try:
+            bare.handle_message(_request(1, "initialize", {}))
+            response = bare.handle_message(_request(
+                2, "tools/call",
+                {"name": "blackbox_sample",
+                 "arguments": {"messages": _messages(),
+                               "temperature": True}}))
+            self.assertEqual(response["error"]["code"], -32602)
+        finally:
+            bare.close()
+        transport = self.server.sampler._transport
+        self.assertEqual(transport.requests, [])
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_prompts_get_summarize_sample_sqlite_store(self):
+        db_path = os.path.join(self.tmp.name, "run.db")
+        server = MCPServer(db_path)
+        try:
+            server.handle_message(_request(1, "initialize", {}))
+            text = self._prompt_sample(
+                2, {"messages": _messages()}, server=server)
+            self.assertIn('"maxTokens": 1024', text)
+        finally:
+            server.close()
+        # Only the summary was written, on close.
+        records = load_records(db_path)
+        self.assertEqual([r["type"] for r in records], ["summary"])
+        self.assertTrue(verify(db_path)["ok"])
 
 
 if __name__ == "__main__":

@@ -185,7 +185,7 @@ twenty-five tools:
                       bounded poll after a cursor)
 
 It also exposes the session as seventeen resources, fourteen
-resource templates, and twenty-three prompts:
+resource templates, and twenty-four prompts:
 
     blackbox://session        the session as a readable transcript,
                               the same transcript `blackbox replay`
@@ -860,6 +860,18 @@ resource templates, and twenty-three prompts:
                               preview only, asking for it
                               records nothing and renames
                               nothing
+    summarize_sample          a prompt template for summarising
+                              what asking the client for a
+                              completion would send: the same
+                              sampling/createMessage params
+                              blackbox_sample would send,
+                              redacted, with the same messages /
+                              system_prompt / model_preferences /
+                              max_tokens / include_context /
+                              temperature / stop_sequences
+                              arguments — a preview only,
+                              asking for it samples nothing
+                              and records nothing
 
 Start it from the CLI:
 
@@ -876,8 +888,11 @@ client and returns the sampled text. The prompt is redacted before
 it is sent, and the sampled completion is recorded in the log as a
 `model_call` step, like any other model call. If the client
 declines or does not support sampling, the tool reports an error
-instead of failing the server. The Sampler in `sampling.py` is the
-same request over stdio, usable without the tool.
+instead of failing the server. The `summarize_sample` prompt
+previews the same request — the same params, through the shared
+`sampling_params` — without sampling or recording anything. The
+Sampler in `sampling.py` is the same request over stdio, usable
+without the tool.
 """
 
 import json
@@ -912,8 +927,9 @@ from .replay import (MAX_SHOW_WINDOW, MAX_TRANSCRIPT_WINDOW, _short,
                     session_diff, session_record,
                     session_transcript_step, show_window,
                     transcript_window)
-from .sampling import (Sampler, SamplingDeclinedError, SamplingError,
-                       SamplingNotSupportedError, StdioTransport)
+from .sampling import (SAMPLING_METHOD, Sampler, SamplingDeclinedError,
+                       SamplingError, SamplingNotSupportedError,
+                       StdioTransport, sampling_params)
 from .tail_sampling import (DEFAULT_MAX_COST_USD, DEFAULT_SLOW_MS,
                             _is_error, _span_durations_ms,
                             export_tail_sampled_otlp,
@@ -1066,6 +1082,44 @@ def _validate_record_arguments(arguments, owner):
         raise ValueError(str(exc).replace(
             "steps step 1: ", "%s " % owner, 1)) from None
     return steps, task, model
+
+
+
+def _validate_sample_arguments(arguments, owner):
+    """Validate sample arguments for the tool or its prompt.
+
+    `owner` is "blackbox_sample" or "summarize_sample" and
+    names the caller in the missing-messages error. The tool
+    takes the MCP wire names (camelCase: systemPrompt,
+    maxTokens, ...); the prompt takes the snake_case names
+    every other prompt argument uses (system_prompt,
+    max_tokens, ...). One validation for both, through the
+    shared `sampling_params`, so the prompt previews exactly
+    the request the tool would send — and rejects exactly
+    what it would reject. Returns (messages, kwargs, params):
+    the kwargs `Sampler.sample()` takes, and the redacted
+    params it would send. Raises ValueError.
+    """
+    if arguments.get("messages") is None:
+        raise ValueError("%s needs 'messages'" % owner)
+    messages = arguments["messages"]
+    wire = owner == "blackbox_sample"
+    names = {"model_preferences": "modelPreferences" if wire
+             else "model_preferences",
+             "system_prompt": "systemPrompt" if wire
+             else "system_prompt",
+             "include_context": "includeContext" if wire
+             else "include_context",
+             "temperature": "temperature",
+             "max_tokens": "maxTokens" if wire else "max_tokens",
+             "stop_sequences": "stopSequences" if wire
+             else "stop_sequences"}
+    kwargs = {}
+    for key, name in names.items():
+        if name in arguments:
+            kwargs[key] = arguments[name]
+    params = sampling_params(messages, **kwargs)
+    return messages, kwargs, params
 
 
 TOOLS = [
@@ -2605,7 +2659,8 @@ TOOLS = [
                         "it is sent, and the sampled text is recorded in "
                         "the log as a model_call step. Returns an error "
                         "if the client declines or does not support "
-                        "sampling."),
+                        "sampling. The summarize_sample prompt previews "
+                        "the same request without sampling anything."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5227,6 +5282,88 @@ PROMPTS = [
             },
         ],
     },
+    {
+        "name": "summarize_sample",
+        "description": ("Summarise what asking the connected "
+                        "client for a completion would send: "
+                        "the same sampling/createMessage "
+                        "params the blackbox_sample tool "
+                        "would send — messages normalised to "
+                        "text blocks, secrets redacted — "
+                        "through the shared "
+                        "`sampling_params`, so the prompt "
+                        "and the request always agree. "
+                        "'messages' names the conversation, "
+                        "'system_prompt' / "
+                        "'model_preferences' / 'max_tokens' "
+                        "/ 'include_context' / "
+                        "'temperature' / 'stop_sequences' "
+                        "the sampling settings, the "
+                        "snake_case names for the tool's "
+                        "camelCase arguments. A preview "
+                        "only: asking for this prompt "
+                        "samples nothing and records "
+                        "nothing, and works whether or not "
+                        "the client supports sampling."),
+        "arguments": [
+            {
+                "name": "messages",
+                "description": ("Messages to sample from: "
+                                "each {\"role\": \"user\" | "
+                                "\"assistant\", \"content\": "
+                                "text or a text block}. Shown "
+                                "redacted, as it would be "
+                                "sent — nothing is sampled."),
+                "required": True,
+            },
+            {
+                "name": "system_prompt",
+                "description": ("Optional system prompt, "
+                                "like the tool's "
+                                "'systemPrompt'. Shown "
+                                "redacted."),
+                "required": False,
+            },
+            {
+                "name": "model_preferences",
+                "description": ("Optional model "
+                                "preferences: hints, "
+                                "costPriority, "
+                                "speedPriority, "
+                                "intelligencePriority, like "
+                                "the tool's "
+                                "'modelPreferences'."),
+                "required": False,
+            },
+            {
+                "name": "max_tokens",
+                "description": ("Maximum tokens to sample "
+                                "(default 1024), like the "
+                                "tool's 'maxTokens'."),
+                "required": False,
+            },
+            {
+                "name": "include_context",
+                "description": ("Optional: none, thisServer "
+                                "or allServers, like the "
+                                "tool's 'includeContext'."),
+                "required": False,
+            },
+            {
+                "name": "temperature",
+                "description": ("Optional sampling "
+                                "temperature."),
+                "required": False,
+            },
+            {
+                "name": "stop_sequences",
+                "description": ("Optional stop sequences, "
+                                "like the tool's "
+                                "'stopSequences'."),
+                "required": False,
+            },
+        ],
+    },
 ]
 
 ANALYZE_PROMPT = (
@@ -5860,6 +5997,47 @@ SUMMARIZE_RECORD_PROMPT = (
     "recorded."
     "{scope}\n\n"
     "Records that would be appended:\n{result}"
+)
+
+
+SUMMARIZE_SAMPLE_PROMPT = (
+    "Summarise what asking the connected client for a "
+    "completion would send: what the messages ask, what "
+    "the system prompt and model preferences steer it "
+    "towards, and whether asking looks right. This is a "
+    "preview of the blackbox_sample tool, not a sampling: "
+    "nothing has been sampled, and asking for this prompt "
+    "samples nothing and records nothing — the settings "
+    "named below are the ones the request would carry if "
+    "it were run, so do not report a completion, a model, "
+    "a stop reason or a recorded model_call step as "
+    "having happened. The params below are the same "
+    "params the tool would send — through the shared "
+    "`sampling_params`, messages normalised to text "
+    "blocks and secrets redacted before sending like "
+    "every request — so the prompt and the request "
+    "always agree; a redacted value is gone, so do not "
+    "guess what was cut, and it is that redacted text, "
+    "not the original, that would be sent. "
+    "modelPreferences are preferences the client may "
+    "honour, not a model choice, so do not name the "
+    "model that would answer; includeContext asks the "
+    "client to add context that is not in the params "
+    "below, so the client may see more than this "
+    "preview. A real run can still be declined, or fail "
+    "because the client does not support sampling — "
+    "this preview works either way and proves neither. "
+    "If it ran, the sampled text would be recorded in "
+    "the session as a model_call step with the model "
+    "and stop reason the client reports; that step is "
+    "not in the log and carries no tokens or cost here, "
+    "never a guessed number. This prompt carries the "
+    "would-be request only, no transcript of the "
+    "session so far — use summarize_replay or "
+    "summarize_session_json for the steps already "
+    "recorded."
+    "{scope}\n\n"
+    "Request that would be sent:\n{result}"
 )
 
 
@@ -7987,24 +8165,18 @@ class MCPServer:
             records, indent=2, sort_keys=True))
 
     def _tool_sample(self, msg_id, arguments):
-        messages = arguments.get("messages")
-        if messages is None:
-            return _error(msg_id, INVALID_PARAMS,
-                          "blackbox_sample needs 'messages'")
-        kwargs = {}
-        for key in ("model_preferences", "system_prompt",
-                    "include_context", "temperature", "max_tokens",
-                    "stop_sequences"):
-            # Tool arguments use the MCP wire names (camelCase);
-            # Sampler.sample() takes snake_case.
-            wire = {"model_preferences": "modelPreferences",
-                    "system_prompt": "systemPrompt",
-                    "include_context": "includeContext",
-                    "temperature": "temperature",
-                    "max_tokens": "maxTokens",
-                    "stop_sequences": "stopSequences"}[key]
-            if wire in arguments:
-                kwargs[key] = arguments[wire]
+        # One validation with the summarize_sample prompt
+        # (`_validate_sample_arguments` over the shared
+        # `sampling_params`), so the prompt previews exactly
+        # the request this tool would send: bad arguments are
+        # rejected before anything is sampled or recorded,
+        # whether or not a sampling client is attached.
+        try:
+            messages, kwargs, _params = \
+                _validate_sample_arguments(
+                    arguments, "blackbox_sample")
+        except ValueError as exc:
+            return _error(msg_id, INVALID_PARAMS, str(exc))
         try:
             result = self.sample(messages, **kwargs)
         except SamplingNotSupportedError as exc:
@@ -12944,6 +13116,69 @@ class MCPServer:
                           "would append them byte for "
                           "byte.")
             text = SUMMARIZE_RECORD_PROMPT.format(
+                scope=scope,
+                result=json.dumps(result, indent=2,
+                                  sort_keys=True))
+            return _result(msg_id, {
+                "description": description,
+                "messages": [{"role": "user",
+                              "content": {"type": "text",
+                                          "text": text}}],
+            })
+        if name == "summarize_sample":
+            # Preview of blackbox_sample: validate the same
+            # arguments the tool validates (messages plus the
+            # sampling settings, snake_case here for the
+            # tool's camelCase) through the shared
+            # `_validate_sample_arguments` over
+            # `sampling_params`, and list the same params —
+            # but sample nothing and record nothing. A
+            # prompt must never have the side effect it
+            # summarises, so there is no sample call in the
+            # prompt path at all; the preview works whether
+            # or not a sampling client is attached.
+            try:
+                _messages, _kwargs, params = \
+                    _validate_sample_arguments(
+                        arguments, "summarize_sample")
+            except ValueError as exc:
+                return _error(msg_id, INVALID_PARAMS, str(exc))
+            result = {"method": SAMPLING_METHOD,
+                      "params": params}
+            # Name every effective setting: a quoted preview
+            # must say which request it previews. The
+            # system prompt and messages themselves are in
+            # the redacted params below, not echoed here.
+            parts = ["%d message%s" % (len(params["messages"]),
+                                       "s" if len(
+                                           params["messages"]) != 1
+                                       else ""),
+                     "max_tokens %s" % params["maxTokens"]]
+            if "systemPrompt" in params:
+                parts.append("system_prompt given")
+            if "modelPreferences" in params:
+                parts.append("model_preferences given")
+            if "includeContext" in params:
+                parts.append("include_context %s"
+                             % params["includeContext"])
+            if "temperature" in params:
+                parts.append("temperature %s"
+                             % params["temperature"])
+            if "stopSequences" in params:
+                parts.append("%d stop sequence%s"
+                             % (len(params["stopSequences"]),
+                                "s" if len(
+                                    params["stopSequences"]) != 1
+                                else ""))
+            scope = ("\n\nSample preview: %s — the same "
+                     "arguments the blackbox_sample tool "
+                     "takes as messages / systemPrompt / "
+                     "modelPreferences / maxTokens / "
+                     "includeContext / temperature / "
+                     "stopSequences. Nothing has been "
+                     "sampled."
+                     % ", ".join(parts))
+            text = SUMMARIZE_SAMPLE_PROMPT.format(
                 scope=scope,
                 result=json.dumps(result, indent=2,
                                   sort_keys=True))

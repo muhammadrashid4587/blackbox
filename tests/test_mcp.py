@@ -8813,7 +8813,8 @@ class MCPServerTest(unittest.TestCase):
                           "summarize_session_json",
                           "summarize_export",
                           "summarize_compact",
-                          "summarize_record"])
+                          "summarize_record",
+                          "summarize_sample"])
         self.assertEqual(
             [a["name"] for a in prompts[0]["arguments"]],
             ["focus", "since", "until", "last"])
@@ -8927,6 +8928,13 @@ class MCPServerTest(unittest.TestCase):
              "model", "steps"])
         self.assertFalse(prompts[22]["arguments"][0]["required"])
         self.assertFalse(prompts[22]["arguments"][6]["required"])
+        self.assertEqual(
+            [a["name"] for a in prompts[23]["arguments"]],
+            ["messages", "system_prompt", "model_preferences",
+             "max_tokens", "include_context", "temperature",
+             "stop_sequences"])
+        self.assertTrue(prompts[23]["arguments"][0]["required"])
+        self.assertFalse(prompts[23]["arguments"][1]["required"])
 
     def test_prompts_get_includes_transcript_and_verification(self):
         self._init()

@@ -1801,7 +1801,10 @@ ever holding a model API key itself. The prompt is redacted before
 it is sent, and the sampled completion is recorded in the log as a
 `model_call` step, like any other model call. If the client declines
 or does not support sampling, the tool reports an error instead of
-failing the server. The `Sampler` class in `sampling.py` is the same
+failing the server. The `summarize_sample` prompt previews the
+same request — the same `sampling/createMessage` params, redacted,
+through the shared `sampling_params` — without sampling or
+recording anything. The `Sampler` class in `sampling.py` is the same
 request as a clean Python API — `sample()` returns the text, model
 and stop reason, `sample_or_none()` returns None on a decline
 instead of raising — over any transport with a `request()` method;
@@ -2343,6 +2346,35 @@ and a missing or reserved `type`, a non-object
 wrongly typed `task` / `model`, a bad or mixed-in
 `steps` batch is an INVALID_PARAMS error. Works on
 `.jsonl` logs and `.db` stores.
+A twenty-fourth prompt, `summarize_sample`, previews a
+sampling request: the same `sampling/createMessage`
+params the `blackbox_sample` tool would send, through
+the shared `sampling_params`, so the prompt and the
+request always agree — but asking for it samples
+nothing and records nothing. It takes the tool's own
+arguments under the snake_case names every prompt uses
+(`messages`, plus `system_prompt` /
+`model_preferences` / `max_tokens` (default 1024) /
+`include_context` / `temperature` /
+`stop_sequences` for the tool's camelCase), validates
+them the same way the tool does through the shared
+`_validate_sample_arguments`, and names the effective
+settings in the prompt, so a quoted preview says which
+request it previews; the messages are shown normalised
+to text blocks and redacted, as they would be sent,
+and the prompt says plainly that nothing has been
+sampled and a completion must not be reported as
+having happened, that model preferences are not a
+model choice, and that `include_context` may let the
+client see context beyond the preview. The preview
+works whether or not the client supports sampling —
+it proves neither support nor a decline — and a
+missing or empty `messages`, a bad role or content, a
+bad `max_tokens`, an unknown `include_context`, a
+boolean or non-finite `temperature` or priority, or a
+wrongly typed setting is an INVALID_PARAMS error,
+rejected by the tool before anything is sampled too.
+Works on `.jsonl` logs and `.db` stores.
 
 ## What it is not
 
@@ -2356,7 +2388,7 @@ wrongly typed `task` / `model`, a bad or mixed-in
 
 ## Measured
 
-- 1178 tests, all passing (`make test`).
+- 1184 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5772,8 +5804,37 @@ wrongly typed `task` / `model`, a bad or mixed-in
   stamped at preview time and the prompt says a later
   recording would hash differently. Read-only. Works on
   `.jsonl` logs and `.db` stores, done (v0.188.0).
-  Next: re-scan the parity table for any remaining
-  CLI-only or MCP-only surface (sample prompt?).
+
+- Sample prompt parity: a twenty-fourth prompt,
+  `summarize_sample`, previews what asking the client
+  for a completion would send (the next gap from the
+  v0.188.0 re-scan: `blackbox_sample` had the tool but
+  no prompt — the one request a prompt-only client
+  could not ask about before making it, and the last
+  tool with no prompt). The prompt lists the same
+  `sampling/createMessage` params, dumped the same
+  way, through the shared `sampling_params` extracted
+  from `Sampler.sample`, so the prompt and the request
+  always agree byte for byte; the `messages` and
+  sampling settings are validated exactly as
+  `blackbox_sample` validates them through the shared
+  `_validate_sample_arguments` (snake_case prompt
+  names for the tool's camelCase, which also tightens
+  the tool: a boolean or non-finite `temperature` or
+  model-preference priority is now rejected there too,
+  before anything is sampled, whether or not a
+  sampling client is attached), the effective settings
+  are named in the prompt, but nothing is sampled and
+  nothing is recorded — there is no sample call in the
+  prompt path at all, so the preview works with no
+  sampler attached — and the prompt says a completion
+  must not be reported as having happened, model
+  preferences are not a model choice, and
+  `include_context` may add context beyond the
+  preview. Read-only. Works on `.jsonl` logs and
+  `.db` stores, done (v0.189.0). Next: re-scan the
+  parity table for any remaining CLI-only or MCP-only
+  surface.
 
 ## Layout
 
@@ -5812,11 +5873,16 @@ blackbox/
                   summarize_transcript, summarize_metrics,
                   summarize_otel, summarize_tail_sample,
                   summarize_session_json,
-                  summarize_export, summarize_compact and
-                  summarize_record prompts,
+                  summarize_export, summarize_compact,
+                  summarize_record and summarize_sample
+                  prompts,
                   blackbox_sample tool (MCP sampling)
   sampling.py     MCP sampling client: Sampler, StdioTransport,
-                  SamplingError / NotSupported / Declined
+                  SamplingError / NotSupported / Declined;
+                  `sampling_params` builds the validated,
+                  redacted request params shared by
+                  `Sampler.sample`, the blackbox_sample
+                  tool and the summarize_sample prompt
   tail_sampling.py  tail-based sampling: keep whole error/slow/
                   expensive traces, sample the rest, decision in
                   the export summary, `blackbox tail-sample` CLI;
@@ -5941,5 +6007,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1178 tests, all passing
+tests/            1184 tests, all passing
 ```

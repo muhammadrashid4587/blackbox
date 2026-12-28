@@ -56,6 +56,9 @@ python -m blackbox watch data/run.jsonl
 
 # Compare two runs of the same task
 python -m blackbox diff data/run-a.jsonl data/run-b.jsonl
+
+# ... or as JSON, the same diff the MCP tool/resource/prompt serve
+python -m blackbox diff data/run-a.jsonl data/run-b.jsonl --json
 ```
 
 Record from your own code:
@@ -2388,7 +2391,7 @@ Works on `.jsonl` logs and `.db` stores.
 
 ## Measured
 
-- 1184 tests, all passing (`make test`).
+- 1188 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5836,6 +5839,25 @@ Works on `.jsonl` logs and `.db` stores.
   parity table for any remaining CLI-only or MCP-only
   surface.
 
+- Diff JSON CLI parity: `blackbox diff --json` prints
+  the diff as JSON (the next gap from the v0.189.0
+  re-scan: every tool now has a prompt, but the diff
+  command was the one surface that could not emit the
+  `session_diff` JSON the `blackbox_diff` tool, the
+  `blackbox://session/diff` resource and template and
+  the `summarize_diff` prompt all serve — a shell
+  pipeline had to scrape the text report). The flag
+  prints the same dict, dumped the same way, through
+  the shared `session_diff` over the same
+  `--since` / `--until` / `--last` window applied to
+  both runs, so the command, the tool, the resource
+  and the prompt always agree; a bad window is still
+  exit code 2 with no JSON printed. Read-only. Works
+  on `.jsonl` logs and `.db` stores, done (v0.190.0).
+  Next: re-scan the parity table — `verify` and
+  `replay` are the remaining commands without a
+  `--json` form.
+
 ## Layout
 
 ```
@@ -6007,5 +6029,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1184 tests, all passing
+tests/            1188 tests, all passing
 ```

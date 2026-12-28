@@ -664,5 +664,91 @@ class DiffWindowTest(unittest.TestCase):
                                    "--since", "not-a-time"]), 2)
 
 
+class DiffJsonTest(unittest.TestCase):
+    """`blackbox diff --json`: the session_diff the MCP tool,
+    resource and prompt had, from the shell."""
+
+    def test_cli_diff_json_matches_session_diff(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from blackbox.__main__ import main
+        records_b = _changed_records(
+            1, {"tool": "search", "args": {"q": "y"}})
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path_a = _write_log(d)
+            path_b = _write_named(d, "run-b.jsonl", records_b)
+            with redirect_stdout(buf):
+                self.assertEqual(
+                    main(["diff", path_a, path_b, "--json"]), 0)
+            expected = session_diff(load_records(path_a),
+                                    load_records(path_b))
+        self.assertEqual(json.loads(buf.getvalue()), expected)
+        self.assertFalse(expected["identical"])
+        self.assertEqual([c["position"] for c in expected["changed"]],
+                         [1])
+
+    def test_diff_as_json_returns_the_dict_it_prints(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path_a = _write_log(d)
+            path_b = _write_named(d, "run-b.jsonl", _demo_records())
+            with redirect_stdout(buf):
+                result = diff(path_a, path_b, as_json=True)
+        self.assertEqual(json.loads(buf.getvalue()), result)
+        self.assertTrue(result["identical"])
+
+    def test_cli_diff_json_window_and_bad_window_exit_code(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from blackbox.__main__ import main
+        records_b = _changed_records(
+            0, {"model": "gpt-5", "prompt": "different plan"})
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path_a = _write_log(d)
+            path_b = _write_named(d, "run-b.jsonl", records_b)
+            # The only difference is at 10:00, outside the window.
+            with redirect_stdout(buf):
+                self.assertEqual(
+                    main(["diff", path_a, path_b, "--json",
+                          "--since", "2026-11-22T10:02:00Z",
+                          "--until", "2026-11-22T10:04:00Z"]), 0)
+            self.assertTrue(json.loads(buf.getvalue())["identical"])
+            self.assertEqual(main(["diff", path_a, path_b, "--json",
+                                   "--last", "soon"]), 2)
+            self.assertEqual(main(["diff", path_a, path_b, "--json",
+                                   "--since", "2026-11-22T10:05:00Z",
+                                   "--until", "2026-11-22T10:01:00Z"]),
+                             2)
+
+    def test_cli_diff_json_works_on_sqlite_store(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from blackbox.__main__ import main
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path_a = os.path.join(d, "run-a.db")
+            path_b = os.path.join(d, "run-b.db")
+            for path, query in ((path_a, "x"), (path_b, "y")):
+                with Recorder(path) as rec:
+                    rec.record("tool_call",
+                               {"tool": "search", "args": {"q": query}},
+                               ts="2026-11-22T10:01:00Z")
+            with redirect_stdout(buf):
+                self.assertEqual(
+                    main(["diff", path_a, path_b, "--json"]), 0)
+        result = json.loads(buf.getvalue())
+        self.assertFalse(result["identical"])
+        self.assertEqual([c["position"] for c in result["changed"]],
+                         [0])
+
+
 if __name__ == "__main__":
     unittest.main()

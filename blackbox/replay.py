@@ -538,8 +538,18 @@ def session_diff(records_a, records_b, default_model_a=None,
             "errors_b": sum(1 for r in steps_b if _is_error(r))}
 
 
-def diff(path_a, path_b, last=None, since=None, until=None, now=None):
+def diff(path_a, path_b, last=None, since=None, until=None, now=None,
+         as_json=False):
     """Compare two runs. Returns a dict of findings, and prints a report.
+
+    With as_json the report is the `session_diff` dict printed as
+    JSON (indent 2, sorted keys) — the same diff the
+    `blackbox_diff` MCP tool returns, the
+    `blackbox://session/diff` resource serves and the
+    `summarize_diff` prompt summarises, through the shared
+    `session_diff`, so `blackbox diff --json`, the tool, the
+    resource and the prompt always agree — and that dict is
+    returned instead of the text report's findings.
 
     last is a relative window — a duration string like "10m" or a
     timedelta — keeping only steps from the last that long, as a
@@ -567,6 +577,10 @@ def diff(path_a, path_b, last=None, since=None, until=None, now=None):
                                 since=since, until=until, now=now)
     records_b = _window_records(load_records(path_b), last=last,
                                 since=since, until=until, now=now)
+    if as_json:
+        result = session_diff(records_a, records_b)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return result
     findings = diff_records(records_a, records_b)
     steps_a = [r for r in records_a if r["type"] != "summary"]
     steps_b = [r for r in records_b if r["type"] != "summary"]

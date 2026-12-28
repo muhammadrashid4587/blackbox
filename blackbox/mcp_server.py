@@ -42,7 +42,7 @@ twenty-five tools:
                       filters as the record/{seq} and trace/{seq}
                       templates
     blackbox_diff     what changed between this session and another
-                      run, like `blackbox diff`
+                      run, like `blackbox diff --json`
     blackbox_span     one step as a single OTLP span, or a bounded
                       window of consecutive spans around it, like
                       the blackbox://session/span/{seq} template;
@@ -313,7 +313,7 @@ resource templates, and twenty-four prompts:
     blackbox://session/diff?other_path=<path>
                               what changed between this session and
                               another run as JSON, the same diff
-                              `blackbox diff` prints
+                              `blackbox diff --json` prints
     blackbox://session/watch  one poll of the session as JSON: the
                               records recorded after a cursor, the
                               same poll the blackbox_watch tool
@@ -1514,7 +1514,7 @@ TOOLS = [
     {
         "name": "blackbox_diff",
         "description": ("What changed between this session and another "
-                        "run, like `blackbox diff`: changed, added and "
+                        "run, like `blackbox diff --json`: changed, added and "
                         "removed steps (position by position), per-model "
                         "token and cost deltas, and new vs fixed errors. "
                         "With 'since' / 'until' / 'last' only the steps "
@@ -6986,7 +6986,7 @@ class MCPServer:
         """What changed between this session and another run, as
         JSON.
 
-        The same diff `blackbox diff` prints and the
+        The same diff `blackbox diff --json` prints and the
         blackbox://session/diff resource serves — the shared
         `session_diff` from replay.py, through `_diff_data`, so
         the tool, the command, the resource and the template

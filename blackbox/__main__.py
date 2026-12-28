@@ -6,6 +6,7 @@
     python -m blackbox replay data/run.jsonl --last 10m  # recent steps only
     python -m blackbox diff data/run-a.jsonl data/run-b.jsonl
     python -m blackbox diff data/run-a.jsonl data/run-b.jsonl --since 2026-11-24T01:00:00Z --until 2026-11-24T02:00:00Z
+    python -m blackbox diff data/run-a.jsonl data/run-b.jsonl --json
     python -m blackbox mcp data/run.jsonl   # MCP server on stdio
     python -m blackbox record data/run.jsonl --type tool_call \
         --payload '{"tool": "search", "args": {"query": "mcp"}}'
@@ -217,6 +218,14 @@ def main(argv=None):
     p_diff = sub.add_parser("diff", help="compare two runs of the same task")
     p_diff.add_argument("log_a")
     p_diff.add_argument("log_b")
+    p_diff.add_argument("--json", action="store_true", dest="as_json",
+                        help="print the diff as JSON instead of a text "
+                        "report — the same session_diff the "
+                        "blackbox_diff MCP tool returns, the "
+                        "blackbox://session/diff resource serves and "
+                        "the summarize_diff prompt summarises, so the "
+                        "command, the tool, the resource and the "
+                        "prompt always agree")
     p_diff.add_argument("--last", help="keep steps from the last "
                         "this long, e.g. 10m, 2h, 1d, 1h30m "
                         "(the same relative window as query --last)")
@@ -1018,7 +1027,8 @@ def main(argv=None):
     if args.command == "diff":
         try:
             diff(args.log_a, args.log_b, last=args.last,
-                 since=args.since, until=args.until)
+                 since=args.since, until=args.until,
+                 as_json=args.as_json)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
             # --since after --until, or --last combined with --since /

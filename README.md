@@ -42,6 +42,9 @@ python -m blackbox record data/run.jsonl --file steps.jsonl
 python -m blackbox verify data/demo.jsonl
 # OK: 9 records, hash chain intact
 
+# ... or as JSON, the same result the MCP tool/resource/prompt serve
+python -m blackbox verify data/demo.jsonl --json
+
 # Read the run back as a transcript
 python -m blackbox replay data/demo.jsonl
 
@@ -2391,7 +2394,7 @@ Works on `.jsonl` logs and `.db` stores.
 
 ## Measured
 
-- 1188 tests, all passing (`make test`).
+- 1192 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5858,6 +5861,27 @@ Works on `.jsonl` logs and `.db` stores.
   `replay` are the remaining commands without a
   `--json` form.
 
+- Verify JSON CLI parity: `blackbox verify --json`
+  prints the verification result as JSON (the next
+  gap from the v0.190.0 re-scan: the verify command
+  could not emit the shared `verify` JSON the
+  `blackbox://session/verify` resource serves and
+  the `summarize_verify` prompt lists, while the
+  `blackbox_verify` tool reports the same result —
+  a shell pipeline had to scrape the OK/FAIL text).
+  The flag prints the same dict, dumped the same
+  way, through the shared `verify`, so the command,
+  the tool, the resource and the prompt always
+  agree; a broken or missing log is still exit
+  code 1, with the FAIL result (`ok` false,
+  `first_bad_seq` set) as JSON on stdout, not a
+  usage error, and a compacted log still reports
+  `compacted` and `checkpoint_hash`. Read-only.
+  Works on `.jsonl` logs and `.db` stores, done
+  (v0.191.0). Next: re-scan the parity table —
+  `replay` is the remaining command without a
+  `--json` form.
+
 ## Layout
 
 ```
@@ -6029,5 +6053,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1188 tests, all passing
+tests/            1192 tests, all passing
 ```

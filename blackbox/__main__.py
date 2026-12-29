@@ -1,6 +1,7 @@
 """CLI: python -m blackbox verify|replay|diff|mcp|otel|metrics|tail-sample|export|query|trace <logfile> ...
 
     python -m blackbox verify data/demo.jsonl
+    python -m blackbox verify data/demo.jsonl --json
     python -m blackbox replay data/demo.jsonl
     python -m blackbox replay data/run.jsonl --since 2026-11-24T01:00:00Z --until 2026-11-24T02:00:00Z
     python -m blackbox replay data/run.jsonl --last 10m  # recent steps only
@@ -200,6 +201,16 @@ def main(argv=None):
 
     p_verify = sub.add_parser("verify", help="check a log's hash chain")
     p_verify.add_argument("logfile")
+    p_verify.add_argument("--json", action="store_true", dest="as_json",
+                          help="print the verification result as JSON "
+                          "instead of a text report — the same shared "
+                          "verify result the blackbox_verify MCP tool "
+                          "reports, the blackbox://session/verify "
+                          "resource serves and the summarize_verify "
+                          "prompt lists, so the command, the tool, the "
+                          "resource and the prompt always agree; a "
+                          "broken or missing log is still exit code 1, "
+                          "with the FAIL result as JSON")
 
     p_replay = sub.add_parser("replay", help="print a log as a transcript")
     p_replay.add_argument("logfile")
@@ -1012,7 +1023,7 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     if args.command == "verify":
-        return verify_cli(args.logfile)
+        return verify_cli(args.logfile, as_json=args.as_json)
     if args.command == "replay":
         try:
             replay(args.logfile, last=args.last, since=args.since,

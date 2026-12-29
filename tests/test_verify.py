@@ -91,5 +91,72 @@ class VerifyTest(unittest.TestCase):
         self.assertIn("not found", result["error"])
 
 
+
+class VerifyJsonTest(unittest.TestCase):
+    """`blackbox verify --json`: the shared verify result the MCP
+    tool, resource and prompt had, from the shell."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "run.jsonl")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run_cli(self, *argv):
+        import io
+        from contextlib import redirect_stdout
+        from blackbox.__main__ import main
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = main(list(argv))
+        return code, buf.getvalue()
+
+    def test_cli_verify_json_matches_verify(self):
+        _write_log(self.path)
+        code, out = self._run_cli("verify", self.path, "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), verify(self.path))
+        self.assertTrue(json.loads(out)["ok"])
+
+    def test_cli_verify_json_tampered_is_exit_1_with_fail_json(self):
+        _write_log(self.path)
+        with open(self.path) as f:
+            lines = f.readlines()
+        record = json.loads(lines[2])
+        record["payload"]["text"] = "edited later"
+        lines[2] = json.dumps(record, sort_keys=True) + "\n"
+        with open(self.path, "w") as f:
+            f.writelines(lines)
+        code, out = self._run_cli("verify", self.path, "--json")
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertEqual(result, verify(self.path))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["first_bad_seq"], 2)
+
+    def test_cli_verify_json_missing_file_is_exit_1_with_fail_json(self):
+        missing = os.path.join(self.tmp.name, "nope.jsonl")
+        code, out = self._run_cli("verify", missing, "--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out), verify(missing))
+        self.assertFalse(json.loads(out)["ok"])
+
+    def test_cli_verify_json_works_on_sqlite_and_compacted(self):
+        from blackbox import compact_log
+        db = os.path.join(self.tmp.name, "run.db")
+        _write_log(db)
+        code, out = self._run_cli("verify", db, "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), verify(db))
+        _write_log(self.path, steps=10)
+        compact_log(self.path, keep_n=2)
+        code, out = self._run_cli("verify", self.path, "--json")
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result, verify(self.path))
+        self.assertGreater(result["compacted"], 0)
+        self.assertIsNotNone(result["checkpoint_hash"])
+
 if __name__ == "__main__":
     unittest.main()

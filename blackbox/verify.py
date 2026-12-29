@@ -144,8 +144,22 @@ def _verify_jsonl(path):
     return _finish(parsed)
 
 
-def verify_cli(path):
+def verify_cli(path, as_json=False):
+    """Print the verification result; return 0 if ok, else 1.
+
+    With as_json the report is the shared `verify` dict printed as
+    JSON (indent 2, sorted keys) — the same result the
+    `blackbox_verify` MCP tool reports, the
+    `blackbox://session/verify` resource serves and the
+    `summarize_verify` prompt lists, so `blackbox verify --json`,
+    the tool, the resource and the prompt always agree. A broken
+    or missing log is still exit code 1, with the FAIL result
+    (`ok` false) as JSON on stdout, not a usage error.
+    """
     result = verify(path)
+    if as_json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["ok"] else 1
     if result["ok"]:
         message = "OK: %d records, hash chain intact" % result["records"]
         if result.get("compacted"):

@@ -8,6 +8,7 @@ import unittest
 from blackbox import Recorder
 from blackbox.replay import (diff, diff_records, load_records,
                              model_usage, replay, session_diff,
+                             session_replay,
                              session_transcript_step)
 
 
@@ -748,6 +749,98 @@ class DiffJsonTest(unittest.TestCase):
         self.assertFalse(result["identical"])
         self.assertEqual([c["position"] for c in result["changed"]],
                          [0])
+
+
+class ReplayJsonTest(unittest.TestCase):
+    """`blackbox replay --json`: the session_replay transcript the
+    MCP tool, resource and prompt had, from the shell."""
+
+    def test_cli_replay_json_matches_session_replay(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from blackbox.__main__ import main
+        buf = io.StringIO()
+        text_buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            with redirect_stdout(buf):
+                self.assertEqual(main(["replay", path, "--json"]), 0)
+            with redirect_stdout(text_buf):
+                replay(path)
+            expected = session_replay(load_records(path))
+        result = json.loads(buf.getvalue())
+        self.assertEqual(result, expected)
+        self.assertEqual(result["count"], len(result["lines"]))
+        self.assertEqual([entry["seq"] for entry in result["lines"]],
+                         list(range(result["count"])))
+        # The transcript field is the text replay, byte for byte
+        # apart from the trailing newline print adds.
+        self.assertEqual(result["transcript"] + "\n",
+                         text_buf.getvalue())
+
+    def test_replay_as_json_returns_the_dict_it_prints(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            with redirect_stdout(buf):
+                result = replay(path, as_json=True)
+        self.assertEqual(json.loads(buf.getvalue()), result)
+        self.assertIn("search(q=x)", result["transcript"])
+
+    def test_cli_replay_json_window_and_bad_window_exit_code(self):
+        import io
+        import json
+        from contextlib import redirect_stderr, redirect_stdout
+        from blackbox.__main__ import main
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path = _write_log(d)
+            with redirect_stdout(buf):
+                self.assertEqual(
+                    main(["replay", path, "--json",
+                          "--since", "2026-11-22T10:02:00Z",
+                          "--until", "2026-11-22T10:04:00Z"]), 0)
+            result = json.loads(buf.getvalue())
+            # Steps 2-4 plus the summary, kept untouched.
+            self.assertEqual([entry["seq"]
+                              for entry in result["lines"]],
+                             [2, 3, 4, 6])
+            self.assertEqual(result["count"], 4)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(main(["replay", path, "--json",
+                                       "--last", "soon"]), 2)
+                self.assertEqual(
+                    main(["replay", path, "--json",
+                          "--since", "2026-11-22T10:05:00Z",
+                          "--until", "2026-11-22T10:01:00Z"]), 2)
+
+    def test_cli_replay_json_works_on_sqlite_store(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from blackbox.__main__ import main
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "run.db")
+            with Recorder(path) as rec:
+                rec.record("tool_call",
+                           {"tool": "search", "args": {"q": "x"}},
+                           ts="2026-11-22T10:01:00Z")
+            with redirect_stdout(buf):
+                self.assertEqual(main(["replay", path, "--json"]), 0)
+            expected = session_replay(load_records(path))
+        result = json.loads(buf.getvalue())
+        self.assertEqual(result, expected)
+        self.assertIn("search(q=x)", result["transcript"])
+
+    def test_session_replay_empty_is_empty_transcript(self):
+        self.assertEqual(session_replay([]),
+                         {"count": 0, "lines": [], "transcript": ""})
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ append-only log you can verify and replay.
 Pure Python 3 standard library. No dependencies.
 """
 
-__version__ = "0.191.0"
+__version__ = "0.192.0"
 
 from .analyze import analyze_log, format_analyze, session_analyze
 from .compact import compact_log
@@ -22,8 +22,8 @@ from .otel import (export_otlp, export_otlp_file, export_otlp_metrics,
 from .query import query_log, query_records
 from .recorder import Recorder
 from .replay import (diff, diff_records, load_records, replay,
-                     session_record, session_transcript_step,
-                     transcript_window)
+                     session_record, session_replay,
+                     session_transcript_step, transcript_window)
 from .session_json import session_json_log, session_records
 from .sampling import (Sampler, SamplingDeclinedError, SamplingError,
                        SamplingNotSupportedError, SamplingResult,
@@ -54,7 +54,8 @@ __all__ = ["DEFAULT_OTLP_ENDPOINT", "DEFAULT_MAX_COST_USD",
            "price_for",
            "query_log", "query_records", "records_to_metrics",
            "records_to_spans", "register_pricing",
-           "replay", "session_record", "session_span", "session_trace",
+           "replay", "session_record", "session_replay", "session_span",
+           "session_trace",
            "sampling_log", "session_analyze", "session_json_log",
            "sampling_params", "session_records", "session_sampling",
            "session_transcript_step",

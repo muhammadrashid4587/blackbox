@@ -48,6 +48,9 @@ python -m blackbox verify data/demo.jsonl --json
 # Read the run back as a transcript
 python -m blackbox replay data/demo.jsonl
 
+# ... or as JSON, the same transcript the MCP tool/resource/prompt serve
+python -m blackbox replay data/demo.jsonl --json
+
 # Read one step's raw record, hash chain included
 python -m blackbox show data/demo.jsonl 1
 
@@ -2394,7 +2397,7 @@ Works on `.jsonl` logs and `.db` stores.
 
 ## Measured
 
-- 1192 tests, all passing (`make test`).
+- 1197 tests, all passing (`make test`).
 - Demo run: 8 steps + summary, 9 records, 510 tokens
   (`make demo`, then `verify` and `replay`).
 
@@ -5882,6 +5885,29 @@ Works on `.jsonl` logs and `.db` stores.
   `replay` is the remaining command without a
   `--json` form.
 
+- Replay JSON CLI parity: `blackbox replay --json`
+  prints the transcript as JSON (the last gap from
+  the v0.191.0 re-scan: the replay command could
+  not emit the transcript the `blackbox_replay`
+  tool returns, the `blackbox://session` resource
+  serves and the `summarize_replay` prompt lists
+  as structured data — a shell pipeline had to
+  scrape the text transcript). The flag prints the
+  shared `session_replay` dict — `count`, `lines`
+  (each record's `seq` and formatted `line`) and
+  `transcript` (the lines joined, byte for byte
+  the text transcript) — dumped the same way,
+  through the shared `format_record` over the same
+  `--since` / `--until` / `--last` window, with
+  the summary and checkpoint records kept
+  untouched, so the command, the tool, the
+  resource and the prompt always agree; a bad
+  window is still exit code 2 with no JSON
+  printed, and an empty window is an empty
+  transcript, not an error. Read-only. Works on
+  `.jsonl` logs and `.db` stores, done (v0.192.0).
+  Next: re-scan the parity table for the next gap.
+
 ## Layout
 
 ```
@@ -6053,5 +6079,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1192 tests, all passing
+tests/            1197 tests, all passing
 ```

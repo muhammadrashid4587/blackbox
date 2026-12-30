@@ -3,6 +3,7 @@
     python -m blackbox verify data/demo.jsonl
     python -m blackbox verify data/demo.jsonl --json
     python -m blackbox replay data/demo.jsonl
+    python -m blackbox replay data/demo.jsonl --json
     python -m blackbox replay data/run.jsonl --since 2026-11-24T01:00:00Z --until 2026-11-24T02:00:00Z
     python -m blackbox replay data/run.jsonl --last 10m  # recent steps only
     python -m blackbox diff data/run-a.jsonl data/run-b.jsonl
@@ -214,6 +215,14 @@ def main(argv=None):
 
     p_replay = sub.add_parser("replay", help="print a log as a transcript")
     p_replay.add_argument("logfile")
+    p_replay.add_argument("--json", action="store_true", dest="as_json",
+                          help="print the transcript as JSON instead "
+                          "of text — the same session_replay the "
+                          "blackbox_replay MCP tool returns, the "
+                          "blackbox://session resource serves and "
+                          "the summarize_replay prompt lists, so the "
+                          "command, the tool, the resource and the "
+                          "prompt always agree")
     p_replay.add_argument("--last", help="keep steps from the last "
                           "this long, e.g. 10m, 2h, 1d, 1h30m "
                           "(the same relative window as query --last)")
@@ -1027,7 +1036,7 @@ def main(argv=None):
     if args.command == "replay":
         try:
             replay(args.logfile, last=args.last, since=args.since,
-                   until=args.until)
+                   until=args.until, as_json=args.as_json)
         except ValueError as exc:
             # A bad --last value, a bad --since / --until value,
             # --since after --until, or --last combined with --since /

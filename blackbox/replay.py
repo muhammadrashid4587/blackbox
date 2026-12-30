@@ -336,8 +336,39 @@ def show_window(records, seq, before=0, after=0, last=None,
     return result
 
 
-def replay(path, last=None, since=None, until=None, now=None):
+def session_replay(records):
+    """The transcript of a list of records, as JSON-able data.
+
+    The same transcript `blackbox replay` prints, the
+    `blackbox_replay` MCP tool returns, the `blackbox://session`
+    resource serves and the `summarize_replay` prompt lists —
+    built line by line through the shared `format_record`, so
+    every surface always agrees — as a dict: `count` (records in
+    the transcript, summary and checkpoint included), `lines`
+    (each record's `seq` and its formatted `line`, the same
+    shape `transcript_window` returns) and `transcript` (the
+    lines joined, byte for byte the text transcript). An empty
+    record list is an empty transcript, not an error. Read-only.
+    """
+    lines = [{"seq": record["seq"], "line": format_record(record)}
+             for record in records]
+    return {"count": len(lines),
+            "lines": lines,
+            "transcript": "\n".join(entry["line"] for entry in lines)}
+
+
+def replay(path, last=None, since=None, until=None, now=None,
+           as_json=False):
     """Print the transcript of a log. Returns the records.
+
+    With as_json the report is the `session_replay` dict printed
+    as JSON (indent 2, sorted keys) — the same transcript the
+    `blackbox_replay` MCP tool returns, the `blackbox://session`
+    resource serves and the `summarize_replay` prompt lists,
+    through the shared `session_replay` over `format_record`, so
+    `blackbox replay --json`, the tool, the resource and the
+    prompt always agree — and that dict is returned instead of
+    the records.
 
     last is a relative window — a duration string like "10m" or a
     timedelta — keeping only steps from the last that long, as a
@@ -361,6 +392,10 @@ def replay(path, last=None, since=None, until=None, now=None):
     from .aggregates import _window_records
     records = _window_records(load_records(path), last=last,
                               since=since, until=until, now=now)
+    if as_json:
+        result = session_replay(records)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return result
     for record in records:
         print(format_record(record))
     return records

@@ -547,7 +547,8 @@ both a record must satisfy both to be kept, and `dryRun` true
 reports what would be removed without writing anything, like
 `--dry-run` — through the shared `compact_log`, so the tool and
 the command always agree, returning the compaction result as
-JSON; nothing to remove means `changed` is false and the log is
+JSON, the same result `blackbox compact --json` prints; nothing
+to remove means `changed` is false and the log is
 left byte-identical, and after a real compaction the Recorder
 reopens on the compacted log (`Recorder.reopen`), so recording
 continues on the new chain instead of appending to the old one;
@@ -1990,7 +1991,11 @@ the checkpoint itself, is still caught at the exact seq. A trailing
 summary is dropped (a fresh one is written on the next close, as on
 resume) and its event/token totals are copied into the checkpoint.
 Compacting twice accumulates the count, and `--dry-run` reports what
-would be removed without writing. The checkpoint certifies that N
+would be removed without writing. `--json` prints the full
+`compact_log` result as JSON — changed, compacted, kept, the full
+head and checkpoint hashes, cutoff and path — the same result the
+`blackbox_compact` tool returns, instead of the text report's
+truncated hashes. The checkpoint certifies that N
 records existed up to a given head hash and were removed — it does
 not let anyone re-verify the removed records themselves; they are
 gone. Compaction works on `.jsonl` logs and `.db` stores, and
@@ -5908,6 +5913,26 @@ Works on `.jsonl` logs and `.db` stores.
   `.jsonl` logs and `.db` stores, done (v0.192.0).
   Next: re-scan the parity table for the next gap.
 
+- Compact JSON CLI parity: `blackbox compact --json`
+  prints the compaction result as JSON (the next gap
+  from the v0.192.0 re-scan: every read command now
+  has a `--json` form, but the compact command could
+  not emit the `compact_log` result the
+  `blackbox_compact` tool returns — a shell pipeline
+  had to scrape the text report, whose head and
+  checkpoint hashes are truncated to 12 characters).
+  The flag prints the same dict, dumped the same
+  way, through the shared `compact_log`, so the
+  command and the tool always agree; `--dry-run
+  --json` reports what would be removed and writes
+  nothing (checkpoint hash null), nothing to remove
+  is `changed` false, and no limit is still exit
+  code 2 with no JSON printed. Works on `.jsonl`
+  logs and `.db` stores, done (v0.193.0). Next:
+  re-scan the parity table — `record` and `watch`
+  are the remaining commands whose MCP tool returns
+  JSON the CLI cannot emit.
+
 ## Layout
 
 ```
@@ -6079,5 +6104,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1197 tests, all passing
+tests/            1202 tests, all passing
 ```

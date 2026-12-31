@@ -438,6 +438,76 @@ class RetentionLogTest(unittest.TestCase):
             format_retention(session_retention(self.path)),
             prompt_lines)
 
+    def test_cli_compact_json_dry_run(self):
+        # --json prints the full compact_log result the
+        # blackbox_compact tool returns; a dry run writes nothing.
+        original = load_records(self.path)
+        with open(self.path, "rb") as f:
+            before = f.read()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["compact", self.path, "--keep-n", "2",
+                      "--dry-run", "--json"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["compacted"], 3)
+        self.assertEqual(data["kept"], 2)
+        self.assertEqual(data["head_hash"], original[2]["hash"])
+        self.assertIsNone(data["checkpoint_hash"])
+        self.assertEqual(data["path"], self.path)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_cli_compact_json_real_compaction(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["compact", self.path, "--keep-n", "2",
+                      "--json"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertTrue(data["changed"])
+        self.assertEqual(len(data["checkpoint_hash"]), 64)
+        self.assertEqual(len(data["head_hash"]), 64)
+        records = load_records(self.path)
+        self.assertEqual(records[0]["type"], "checkpoint")
+        self.assertEqual(records[0]["hash"], data["checkpoint_hash"])
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_cli_compact_json_nothing_to_remove(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["compact", self.path, "--keep-n", "100",
+                      "--json"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertFalse(data["changed"])
+        self.assertEqual(data["compacted"], 0)
+        self.assertEqual(data["kept"], 5)
+        self.assertIsNone(data["head_hash"])
+        self.assertIsNone(data["checkpoint_hash"])
+
+    def test_cli_compact_json_error_prints_no_json(self):
+        # No limit is still exit code 2, with nothing on stdout.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["compact", self.path, "--json"]), 2)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_cli_compact_json_sqlite_store(self):
+        db_path = os.path.join(self.tmp.name, "run.db")
+        _write_log(db_path, steps=5)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                main(["compact", db_path, "--keep-n", "2",
+                      "--json"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["compacted"], 3)
+        self.assertTrue(verify(db_path)["ok"])
+
     def test_works_on_sqlite_store(self):
         db_path = os.path.join(self.tmp.name, "run.db")
         _write_log(db_path, steps=5)

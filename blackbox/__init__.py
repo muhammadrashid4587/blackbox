@@ -7,7 +7,7 @@ append-only log you can verify and replay.
 Pure Python 3 standard library. No dependencies.
 """
 
-__version__ = "0.192.0"
+__version__ = "0.193.0"
 
 from .analyze import analyze_log, format_analyze, session_analyze
 from .compact import compact_log

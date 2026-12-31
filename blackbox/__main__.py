@@ -36,6 +36,7 @@
     python -m blackbox trace data/run.jsonl --tool search  # one slice
     python -m blackbox trace data/run.jsonl --seq 2  # one subtree
     python -m blackbox compact data/run.jsonl --keep-days 30  # retention
+    python -m blackbox compact data/run.jsonl --keep-n 1000 --json
     python -m blackbox retention data/run.jsonl  # retention state
     python -m blackbox aggregates data/run.jsonl  # per-session totals
     python -m blackbox costs data/run.jsonl  # per-model/per-tool cost totals
@@ -992,6 +993,16 @@ def main(argv=None):
     p_compact.add_argument("--dry-run", action="store_true",
                            help="report what would be removed without "
                            "writing anything")
+    p_compact.add_argument("--json", action="store_true", dest="as_json",
+                           help="print the compaction result as JSON "
+                           "instead of text — the same compact_log "
+                           "result the blackbox_compact MCP tool "
+                           "returns (changed, compacted, kept, the "
+                           "full head_hash and checkpoint_hash, "
+                           "cutoff_ts, path), so the command and "
+                           "the tool always agree; with --dry-run "
+                           "it reports what would be removed and "
+                           "writes nothing")
 
     p_retention = sub.add_parser(
         "retention", help="print the session's retention state: whether "
@@ -1556,6 +1567,12 @@ def main(argv=None):
         except ValueError as exc:
             print("compact: %s" % exc, file=sys.stderr)
             return 2
+        if args.as_json:
+            # The same result dict, dumped the same way, as the
+            # blackbox_compact tool returns — full hashes, not the
+            # text report's truncated ones.
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
         if not result["changed"]:
             print("compact: nothing to remove — kept %d records"
                   % result["kept"])

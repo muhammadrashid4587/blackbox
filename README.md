@@ -38,6 +38,9 @@ printf '%s\n' \
 # Or record a whole run from a file, same step JSON
 python -m blackbox record data/run.jsonl --file steps.jsonl
 
+# ... or get the recording result as JSON, for a pipeline
+python -m blackbox record data/run.jsonl --type tool_call --json
+
 # Check the log: OK, or the exact seq of the first broken record
 python -m blackbox verify data/demo.jsonl
 # OK: 9 records, hash chain intact
@@ -136,6 +139,14 @@ type, bad tokens or a bad timestamp exits non-zero and leaves the
 log untouched, and `--file` cannot be combined with `--stdin` or
 the single-step flags. A missing or unreadable file is an error,
 and `--task` / `--model` still name the session.
+
+`--json` prints the recording result as JSON instead of the text
+line — `recorded`, `sampled_out`, `seqs`, `types` and the `steps`
+(seq and type per recorded step) — the shared `record_result` dict
+the text line the `blackbox_record` MCP tool returns is formatted
+from, so the command and the tool always agree. It works for a
+single step and for `--stdin` / `--file` bulk steps; bad input is
+still exit code 2 with no JSON printed and the log untouched.
 
 SQLite backend: pass a `.db` path instead of `.jsonl` and records go
 to a SQLite table instead of a text log. Same API, same records, same
@@ -5933,6 +5944,26 @@ Works on `.jsonl` logs and `.db` stores.
   are the remaining commands whose MCP tool returns
   JSON the CLI cannot emit.
 
+- Record JSON CLI parity: `blackbox record --json`
+  prints the recording result as JSON (the next gap
+  from the v0.193.0 re-scan: `record` and `watch`
+  remained, and a shell pipeline recording a step
+  had to scrape the text line for the seq it was
+  assigned). The flag prints the shared
+  `record_result` dict — `recorded`, `sampled_out`,
+  `seqs`, `types`, `steps` — dumped the same way,
+  and the text line both the CLI and the
+  `blackbox_record` tool return is now formatted
+  from that same dict (`format_record_result`), so
+  they always agree, sampled-out steps included.
+  Works for a single step and `--stdin` / `--file`
+  bulk steps; bad input is still exit code 2 with
+  no JSON printed. Works on `.jsonl` logs and
+  `.db` stores, done (v0.194.0). (Also fixed six
+  tests whose hardcoded 2027-01-01 "future" window
+  bounds expired today.) Next: `watch --json`, the
+  last command in the parity table.
+
 ## Layout
 
 ```
@@ -6104,5 +6135,5 @@ blackbox/
 scripts/
   demo.py         scripted fake agent run, 8 steps, no real model calls
   demo_sampling.py  MCP sampling against a fake client, no real model
-tests/            1202 tests, all passing
+tests/            1208 tests, all passing
 ```

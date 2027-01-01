@@ -17,7 +17,8 @@ from unittest import mock
 from blackbox import Recorder
 from blackbox.__main__ import main
 from blackbox.otel import records_to_spans, session_span
-from blackbox.recorder import _normalize_ts
+from blackbox.recorder import (_normalize_ts,
+                                format_record_result, record_result)
 from blackbox.replay import load_records
 from blackbox.verify import verify
 
@@ -622,6 +623,105 @@ class RecordFileTest(unittest.TestCase):
             self.assertEqual(code, 2, extra)
             self.assertEqual(out, "")
             self.assertIn("--file", err)
+
+
+class RecordJsonTest(unittest.TestCase):
+    """`blackbox record --json`: the shared record_result dict the
+    text line (CLI and blackbox_record tool) is formatted from."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "run.jsonl")
+        with Recorder(self.path, task="t", model="gpt-5") as rec:
+            rec.record("tool_call", {"tool": "search"})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, argv, stdin_text=None, path=None):
+        out, err = io.StringIO(), io.StringIO()
+        ctx = (mock.patch("sys.stdin", io.StringIO(stdin_text))
+               if stdin_text is not None else redirect_stderr(err))
+        with ctx, redirect_stdout(out), redirect_stderr(err):
+            code = main(["record", path or self.path] + argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_single_step_json(self):
+        code, out, err = self._run(
+            ["--type", "tool_result",
+             "--payload", '{"tool": "search", "result": "ok"}',
+             "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        self.assertEqual(json.loads(out), {
+            "recorded": 1, "sampled_out": 0, "seqs": [1],
+            "types": ["tool_result"],
+            "steps": [{"seq": 1, "type": "tool_result"}]})
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_stdin_bulk_json(self):
+        code, out, err = self._run(
+            ["--stdin", "--json"],
+            stdin_text='{"type": "tool_call", "payload": '
+                       '{"tool": "fetch"}}\n'
+                       '{"type": "tool_result", "payload": '
+                       '{"tool": "fetch", "result": "ok"}}\n')
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["recorded"], 2)
+        self.assertEqual(data["seqs"], [1, 2])
+        self.assertEqual(data["types"],
+                         ["tool_call", "tool_result"])
+        self.assertEqual(format_record_result(data),
+                         "recorded 2 steps (seqs 1-2)")
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_file_bulk_json(self):
+        steps_path = os.path.join(self.tmp.name, "steps.jsonl")
+        with open(steps_path, "w", encoding="utf-8") as f:
+            f.write('{"type": "model_call", "payload": '
+                    '{"model": "gpt-5"}}\n')
+        code, out, err = self._run(
+            ["--file", steps_path, "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["steps"],
+                         [{"seq": 1, "type": "model_call"}])
+        self.assertTrue(verify(self.path)["ok"])
+
+    def test_json_error_prints_no_json_and_leaves_log(self):
+        with open(self.path, "rb") as f:
+            before = f.read()
+        code, out, err = self._run(
+            ["--type", "summary", "--json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("record:", err)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_json_sqlite_store(self):
+        path = os.path.join(self.tmp.name, "run.db")
+        code, out, err = self._run(
+            ["--type", "tool_call", "--json"], path=path)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["seqs"], [0])
+        self.assertTrue(verify(path)["ok"])
+
+    def test_record_result_sampled_out(self):
+        # Sampled-out steps (seq None) are counted, not listed,
+        # and the surviving step keeps its own type.
+        result = record_result([None, 4], ["tool_call",
+                                           "tool_result"])
+        self.assertEqual(result["recorded"], 1)
+        self.assertEqual(result["sampled_out"], 1)
+        self.assertEqual(result["steps"],
+                         [{"seq": 4, "type": "tool_result"}])
+        self.assertEqual(format_record_result(result),
+                         "recorded step 4 (tool_result)")
+        empty = record_result([None], ["tool_call"])
+        self.assertEqual(format_record_result(empty),
+                         "recorded 0 steps (all sampled out)")
 
 
 class RecorderTsTest(unittest.TestCase):

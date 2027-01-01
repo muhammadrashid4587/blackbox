@@ -15,6 +15,7 @@
     printf '%s\n' '{"type": "tool_call", "payload": {"tool": "search"}}' \
         | python -m blackbox record data/run.jsonl --stdin
     python -m blackbox record data/run.jsonl --file steps.jsonl
+    python -m blackbox record data/run.jsonl --type tool_call --json
     python -m blackbox span data/run.jsonl 0  # one step as an OTLP span
     python -m blackbox span data/run.jsonl 1 --tool search  # one slice
     python -m blackbox transcript data/run.jsonl 1  # one step's transcript line
@@ -63,7 +64,8 @@ from .live_export import DEFAULT_OTLP_ENDPOINT, OtlpHttpExporter
 from .mcp_server import serve_stdio
 from .otel import export_otlp, export_otlp_metrics, format_span, span_window
 from .query import query_log
-from .recorder import Recorder, _normalize_ts
+from .recorder import (Recorder, _normalize_ts,
+                       format_record_result, record_result)
 from .session_json import session_json_log
 from .replay import (diff, format_record, load_records, replay,
                      show_window, transcript_window)
@@ -303,6 +305,16 @@ def main(argv=None):
     p_record.add_argument("--model",
                           help="default model for the session summary "
                           "(default: the log's existing model, if any)")
+    p_record.add_argument("--json", action="store_true", dest="as_json",
+                          help="print the recording result as JSON "
+                          "instead of text — the shared record_result "
+                          "(recorded, sampled_out, seqs, types, steps) "
+                          "the text line the blackbox_record MCP tool "
+                          "returns is formatted from, so the command "
+                          "and the tool always agree; works for a "
+                          "single step and for --stdin / --file bulk "
+                          "steps, and bad input is still exit code 2 "
+                          "with no JSON printed")
 
     p_span = sub.add_parser(
         "span", help="print one step as an OTLP span, or a window of "
@@ -1121,15 +1133,12 @@ def main(argv=None):
             except ValueError as exc:
                 print("record: %s" % exc, file=sys.stderr)
                 return 2
-            seqs = [s for s in seqs if s is not None]
-            if not seqs:
-                print("recorded 0 steps (all sampled out)")
-            elif len(seqs) == 1:
-                print("recorded step %d (%s)"
-                      % (seqs[0], steps[0]["type"]))
+            result = record_result(
+                seqs, [step["type"] for step in steps])
+            if args.as_json:
+                print(json.dumps(result, indent=2, sort_keys=True))
             else:
-                print("recorded %d steps (seqs %d-%d)"
-                      % (len(seqs), seqs[0], seqs[-1]))
+                print(format_record_result(result))
             return 0
         if args.type is None:
             parser.error("--type is required unless --stdin or --file "
@@ -1168,7 +1177,11 @@ def main(argv=None):
         except ValueError as exc:
             print("record: %s" % exc, file=sys.stderr)
             return 2
-        print("recorded step %d (%s)" % (seq, args.type))
+        result = record_result([seq], [args.type])
+        if args.as_json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print(format_record_result(result))
         return 0
     if args.command == "span":
         try:

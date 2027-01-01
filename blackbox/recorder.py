@@ -83,6 +83,37 @@ def _tokens_total(tokens):
     return 0
 
 
+def record_result(seqs, types):
+    """The result of recording steps, as JSON-able data.
+
+    `seqs` is what Recorder.record returned per step (None for a
+    sampled-out step) and `types` the step types, in order. This is
+    the one result both record paths report: `blackbox record
+    --json` prints it and the text line (CLI and the
+    blackbox_record MCP tool) is formatted from it, so they agree.
+    """
+    steps = [{"seq": seq, "type": event_type}
+             for seq, event_type in zip(seqs, types)
+             if seq is not None]
+    return {"recorded": len(steps),
+            "sampled_out": len(types) - len(steps),
+            "seqs": [step["seq"] for step in steps],
+            "types": [step["type"] for step in steps],
+            "steps": steps}
+
+
+def format_record_result(result):
+    """The text line for a record_result dict."""
+    steps = result["steps"]
+    if not steps:
+        return "recorded 0 steps (all sampled out)"
+    if len(steps) == 1:
+        return "recorded step %d (%s)" % (steps[0]["seq"],
+                                          steps[0]["type"])
+    return ("recorded %d steps (seqs %d-%d)"
+            % (len(steps), steps[0]["seq"], steps[-1]["seq"]))
+
+
 class Recorder:
     """Append agent steps to a hash-chained log.
 

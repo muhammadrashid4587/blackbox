@@ -187,7 +187,7 @@ class AggregatesLogTest(unittest.TestCase):
             self.assertEqual(
                 main(["aggregates", self.path, "--since",
                       "2026-11-01T00:00:00Z", "--until",
-                      "2027-01-01T00:00:00Z"]), 0)
+                      "2099-01-01T00:00:00Z"]), 0)
         self.assertIn("session: 3 steps", out.getvalue())
         with redirect_stdout(io.StringIO()):
             self.assertEqual(
@@ -281,16 +281,16 @@ class AggregatesSliceLogTest(unittest.TestCase):
         # step, so the model and the tool are not in the session.
         with self.assertRaises(ValueError):
             aggregates_log(self.path, model="gpt-5",
-                           since="2027-01-01T00:00:00Z")
+                           since="2099-01-01T00:00:00Z")
         with self.assertRaises(ValueError):
             aggregates_log(self.path, tool="search",
-                           since="2027-01-01T00:00:00Z")
+                           since="2099-01-01T00:00:00Z")
         out = io.StringIO()
         with redirect_stdout(out):
             entry = aggregates_log(
                 self.path, model="gpt-5",
                 since="2026-11-01T00:00:00Z",
-                until="2027-01-01T00:00:00Z")
+                until="2099-01-01T00:00:00Z")
         self.assertEqual(entry["cost_usd"], 0.00625)
 
     def test_unpriced_model_says_unpriced_never_a_guess(self):
@@ -641,7 +641,7 @@ class CostTotalsLogTest(unittest.TestCase):
             self.assertEqual(
                 main(["costs", self.path, "--since",
                       "2026-11-01T00:00:00Z", "--until",
-                      "2027-01-01T00:00:00Z"]), 0)
+                      "2099-01-01T00:00:00Z"]), 0)
         self.assertIn("cost totals: $0.006250 priced", out.getvalue())
         with redirect_stdout(io.StringIO()):
             self.assertEqual(
@@ -696,7 +696,7 @@ class CostTotalsLogTest(unittest.TestCase):
         # template.
         with self.assertRaises(ValueError):
             cost_totals_log(self.path, tool="search",
-                            since="2027-01-01T00:00:00Z")
+                            since="2099-01-01T00:00:00Z")
 
     def test_costs_tool_unpriced_call_says_unpriced_never_a_guess(self):
         # A tool invoked by an unknown model has no price: the
@@ -813,7 +813,7 @@ class CostTotalsModelLogTest(unittest.TestCase):
         # template.
         with self.assertRaises(ValueError):
             cost_totals_log(self.path, model="gpt-5",
-                            since="2027-01-01T00:00:00Z")
+                            since="2099-01-01T00:00:00Z")
 
     def test_costs_model_unpriced_says_unpriced_never_a_guess(self):
         # A call from an unknown model has no price: the slice is

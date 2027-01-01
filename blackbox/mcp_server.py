@@ -920,7 +920,8 @@ from .otel import (MAX_SPAN_WINDOW, SERVICE_NAME, export_otlp,
                    export_otlp_metrics, session_span, span_window)
 from .query import _parse_bound, _record_cost, query_records
 from .session_json import session_records
-from .recorder import Recorder, _normalize_ts, _tokens_total
+from .recorder import (Recorder, _normalize_ts, _tokens_total,
+                       format_record_result, record_result)
 from .replay import (MAX_SHOW_WINDOW, MAX_TRANSCRIPT_WINDOW, _short,
                     diff_records, format_record, load_records,
                     model_usage,
@@ -1154,7 +1155,10 @@ TOOLS = [
                         "error and nothing is recorded; the "
                         "summarize_record prompt previews the "
                         "same append without recording "
-                        "anything."),
+                        "anything. Returns the recorded-step "
+                        "line formatted from the shared "
+                        "record_result dict `blackbox record "
+                        "--json` prints."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -6245,17 +6249,13 @@ class MCPServer:
             self.recorder.task = old_task
             self.recorder.model = old_model
             return _error(msg_id, INVALID_PARAMS, str(exc))
-        # The CLI result line, sampled-out steps included.
-        seqs = [seq for seq in seqs if seq is not None]
-        if not seqs:
-            text = "recorded 0 steps (all sampled out)"
-        elif len(seqs) == 1:
-            text = "recorded step %d (%s)" % (seqs[0],
-                                              steps[0]["type"])
-        else:
-            text = ("recorded %d steps (seqs %d-%d)"
-                    % (len(seqs), seqs[0], seqs[-1]))
-        return self._tool_result(msg_id, text)
+        # The CLI result line, sampled-out steps included —
+        # formatted from the shared record_result dict that
+        # `blackbox record --json` prints, so they agree.
+        result = record_result(seqs,
+                               [step["type"] for step in steps])
+        return self._tool_result(msg_id,
+                                 format_record_result(result))
 
     def _tool_verify(self, msg_id):
         result = verify(self.log_path)

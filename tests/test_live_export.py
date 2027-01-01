@@ -252,7 +252,7 @@ class ExportCliTest(unittest.TestCase):
         spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
         self.assertEqual(len(spans), 1)
         rc = cli_main(["export", self.path, "--live",
-                       "--since", "2027-01-01T00:00:00Z",
+                       "--since", "2099-01-01T00:00:00Z",
                        "--otlp-endpoint", self.endpoint,
                        "--max-retries", "1"])
         self.assertEqual(rc, 0)

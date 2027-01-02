@@ -59,7 +59,7 @@ class WatchTest(unittest.TestCase):
     def _run_watch(self, path=None, from_start=False, stop_after=5.0,
                    max_records=None, types=None, errors_only=False,
                    model=None, tool=None, min_tokens=None, min_cost=None,
-                   since=None, until=None, last=None):
+                   since=None, until=None, last=None, as_json=False):
         """Start watch_log in a thread; returns (thread, result, out, err)."""
         out, err = io.StringIO(), io.StringIO()
         result = {}
@@ -71,7 +71,8 @@ class WatchTest(unittest.TestCase):
                 stop_after=stop_after, max_records=max_records,
                 types=types, errors_only=errors_only,
                 model=model, tool=tool, min_tokens=min_tokens,
-                min_cost=min_cost, since=since, until=until, last=last)
+                min_cost=min_cost, since=since, until=until, last=last,
+                as_json=as_json)
 
         thread = threading.Thread(target=target)
         thread.start()
@@ -882,7 +883,7 @@ class WatchTest(unittest.TestCase):
             self.path, from_start=False, poll_interval=0.2,
             types=None, errors_only=False,
             model=None, tool=None, min_tokens=None, min_cost=None,
-            since=None, until=None, last="10m")
+            since=None, until=None, last="10m", as_json=False)
 
     def test_watch_cli_bad_last_exits_two(self):
         for bad in ("10", "10x"):
@@ -920,7 +921,8 @@ class WatchTest(unittest.TestCase):
             types=None, errors_only=False,
             model=None, tool=None, min_tokens=None, min_cost=None,
             since="2026-11-24T11:00:00Z",
-            until="2026-11-24T12:00:00Z", last=None)
+            until="2026-11-24T12:00:00Z", last=None,
+            as_json=False)
 
     def test_watch_cli_bad_since_exits_two(self):
         out, err = io.StringIO(), io.StringIO()
@@ -964,7 +966,8 @@ class WatchTest(unittest.TestCase):
             self.path, from_start=False, poll_interval=0.2,
             types=["tool_call", "tool_result"], errors_only=True,
             model=None, tool=None, min_tokens=None, min_cost=None,
-            since=None, until=None, last=None)
+            since=None, until=None, last=None,
+            as_json=False)
 
     def test_watch_cli_passes_model_and_tool_flags(self):
         with mock.patch("blackbox.__main__.watch_log") as patched:
@@ -975,7 +978,8 @@ class WatchTest(unittest.TestCase):
             self.path, from_start=False, poll_interval=0.2,
             types=None, errors_only=False,
             model="gpt-5", tool="search", min_tokens=None,
-            min_cost=None, since=None, until=None, last=None)
+            min_cost=None, since=None, until=None, last=None,
+            as_json=False)
 
     def test_watch_cli_passes_min_tokens_and_min_cost_flags(self):
         with mock.patch("blackbox.__main__.watch_log") as patched:
@@ -986,7 +990,8 @@ class WatchTest(unittest.TestCase):
             self.path, from_start=False, poll_interval=0.2,
             types=None, errors_only=False,
             model=None, tool=None, min_tokens=100, min_cost=0.01,
-            since=None, until=None, last=None)
+            since=None, until=None, last=None,
+            as_json=False)
 
     def test_watch_cli_ctrl_c_returns_zero(self):
         with mock.patch("blackbox.__main__.watch_log",
@@ -1095,6 +1100,70 @@ class WatchTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=repr(kwargs)):
                 watch_since(records, **kwargs)
 
+
+
+    def test_watch_json_from_start_matches_watch_since(self):
+        # --json: one JSON object per line, the raw records a
+        # watch_since poll returns, hash chain included.
+        thread, result, out, err = self._run_watch(
+            from_start=True, max_records=4, as_json=True)
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result["count"], 4)
+        self.assertEqual(err.getvalue(), "")
+        parsed = [json.loads(line)
+                  for line in out.getvalue().splitlines()]
+        self.assertEqual(parsed, load_records(self.path))
+        self.assertEqual(
+            parsed, watch_since(load_records(self.path))["records"])
+        self.assertEqual([r["type"] for r in parsed],
+                         ["model_call", "tool_call", "tool_result",
+                          "summary"])
+        self.assertTrue(all(r["hash"] for r in parsed))
+
+    def test_watch_json_filters_still_apply(self):
+        thread, result, out, err = self._run_watch(
+            from_start=True, max_records=1, types=["tool_call"],
+            as_json=True)
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result["count"], 1)
+        parsed = [json.loads(line)
+                  for line in out.getvalue().splitlines()]
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["type"], "tool_call")
+        self.assertEqual(parsed[0]["payload"]["tool"], "search")
+
+    def test_watch_json_live_append_and_sqlite(self):
+        # Live appends land as JSON lines on both backends.
+        for name in ("live.jsonl", "live.db"):
+            path = os.path.join(self.tmp.name, name)
+            with Recorder(path, task="t", model="gpt-5") as rec:
+                rec.record("tool_call", {"tool": "search"})
+            thread, result, out, err = self._run_watch(
+                path=path, max_records=2, as_json=True)
+            time.sleep(0.3)
+            with Recorder(path, task="t", model="gpt-5") as rec:
+                rec.record("tool_result",
+                           {"tool": "search", "result": "ok"})
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive(), name)
+            self.assertEqual(result["count"], 2, name)
+            parsed = [json.loads(line)
+                      for line in out.getvalue().splitlines()]
+            self.assertEqual([r["type"] for r in parsed],
+                             ["tool_result", "summary"], name)
+            self.assertEqual(parsed, load_records(path)[1:], name)
+
+    def test_watch_json_bad_filter_prints_no_json(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["watch", self.path, "--json",
+                         "--last", "10m", "--since",
+                         "2026-11-24T01:00:00Z"])
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("watch:", err.getvalue())
 
     def test_watch_ctrl_c_exits_zero(self):
         # A real Ctrl-C (SIGINT) against the real CLI in a subprocess.

@@ -62,6 +62,7 @@ python -m blackbox show data/demo.jsonl 1 --before 1 --after 1
 
 # Follow a live run as it happens
 python -m blackbox watch data/run.jsonl
+python -m blackbox watch data/run.jsonl --json  # one JSON record per line
 
 # Compare two runs of the same task
 python -m blackbox diff data/run-a.jsonl data/run-b.jsonl
@@ -2262,7 +2263,13 @@ offset, so the byte offset goes stale and the next read starts
 mid-line), so the log is re-read and the missed steps still land.
 `watch_log` in `watch.py` is the same tail as a Python API, with
 `stop_after` / `max_records` test hooks for stopping without a
-signal. `--type` (repeatable) keeps only steps of that type and
+signal. `--json` prints each step as one JSON object per line —
+the raw record, hash chain included, the same record dicts a
+`blackbox_watch` MCP poll returns and the same
+one-object-per-line form as `blackbox query --json` — flushed as
+it lands, so a pipeline can follow a live run without scraping
+the transcript; filters still apply and diagnostics stay on
+stderr, so stdout is pure JSON lines. `--type` (repeatable) keeps only steps of that type and
 `--errors-only` only steps that look like errors — the same error
 rule as `blackbox query`, so the two commands always agree — and
 `--model` keeps only model_call steps for one model and `--tool`
@@ -5963,6 +5970,26 @@ Works on `.jsonl` logs and `.db` stores.
   tests whose hardcoded 2027-01-01 "future" window
   bounds expired today.) Next: `watch --json`, the
   last command in the parity table.
+
+- Watch JSON CLI parity: `blackbox watch --json`
+  prints each step as one JSON object per line (the
+  last gap from the v0.193.0 re-scan: a pipeline
+  following a live run had to scrape the transcript
+  lines, while the `blackbox_watch` MCP tool already
+  returns the raw records). The flag prints the raw
+  record, hash chain included — the same record
+  dicts a `watch_since` poll returns and the same
+  one-object-per-line form as `blackbox query
+  --json` — flushed as it lands through the shared
+  tail, so the command and the tool always agree.
+  Filters, de-duplication and the shrink/re-read
+  recovery are unchanged; diagnostics stay on
+  stderr, so stdout is pure JSON lines, and bad
+  filter values are still exit code 2 with no JSON
+  printed. Works on `.jsonl` logs and `.db` stores,
+  done (v0.195.0). Next: re-scan the parity table
+  for the next gap — every command now has a
+  `--json` form.
 
 ## Layout
 

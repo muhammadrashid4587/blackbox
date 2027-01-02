@@ -27,6 +27,7 @@
     python -m blackbox watch data/run.jsonl --type tool_call --errors-only
     python -m blackbox watch data/run.jsonl --since 2026-11-24T01:00:00Z --until 2026-11-24T02:00:00Z
     python -m blackbox watch data/run.jsonl --last 10m  # recent steps, then live
+    python -m blackbox watch data/run.jsonl --json  # one JSON record per line
     python -m blackbox otel data/run.jsonl --out spans.json
     python -m blackbox metrics data/run.jsonl --out metrics.json
     python -m blackbox tail-sample data/run.jsonl --out spans.json
@@ -549,6 +550,19 @@ def main(argv=None):
     p_watch.add_argument("--last", help="keep records from the last "
                          "this long, e.g. 10m, 2h, 1d, 1h30m "
                          "(cannot be combined with --since or --until)")
+    p_watch.add_argument("--json", action="store_true", dest="as_json",
+                         help="print each step as one JSON object "
+                         "per line instead of its transcript line "
+                         "— the raw record, hash chain included, "
+                         "the same record dicts a blackbox_watch "
+                         "MCP poll returns and the same "
+                         "one-object-per-line form as query "
+                         "--json, flushed as it lands so a "
+                         "pipeline can follow a live run; "
+                         "filters still apply and diagnostics "
+                         "stay on stderr, so stdout is pure JSON "
+                         "lines; bad filter values are still "
+                         "exit code 2 with no JSON printed")
 
     p_otel = sub.add_parser("otel", help="export a log as OTLP/JSON spans")
     p_otel.add_argument("logfile")
@@ -1329,7 +1343,7 @@ def main(argv=None):
                       min_tokens=args.min_tokens,
                       min_cost=args.min_cost,
                       since=args.since, until=args.until,
-                      last=args.last)
+                      last=args.last, as_json=args.as_json)
         except KeyboardInterrupt:
             # Ctrl-C stops the tail cleanly, exit code 0.
             return 0

@@ -51,6 +51,15 @@ log is re-read from the start, which recovers the missed steps, and
 a genuinely malformed line is reported once and skipped, never a
 crash. Ctrl-C stops cleanly with exit code 0.
 
+--json prints each step as one JSON object per line (the raw
+record, hash chain included — the same record dicts a
+`watch_since` poll and the blackbox_watch MCP tool return, and
+the same one-object-per-line form as `blackbox query --json`),
+flushed as it lands, so a shell pipeline can follow a live run
+without scraping the transcript. Filters, de-duplication and
+stderr diagnostics are unchanged; diagnostics stay on stderr, so
+stdout is pure JSON lines.
+
 `watch_since` is the same tail as one request/response poll: the
 records after a given seq that pass the same filters, bounded, with
 the cursor for the next poll — the blackbox_watch MCP tool serves
@@ -293,8 +302,11 @@ def watch_since(records, after_seq=-1, limit=MAX_WATCH_RECORDS,
     }
 
 
-def _print_record(record, out):
-    out.write(format_record(record) + "\n")
+def _print_record(record, out, as_json=False):
+    if as_json:
+        out.write(json.dumps(record, sort_keys=True) + "\n")
+    else:
+        out.write(format_record(record) + "\n")
     out.flush()
 
 
@@ -356,7 +368,7 @@ class _JsonlTail:
 
     def poll(self, printed, out, err, types=None, errors_only=False,
              model=None, tool=None, min_tokens=None, min_cost=None,
-             since=None, until=None):
+             since=None, until=None, as_json=False):
         """One check for new steps. Returns how many were printed."""
         try:
             st = os.stat(self.path)
@@ -393,19 +405,21 @@ class _JsonlTail:
                                           model=model, tool=tool,
                                           min_tokens=min_tokens,
                                           min_cost=min_cost,
-                                          since=since, until=until)
+                                          since=since, until=until,
+                                          as_json=as_json)
         if needs_reread:
             count += self._reread(printed, out, err, types=types,
                                   errors_only=errors_only,
                                   model=model, tool=tool,
                                   min_tokens=min_tokens,
                                   min_cost=min_cost,
-                                  since=since, until=until)
+                                  since=since, until=until, as_json=as_json)
         return count
 
     def _drain(self, printed, out, err, reread_on_bad,
                types=None, errors_only=False, model=None, tool=None,
-               min_tokens=None, min_cost=None, since=None, until=None):
+               min_tokens=None, min_cost=None, since=None,
+               until=None, as_json=False):
         """Print every complete line in the buffer.
 
         Returns (count, needs_reread): needs_reread when a line
@@ -445,7 +459,7 @@ class _JsonlTail:
                                    min_cost=min_cost,
                                    since=since, until=until):
                 continue
-            _print_record(record, out)
+            _print_record(record, out, as_json=as_json)
             count += 1
         return count, False
 
@@ -463,7 +477,7 @@ class _JsonlTail:
 
     def _reread(self, printed, out, err, types=None, errors_only=False,
                 model=None, tool=None, min_tokens=None, min_cost=None,
-                since=None, until=None):
+                since=None, until=None, as_json=False):
         """Re-read the whole log from the start: the offset went
         stale. Records already printed are skipped by hash, so the
         missed steps land and nothing is printed twice; a malformed
@@ -481,7 +495,7 @@ class _JsonlTail:
                                types=types, errors_only=errors_only,
                                model=model, tool=tool,
                                min_tokens=min_tokens, min_cost=min_cost,
-                               since=since, until=until)
+                               since=since, until=until, as_json=as_json)
         return count
 
 
@@ -525,7 +539,7 @@ class _DbTail:
 
     def poll(self, printed, out, err, types=None, errors_only=False,
              model=None, tool=None, min_tokens=None, min_cost=None,
-             since=None, until=None):
+             since=None, until=None, as_json=False):
         """One check for new steps. Returns how many were printed.
 
         The last printed seq advances past every valid record,
@@ -607,7 +621,7 @@ class _DbTail:
                                    min_cost=min_cost,
                                    since=since, until=until):
                 continue
-            _print_record(record, out)
+            _print_record(record, out, as_json=as_json)
             printed_now += 1
         return printed_now
 
@@ -617,7 +631,7 @@ def watch_log(path, from_start=False,
               output=None, error_output=None, stop_after=None,
               max_records=None, types=None, errors_only=False,
               model=None, tool=None, min_tokens=None, min_cost=None,
-              since=None, until=None, last=None):
+              since=None, until=None, last=None, as_json=False):
     """Follow a log, printing each new step's transcript line as it
     lands, in the same format `blackbox replay` prints.
 
@@ -658,6 +672,10 @@ def watch_log(path, from_start=False,
     a filtered step is still marked seen, so it is not re-checked
     on a re-read. `max_records` counts printed steps, not skipped
     ones.
+
+    `as_json` prints each step as one JSON object per line (the
+    raw record — the same dicts a `watch_since` poll returns)
+    instead of its transcript line, flushed as it lands.
 
     `stop_after` (seconds) and `max_records` stop the loop and
     return: test hooks, and the only way to stop besides Ctrl-C.
@@ -721,7 +739,8 @@ def watch_log(path, from_start=False,
                                model=model, tool=tool,
                                min_tokens=min_tokens,
                                min_cost=min_cost,
-                               since=since_dt, until=until_dt)
+                               since=since_dt, until=until_dt,
+                               as_json=as_json)
             if max_records is not None and count >= max_records:
                 return count
             if not _time_left():
